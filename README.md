@@ -121,21 +121,13 @@ Minimum Rust version: 1.57.
 
 ## Performance
 
-Traits with S methods each, K of them passed to one callback; rustc nightly,
-dev profile. Lines: color = S (darker is larger), solid = announced or one
-chain, dashed = plain or K separate calls; both axes logarithmic. Details and
-how to run it: `bench/`.
+| Variable | Meaning |
+|---|---|
+| S | methods in each trait |
+| K | traits passed to one callback |
 
 <img src="https://raw.githubusercontent.com/yasuo-ozu/announce/main/bench/plots/defining-rmeta.svg" alt="Defining crate: .rmeta size against K" width="49%"> <img src="https://raw.githubusercontent.com/yasuo-ozu/announce/main/bench/plots/defining-time.svg" alt="Defining crate: rebuild time against K" width="49%">
 <img src="https://raw.githubusercontent.com/yasuo-ozu/announce/main/bench/plots/calling-rmeta.svg" alt="Calling crate: .rmeta size against K" width="49%"> <img src="https://raw.githubusercontent.com/yasuo-ozu/announce/main/bench/plots/calling-time.svg" alt="Calling crate: rebuild time against K" width="49%">
-
-- The cost is metadata of the defining crate: about 6 KiB per definition plus
-  copies of the item (one copy for items above about 21 trait methods). Doc
-  comments are not recorded.
-- Executables are unaffected, and calling crates stay small (12–60 KiB of
-  `.rmeta` at K = 96).
-- `[profile.dev.build-override] opt-level = 3` in your workspace builds the
-  proc macros optimized: 1,117 ms becomes 763 ms at S = 200, K = 96.
 
 ## Related crates
 
