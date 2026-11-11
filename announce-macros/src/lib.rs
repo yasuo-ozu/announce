@@ -36,6 +36,14 @@ pub fn finish(input: TokenStream) -> TokenStream {
     announce_core::finish(input.into()).into()
 }
 
+/// The body of `announce::same_context!`, a callback that a caller puts in the chain. Not part
+/// of the API: the `macro_rules!` of `announce` calls it with its `$crate`.
+#[doc(hidden)]
+#[proc_macro]
+pub fn same_context_impl(input: TokenStream) -> TokenStream {
+    announce_core::helper::same_context(input.into()).into()
+}
+
 #[doc(hidden)]
 #[proc_macro_attribute]
 pub fn remove(_attr: TokenStream, _item: TokenStream) -> TokenStream {

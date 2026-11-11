@@ -20,8 +20,10 @@ use announce::helper::{
     payload,
     redirect,
     remove_attributes,
+    same_context,
     signature_only,
     transformer,
+    try_same_context,
     // Types.
     CheckCall,
     CheckInput,
@@ -251,15 +253,15 @@ fn type_leak_and_transformers() {
 
     // `TypeLeak`: build, write as META, read back, and use type-leak's API on its fields.
     let projection = TypeLeak::projection_of(syn::parse_quote!(::my::R), 7);
-    let tl = TypeLeak::new(Some(projection), context, result);
+    let tl = TypeLeak::new(projection, context, result);
     let referrer = tl.result.clone().finish().unwrap();
     assert_eq!(referrer.iter().count(), 1);
     assert_eq!(squash(referrer.iter().next().unwrap().1), "Local");
     assert!(tl.result.errors().is_empty());
     let back: TypeLeak = syn::parse2(tl.meta()).unwrap();
-    assert_eq!(back.projection.as_ref().map(|p| p.id), Some(7));
+    assert_eq!(back.projection.id, 7);
     // The visitor of the `Referrer` writes the entries, `complete_args` the use site's arguments.
-    let projection = back.projection.as_ref().unwrap();
+    let projection = &back.projection;
     let referrer = back.result.clone().finish().unwrap();
     let mut applied = syn::Item::Struct(item.clone());
     referrer
@@ -282,6 +284,49 @@ fn type_leak_and_transformers() {
     let mut f: syn::Item = syn::parse_quote! { fn f() -> u8 { 1 } };
     signature_only(&mut f);
     assert!(!squash(&f).contains('1'));
+}
+
+#[test]
+fn same_context_checks_the_errors_of_a_table_and_accepts_them() {
+    // A table with an error of type-leak: the relative trait path `Base`.
+    let item: syn::ItemStruct = syn::parse_quote! { pub struct S<T: Base>(pub T); };
+    let mut leaker = type_leak::Leaker::new();
+    let context = leaker.intern_struct(&item);
+    let result = leaker.result();
+    assert_eq!(result.errors().len(), 1);
+    let projection = TypeLeak::projection_of(syn::parse_quote!(::my::R), 7);
+    let meta = TypeLeak::new(projection, context, result).meta();
+    let input = |next: &str| -> TokenStream {
+        let next: TokenStream = next.parse().unwrap();
+        syn::parse_quote! { ::announce, [sc!, #next] a::S! => [#meta] { #item } }
+    };
+
+    // The check, then the next element, which gets the table with the error accepted.
+    let out = same_context(input("cb!"));
+    let text = squash(&out);
+    assert!(text.starts_with("const_:()={"), "{}", text);
+    assert!(
+        text.contains("InModuleOf_S") && text.contains("cb!{"),
+        "{}",
+        text
+    );
+    let call = out.into_iter().last().unwrap();
+    let forwarded: Input = match call {
+        proc_macro2::TokenTree::Group(call) => syn::parse2(call.stream()).unwrap(),
+        other => panic!("the call of the next element, not {}", other),
+    };
+    let table = forwarded.entries[0].type_leak().unwrap().unwrap();
+    assert!(table.result.errors().is_empty());
+    assert_eq!(
+        squash(forwarded.entries[0].item_resolved().unwrap()),
+        squash(&item)
+    );
+
+    // `try_same_context` returns the error instead of a `compile_error!`.
+    assert!(try_same_context(input("cb!")).is_ok());
+    let err = try_same_context(syn::parse_quote! { ::announce [sc!] }).unwrap_err();
+    assert!(err.to_string().contains("expected `,`"), "{}", err);
+    assert!(squash(same_context(syn::parse_quote! { ::announce [sc!] })).contains("compile_error"));
 }
 
 #[test]

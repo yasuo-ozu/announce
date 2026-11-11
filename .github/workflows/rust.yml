@@ -51,8 +51,9 @@ jobs:
     # announce-std, announce without its default feature; 1.59: the whole workspace
     # (a `repeater` needs 1.59), without the UI tests, whose texts are those of a
     # current rustc;
-    # 1.78: announce and announce-core, the first Rust with `#[diagnostic::on_unimplemented]`,
-    # which the `Announce` trait uses for its error text;
+    # 1.78: announce and announce-core with `#[diagnostic::on_unimplemented]` and without
+    # `#[diagnostic::do_not_recommend]` (1.85), the path the other toolchains here do not take: the
+    # texts of a failing `announce::same_context!`;
     # tools/msrv.sh builds a scratch copy with an MSRV-compatible lock file.
 
     runs-on: ubuntu-latest

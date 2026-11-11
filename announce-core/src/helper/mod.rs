@@ -17,9 +17,14 @@
 //!   attributes.
 //! - Resolve relative types:
 //!   [`Entry::type_leak`] reads the [`TypeLeak`] table of a definition announced with
-//!   `repeater = ..`, which has the errors of type-leak too. [`Entry::item_resolved`] rewrites an
+//!   `repeater = ..`, which carries the errors of type-leak too (without a `repeater` the
+//!   definition has none: `#[announce]` reports them there). [`Entry::item_resolved`] rewrites an
 //!   item so that its types resolve in any crate, and reports those errors. To accept some
 //!   first, use type-leak's API on the table's [`result`](TypeLeak::result).
+//! - Require the module of the definition: [`same_context()`] is the function behind
+//!   `announce::same_context!`, a callback for a chain. It checks that the call is in the module
+//!   of each item whose `type_leak(..)` has errors, and accepts those errors for the next
+//!   element.
 //! - Detect announce: every call that announce makes starts with the prefix
 //!   `@announce_format "1"` ([`format_prefix`], [`ANNOUNCE_FORMAT`], [`Input::format`]).
 //!
@@ -30,11 +35,13 @@
 //! `no_std` definitions).
 
 pub mod attrs;
+mod context;
 mod keys;
 mod transformer;
 mod typeleak;
 
 pub use attrs::{remove_attributes, CheckCall, OwnedAttrs, Query};
+pub use context::{same_context, try_same_context};
 pub use transformer::{signature_only, transformer};
 /// The version of `type-leak` that [`TypeLeak`] uses. Name it through this crate,
 /// so there is never a second, incompatible copy.
@@ -469,8 +476,9 @@ impl Entry {
         self.meta.iter().find(|m| m.path.is_ident(name))
     }
 
-    /// The `type_leak(..)` META of an entry announced with `repeater = ..`, or of an item without
-    /// one that has errors of type-leak (and no relative type). Unknown keys are ignored.
+    /// The `type_leak(..)` META of an entry announced with `repeater = ..`; `None` for one without
+    /// (it has no such element: `#[announce]` reported what a table would carry at the
+    /// definition). Unknown keys are ignored. An element without `repeater` and `id` is an error.
     /// The errors of type-leak that the table has are not reported here:
     /// [`item_resolved`](Self::item_resolved) reports them.
     pub fn type_leak(&self) -> Result<Option<TypeLeak>> {
@@ -486,7 +494,9 @@ impl Entry {
     /// type-leak that remain (all of them, each over its whole cause; the item cannot be copied
     /// as it is. To use it anyway, read the table with [`type_leak`](Self::type_leak) and use
     /// type-leak's API on its [`result`](TypeLeak::result): `allow`, `ignore` or `ignore_if`
-    /// them, then `finish` and `Referrer::visitor`); otherwise the item as written.
+    /// them, then `finish` and `Referrer::visitor`; or have `announce::same_context!` in front of
+    /// the callback in the chain, which accepts them in the module of the item); without a table,
+    /// the item as written.
     ///
     /// ```
     /// # use announce_core as announce;
@@ -628,8 +638,9 @@ impl ToTokens for Entry {
 /// - `mock(path)`: the item stands in for the item at `path` ([`Entry::mock`]);
 /// - `attrs(a, b)`: the attribute names that checks own ([`Entry::owned_attrs`]);
 /// - `type_leak(repeater = .., id = .., context = .., result = [..])`: the type table of a
-///   `repeater`, with the errors of type-leak ([`Entry::type_leak`]). Without a `repeater` it has
-///   no `repeater` and no `id`, and it is there only for errors.
+///   `repeater`, with the errors of type-leak that no repeater can carry ([`Entry::type_leak`]).
+///   It is there for every definition with a `repeater`, and for no other: without a `repeater`
+///   nothing is carried, and an error of type-leak is an error at the definition.
 ///
 /// Ignore elements you do not know.
 ///
@@ -1934,7 +1945,7 @@ mod options_tests {
             }
         ));
         let tl = TypeLeak::new(
-            Some(TypeLeak::projection_of(syn::parse_quote!(::my::A), 7)),
+            TypeLeak::projection_of(syn::parse_quote!(::my::A), 7),
             context,
             leaker.result(),
         );
@@ -1965,7 +1976,7 @@ mod options_tests {
         let read = input.entries[0].type_leak().unwrap().unwrap();
         let referrer = |tl: &TypeLeak| tl.result.clone().finish().unwrap();
         assert_eq!(referrer(&read).iter().count(), 2);
-        assert_eq!(read.projection.as_ref().map(|p| p.id), Some(7));
+        assert_eq!(read.projection.id, 7);
         assert_eq!(referrer(&read), referrer(&tl));
         let plain: Input = syn::parse_quote! { [me!] a::F! => [] { struct F; } };
         assert!(!plain.has_option("type_leak"));

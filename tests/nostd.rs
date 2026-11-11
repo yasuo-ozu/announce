@@ -85,6 +85,15 @@ pub mod definer {
             pub a: Local,
             pub c: u8,
         }
+
+        pub trait Base {}
+
+        /// A relative trait path is an error of type-leak in the table: the item gets the marker of
+        /// `same_context!`, and the check passes in the module.
+        #[announce::announce(repeater = crate::leaky::Repeater)]
+        pub struct WithBound<T: Base>(pub T);
+
+        WithBound! { [WithBound!, announce::same_context!] }
     }
 
     /// The `Announce` trait is there without the feature.

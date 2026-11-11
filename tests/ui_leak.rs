@@ -1,12 +1,16 @@
 //! UI tests: names that do not resolve outside the module of the item, and what a `repeater`
-//! cannot carry. The errors of type-leak are not the definition's: it compiles, and the consumer
-//! that applies the table reports them (`leak_at_the_consumer`).
+//! cannot carry. Without a `repeater` nothing is carried: every relative type and every error of
+//! type-leak is an error at the definition, in type-leak's own words (`leak_definition_errors`).
+//! With a `repeater` the errors of type-leak are not the definition's: it compiles, and the
+//! consumer that applies the table reports them (`leak_at_the_consumer`).
 
 use subcrate::subcrate;
 
 // Every relative type, and every type that has no impl, is an error at its tokens, all of an item
-// at once, and the item is still emitted. A trait path, a value path and a type that type-leak
-// cannot leak are no cause here: they are errors of type-leak, in the table (`leak_at_the_consumer`).
+// at once, and the item is still emitted. The errors of type-leak (a trait path, a value path, a
+// type that type-leak cannot leak) are reported at the definition too when there is no
+// `repeater` (`leak_definition_errors`, and `Places` here), and carried to the callback with one
+// (`leak_at_the_consumer`).
 #[subcrate(
     ::announce,
     announce_test_derive = derive,
@@ -22,8 +26,11 @@ use subcrate::subcrate;
     // The causes of `mod e`.
     should_error = "`crate::inner::UiIdx` cannot be carried",
     should_spanned = "crate::inner::UiIdx",
-    // 7 x `UiLocal` and one each of the others.
-    should_error = "aborting due to 11 previous errors\n"
+    // `Places`: type-leak's own error, once for each place.
+    should_error = "use absolute path: 'UiWrap<'_>'",
+    should_spanned = "UiWrap<'_>",
+    // 7 x `UiLocal`, 2 x `UiWrap<'_>` and one each of the others.
+    should_error = "aborting due to 13 previous errors\n"
 )]
 pub mod leak_errors {
     #[macro_export]
@@ -45,7 +52,7 @@ pub mod leak_errors {
     }
 
     mod d {
-        use super::inner::{UiArr, UiBase, UiIdx, UiLocal, UiOther, UiWrap};
+        use super::inner::{UiArr, UiBase, UiIdx, UiLocal, UiOther};
 
         const LEN: usize = 4;
 
@@ -76,17 +83,15 @@ pub mod leak_errors {
             pub a: UiLocal,
         }
 
-        // The relative types: an array length makes the type relative. The trait path, the value path
-        // and `UiWrap<'_>` are errors of type-leak, which this definition does not report.
+        // The relative types: an array length makes the type relative.
         #[announce::announce]
-        pub trait Sub: UiBase {
-            const M: usize = LEN;
-            fn f(&self, a: UiWrap<'_>, b: UiLocal, c: [u8; LEN]);
+        pub trait Sub {
+            fn f(&self, b: UiLocal, c: [u8; LEN]);
         }
 
         // The right-hand side of a type alias.
         #[announce::announce]
-        pub type Alias<T: UiBase> = Option<(UiArr<{ LEN }>, T)>;
+        pub type Alias<T> = Option<(UiArr<{ LEN }>, T)>;
 
         // A `repeater` carries the relative types: fine here. The trait path and the value are
         // errors of type-leak, which the consumer reports.
@@ -127,7 +132,8 @@ pub mod leak_errors {
 
     // Every cause is at its own place: not at the first node that says the same, and not one error
     // for a type written in two places. A const generic that cannot be encoded is a cause too. The
-    // errors of type-leak are no cause: the definitions compile.
+    // errors of type-leak are no cause of announce's own: with a `repeater` the definitions
+    // compile, and without one they are reported as they are, each at its place.
     mod e {
         use super::inner::{UiArr, UiBase, UiLocal, UiWrap};
 
@@ -142,12 +148,12 @@ pub mod leak_errors {
 
         // `UiLocal` is a parameter of `f`, and a type in the return type of `g`.
         #[announce::announce]
-        pub trait Shadow: UiBase {
+        pub trait Shadow {
             fn f<UiLocal>(&self, x: UiLocal);
             fn g(&self) -> UiLocal;
         }
 
-        // The same type in two methods: two errors.
+        // The same type in two methods: two errors (type-leak's, as `UiWrap<'_>` cannot be leaked).
         #[announce::announce]
         pub trait Places {
             fn a(&self, x: UiWrap<'_>);
@@ -179,7 +185,8 @@ pub mod leak_errors {
 
 // Types that a repeater cannot carry: a relative type that names `Self`. The impls are for `()`,
 // which `Self` is not. Everything else that type-leak cannot leak is its own error, in the table,
-// which the consumer reports (`leak_at_the_consumer`): these definitions compile.
+// which the consumer reports (`leak_at_the_consumer`): these definitions have a `repeater`, and
+// compile.
 #[subcrate(
     ::announce,
     should_error = "`G<Self>` cannot be carried",
@@ -216,10 +223,10 @@ pub mod leak_not_carried {
     }
 
     // What type-leak cannot leak is no error here: the part is copied as written, and the
-    // definition compiles. `Self` means nothing in a type alias, an elided lifetime keeps a
-    // relative type from being leaked, a prelude name is another option, a bound cannot name a
-    // relative type that mentions the bounded parameter, a relative macro in an array length, and
-    // the type of a const parameter.
+    // definition compiles. An elided lifetime keeps a relative type from being leaked, a prelude
+    // name is another option, a bound cannot name a relative type that mentions the bounded
+    // parameter, a relative macro in an array length, and the type of a const parameter. (A
+    // definition without a `repeater` carries none of this: it is an error there.)
     pub type Idx = usize;
     macro_rules! two {
         () => {
@@ -247,9 +254,6 @@ pub mod leak_not_carried {
     pub trait PreludeAllowed {
         fn f(&self, a: Vec<&'_ u8>);
     }
-
-    #[announce::announce]
-    pub type SelfAlias = Self;
 
     #[announce::announce(repeater = crate::Repeater)]
     pub struct Cycle<T: ::core::convert::From<G<T>>>(pub T);
@@ -284,12 +288,11 @@ pub mod shadowed_primitive {
     ::announce::define_repeater!(pub Repeater);
     pub mod inner {
         pub struct Local;
-        pub trait Base {}
     }
 
     #[allow(non_camel_case_types)]
     mod shadows {
-        use super::inner::{Base, Local};
+        use super::inner::Local;
 
         pub struct u8;
         pub struct u16;
@@ -308,11 +311,11 @@ pub mod shadowed_primitive {
             pub b: Local,
         }
 
-        // The analysis without a repeater: no table, only the error of type-leak (the relative
-        // trait path) in the META, and the check all the same.
+        // The analysis without a repeater (a trait object is not for the fast path): no table,
+        // and the check all the same.
         #[announce::announce]
-        pub struct ErrorsOnly<T: Base> {
-            pub a: T,
+        pub struct NoTable {
+            pub a: ::std::boxed::Box<dyn ::core::fmt::Debug>,
             pub b: u32,
         }
 
@@ -324,7 +327,7 @@ pub mod shadowed_primitive {
     }
 
     mod fine {
-        use super::inner::{Base, Local};
+        use super::inner::Local;
 
         #[announce::announce]
         pub struct Fast {
@@ -338,18 +341,19 @@ pub mod shadowed_primitive {
         }
 
         #[announce::announce]
-        pub struct ErrorsOnly<T: Base> {
-            pub a: T,
+        pub struct NoTable {
+            pub a: ::std::boxed::Box<dyn ::core::fmt::Debug>,
             pub b: u32,
         }
     }
 }
 
-// The errors of type-leak are the consumer's. Each definition compiles (the part that type-leak
-// cannot leak is copied as written, and travels in the table as an error); a callback that applies
-// the table (`apply_leak!` calls `Entry::item_resolved`) reports each at its tokens in the
-// definition, in type-leak's own words. With a `repeater` the table also has the impls, and
-// without one it has the errors only.
+// With a `repeater`, the errors of type-leak are the consumer's. Each definition compiles (the part
+// that type-leak cannot leak is copied as written, and travels in the table as an error); a
+// callback that applies the table (`apply_leak!` calls `Entry::item_resolved`) reports each at its
+// tokens in the definition, in type-leak's own words. The table also has the impls of the entries.
+// Without a `repeater` there is no table, and the same errors are errors at the definition
+// (`leak_definition_errors`).
 #[subcrate(
     ::announce,
     announce_test_derive = derive,
@@ -388,21 +392,21 @@ pub mod leak_at_the_consumer {
 
         const LEN: usize = 4;
 
-        // Without a repeater: the table has the error only.
-        #[announce::announce]
+        // A repeater and no relative type: the table has the error only.
+        #[announce::announce(repeater = crate::Repeater)]
         pub trait RelativeTrait: UiBase {
             fn f(&self) -> u8;
         }
 
-        #[announce::announce]
+        #[announce::announce(repeater = crate::Repeater)]
         pub trait RelativeValue {
             const M: usize = LEN;
         }
 
-        #[announce::announce]
+        #[announce::announce(repeater = crate::Repeater)]
         pub struct PreludeBound<T: Clone>(pub T);
 
-        #[announce::announce]
+        #[announce::announce(repeater = crate::Repeater)]
         pub trait PreludeValue {
             const X: ::core::option::Option<u8> = None;
         }
@@ -434,13 +438,13 @@ pub mod leak_at_the_consumer {
         pub struct PreludeAllowed<T: Clone>(pub T);
 
         // A bare `Sized` is an error of type-leak without `allow_std_prelude = true` ...
-        #[announce::announce]
+        #[announce::announce(repeater = crate::Repeater)]
         pub trait BareSized: Sized {
             fn f(&self) -> u8;
         }
 
         // ... and `TryFrom` is one with it: write `::core::convert::TryFrom`.
-        #[announce::announce(allow_std_prelude = true)]
+        #[announce::announce(repeater = crate::Repeater, allow_std_prelude = true)]
         pub struct BareTryFrom<T: TryFrom<u8>>(pub T);
 
         // Fine: with the option, `?Sized` with no option, and the absolute paths.
@@ -497,6 +501,101 @@ pub mod leak_at_the_consumer {
         super::d::SizedAllowed! { [super::d::SizedAllowed!, announce_test_derive::apply_leak!] E }
         super::d::MaybeSized! { [super::d::MaybeSized!, announce_test_derive::apply_leak!] F }
         super::d::TryFromAbsolute! { [super::d::TryFromAbsolute!, announce_test_derive::apply_leak!] G }
+    }
+}
+
+// Without a `repeater` nothing is carried: every error of type-leak is an error at the definition,
+// in type-leak's own words and at its own tokens, and so are announce's own causes (a relative
+// type), all of an item at once. A bare `Sized` needs `allow_std_prelude = true`, and `TryFrom` is
+// not in type-leak's prelude at all. The same items with a `repeater` compile (`Carries*`), and the
+// errors go to the callback (`leak_at_the_consumer`).
+#[subcrate(
+    ::announce,
+    should_error = "use absolute path: 'UiBase'",
+    should_spanned = "UiBase",
+    should_error = "`UiLocal` cannot be named outside its module",
+    should_spanned = "UiLocal",
+    should_error = "use absolute path: 'UiWrap<'_>'",
+    should_spanned = "UiWrap<'_>",
+    should_error = "use absolute path: 'LEN'",
+    should_spanned = "LEN",
+    should_error = "use absolute path: 'Clone'",
+    should_spanned = "Clone",
+    should_error = "use absolute path: 'Sized'",
+    should_spanned = "Sized",
+    should_error = "use absolute path: 'TryFrom<u8>'",
+    should_spanned = "TryFrom<u8>",
+    should_error = "`Self` has no meaning here",
+    should_spanned = "Self",
+    // `OnlyTrait` 1, `Mixed` 3, `RelativeValue`, `PreludeBound`, `BareSized`, `BareTryFrom` and
+    // `SelfAlias` 1 each.
+    should_error = "aborting due to 9 previous errors\n"
+)]
+pub mod leak_definition_errors {
+    ::announce::define_repeater!(pub Repeater);
+    pub mod inner {
+        pub trait UiBase {}
+        pub struct UiLocal;
+        pub struct UiWrap<'a>(pub &'a u8);
+    }
+
+    mod d {
+        use super::inner::{UiBase, UiLocal, UiWrap};
+
+        const LEN: usize = 4;
+
+        // A relative trait path in a bound: type-leak's text, at the bound.
+        #[announce::announce]
+        pub struct OnlyTrait<T: UiBase>(pub T);
+
+        // A relative type (announce's) and two errors of type-leak: all at once.
+        #[announce::announce]
+        pub trait Mixed: UiBase {
+            fn f(&self, a: UiLocal, b: UiWrap<'_>);
+        }
+
+        #[announce::announce]
+        pub trait RelativeValue {
+            const M: usize = LEN;
+        }
+
+        #[announce::announce]
+        pub struct PreludeBound<T: Clone>(pub T);
+
+        #[announce::announce]
+        pub trait BareSized: Sized {
+            fn f(&self) -> u8;
+        }
+
+        #[announce::announce(allow_std_prelude = true)]
+        pub struct BareTryFrom<T: TryFrom<u8>>(pub T);
+
+        // A type alias takes no repeater: `Self` means nothing in it.
+        #[announce::announce]
+        pub type SelfAlias = Self;
+
+        // The same items with a `repeater` compile: the errors are the callback's.
+        #[announce::announce(repeater = crate::Repeater)]
+        pub struct CarriesTrait<T: UiBase>(pub T);
+
+        #[announce::announce(repeater = crate::Repeater)]
+        pub trait CarriesMixed: UiBase {
+            fn f(&self, a: UiLocal, b: UiWrap<'_>);
+        }
+
+        #[announce::announce(repeater = crate::Repeater)]
+        pub trait CarriesValue {
+            const M: usize = LEN;
+        }
+
+        // Fine: nothing to report.
+        #[announce::announce]
+        pub struct Absolute<T: crate::inner::UiBase>(pub T, pub crate::inner::UiLocal);
+
+        #[announce::announce(allow_std_prelude = true)]
+        pub trait SizedAllowed: Sized {
+            fn f(&self) -> u8;
+        }
     }
 }
 

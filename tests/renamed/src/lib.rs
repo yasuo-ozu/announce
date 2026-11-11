@@ -21,6 +21,23 @@ use inner::Local;
 #[ann::announce(repeater = crate::Repeater, meta = info(1))]
 pub struct WithRepeater<T>(pub T, pub Local);
 
+pub trait Base {}
+
+/// A relative trait path is an error of type-leak in the table: the marker names the renamed
+/// dependency, and the check of `same_context!` passes in this module.
+#[ann::announce(repeater = crate::Repeater)]
+pub struct WithError<T: Base> {
+    pub a: T,
+}
+
+#[ann::announce(crate = ::ann, repeater = crate::Repeater)]
+pub struct WithErrorExplicit<T: Base> {
+    pub a: T,
+}
+
+WithError! { [WithError!, ann::same_context!] }
+WithErrorExplicit! { [WithErrorExplicit!, ann::same_context!] }
+
 #[ann::announce(mock = crate::Marked)]
 pub trait MarkedMock {
     fn f(&self) -> u8;

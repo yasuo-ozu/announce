@@ -115,7 +115,13 @@ pub mod removed_options {
     should_spanned = "macro_nam",
     should_error = "expected `struct`",
     should_spanned = "fn",
-    should_error = "aborting due to 2 previous errors\n"
+    // The errors of type-leak and the relative types are errors at the definition through the
+    // machinery too: in type-leak's own words, and in announce's, at the user's tokens.
+    should_error = "use absolute path: 'Base'",
+    should_spanned = "Base",
+    should_error = "`Local` cannot be named outside its module",
+    should_spanned = "Local",
+    should_error = "aborting due to 4 previous errors\n"
 )]
 pub mod machinery_errors {
     use announce_test_machinery_lib::tracked;
@@ -127,6 +133,15 @@ pub mod machinery_errors {
 
     #[tracked]
     fn not_an_item() {}
+
+    pub trait Base {}
+    pub struct Local;
+
+    #[tracked(crate = ::announce_test_machinery_lib::announce)]
+    pub struct Bounded<T: Base> {
+        pub t: T,
+        pub l: Local,
+    }
 }
 
 // `define_repeater!` takes a visibility and a name.

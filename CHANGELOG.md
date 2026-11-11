@@ -4,6 +4,18 @@
 
 ### Added
 
+- `announce::same_context!`, a callback for the chain of a trampoline call. For each item whose
+  `type_leak(..)` has errors (the parts that no repeater can carry, which a callback copies as
+  written, so they resolve in the item's module only) it emits a check that fails to compile
+  unless the call is in that module: one error for each distinct error, at its tokens in the
+  definition, in type-leak's words (the texts need Rust 1.78, `#[diagnostic::on_unimplemented]`;
+  1.85 shortens the error). It forwards the item with those errors accepted (`LeakerResult::ignore`
+  on the `result` of its `type_leak(..)`), so the next callback's `Entry::item_resolved` copies
+  the parts as written. Items without errors pass through unchanged. The check is a `const _` item:
+  put it beside an `impl`, not in it. A definition with a `repeater` and errors in its table also
+  gets a private marker next to it, which only its module sees.
+- `announce::helper::same_context` and `try_same_context`, the function behind the macro, with the
+  error as a `compile_error!` or as a `syn::Error`.
 - `announce::helper::Entry::item_resolved()`, the item as a callback emits it: rewritten through
   the table of its `type_leak(..)` (an error for the errors of type-leak that remain), or as
   written where it has none.
@@ -30,30 +42,36 @@
 - Breaking: the `type_leak(..)` META is `type_leak(repeater = .., id = .., context = .., result =
   [..])`. `result` is the `LeakerResult` of type-leak: the `Referrer` that `referrer = [..]` had,
   then the errors that remain. A META with `referrer = [..]` and no `result` is read as
-  "announced by an older announce", an error. `repeater` and `id` are there only for a
-  definition with `repeater = ..`; an item without one that has errors of type-leak and no
-  relative type has `type_leak(context = .., result = [..])`. The format of the `Referrer` is 16.
-  Reading the META checks that `context` is one of the contexts of `result`: another is an error.
-- Breaking: the errors of type-leak are not reported at the definition any more, and `#[announce]`
-  no longer rewords them. The part is copied as written, and the errors travel in the
-  META. The consumer reports them, in type-leak's own words, at their tokens in the definition
-  (`Entry::item_resolved`, which is an error for an item with errors that remain), or accepts
-  them (`allow`, `ignore` and `ignore_if` of type-leak's `LeakerResult`, which is
-  `TypeLeak::result`). This covers a relative trait path, a relative value path, a type with
-  `'_`, a prelude name in a bound or value, a bound cycle, a relative macro in an array length,
-  the type of a const parameter, `Self` in a type alias, and a method lifetime that only a
-  relative type keeps. A definition with only such errors compiles.
+  "announced by an older announce", an error. The element is there for every definition with
+  `repeater = ..`, whether `result` has errors or not, and for no other: a definition without
+  a `repeater` has no `type_leak(..)` element, and reading one without `repeater` and `id` is an
+  error. The format of the `Referrer` is 16. Reading the META checks that `context` is one of
+  the contexts of `result`: another is an error.
+- Breaking: with a `repeater`, the errors of type-leak are not reported at the definition any
+  more, and `#[announce]` no longer rewords them. The part is copied as written, and the errors
+  travel in the META. The consumer reports them, in type-leak's own words, at their tokens in
+  the definition (`Entry::item_resolved`, which is an error for an item with errors that
+  remain), or accepts them (`allow`, `ignore` and `ignore_if` of type-leak's `LeakerResult`,
+  which is `TypeLeak::result`). This covers a relative trait path, a relative value path, a type
+  with `'_`, a prelude name in a bound or value, a bound cycle, a relative macro in an array
+  length, the type of a const parameter, and a method lifetime that only a relative type keeps.
+  A definition with only such errors compiles. Without a `repeater` nothing is carried: every
+  one of them is an error at the definition, in type-leak's own words and at its own tokens
+  (`Self` in a type alias too, which takes no `repeater`), reported at once with announce's own
+  causes below.
 - Breaking: `allow_std_prelude = true` accepts type-leak's prelude only (`Rules::prelude()`).
   `TryFrom`, `TryInto` and `FromIterator` are no longer accepted bare, and a bare `Sized` bound
   needs `allow_std_prelude = true` like the other prelude traits (`?Sized` needs nothing). 0.2
-  accepted them. They are now errors of type-leak in the `result` of the META, for the consumer
-  (`use absolute path: 'Sized'`, with `::core::marker::Sized` to write instead): the definition
-  compiles, and `Entry::item_resolved()` reports them. Write the absolute path.
-- The causes at the definition are announce's own: a relative type without a `repeater`
+  accepted them. Each is now an error of type-leak (`use absolute path: 'Sized'`, with
+  `::core::marker::Sized` to write instead): an error at the definition without a `repeater`,
+  and in the `result` of the META, for the consumer, with one (the definition compiles, and
+  `Entry::item_resolved()` reports it). Write the absolute path.
+- The causes at the definition that are announce's own are: a relative type without a `repeater`
   (or in a type alias), and an entry that has no impl, because its impl is for `()`: a relative
   type that names `Self` (`Local<Self>`, `Local<Self::A>`), or a const parameter that is not of a
-  primitive type. They are all reported at once, each once. An entry that names `Self` was an
-  error of type-leak before and is announce's now.
+  primitive type. They are all reported at once, each once, and, without a `repeater`, with the
+  errors of type-leak. An entry that names `Self` was an error of type-leak before and is
+  announce's now.
 - The meaning of an absolute path is unchanged: `::std::vec::Vec<u8>` and `::other::X` are
   written as they are. Where one has a relative type in it, the whole absolute type is the entry
   (`::std::vec::Vec<Local>`), as it was one of the entries before.
@@ -62,10 +80,10 @@
   `define_repeater!` of 0.2 must be defined again, and a callback that wrote `Repeater<ARGS, ID,
   NTH>` by hand must use `type_leak::Projection::of` or `Referrer::visitor`.
 - Breaking: `announce::helper::TypeLeak` is the parsed `type_leak(..)` META. It has the fields
-  `projection: Option<Projection>` (the repeater and the `id`, for the marker `()`; `None`
-  without a repeater), `context: ContextId` and `result: LeakerResult`, and
-  `TypeLeak::new(projection, context, result)`, `projection_of(repeater, id)`, `meta()` and
-  `syn::parse::Parse`. It has no methods for the errors or for applying: use type-leak's API on
+  `projection: Projection` (the repeater and the `id`, for the marker `()`; not an `Option`: a
+  `type_leak(..)` element always has a `repeater` and an `id`), `context: ContextId` and
+  `result: LeakerResult`, and `TypeLeak::new(projection, context, result)`,
+  `projection_of(repeater, id)`, `meta()` and `syn::parse::Parse`. It has no methods for the errors or for applying: use type-leak's API on
   `result` (`errors()`, `allow(..)`, `ignore(..)`, `ignore_if(..)`, then `finish()`, then
   `Referrer::visitor` and `Referrer::complete_args` for a use site), or `Entry::item_resolved`,
   which reports all the errors that remain at once and rewrites the item. Removed: the fields
@@ -77,7 +95,7 @@
 - The analysis runs type-leak once and keeps its result, where announce rewrote the item and ran
   type-leak again until it accepted it. The messages of type-leak are no longer reworded by
   announce (no more "the table" for "the Referrer", no `crate::` for its example crate
-  `::my_crate`): the consumer sees them as they are.
+  `::my_crate`): they are seen as they are, at the definition or by the consumer.
 - The default of an associated const of a trait is read, and the bodies of provided methods are
   still not: `const N: usize = ::core::mem::size_of::<Local>();` carries `Local` with a
   `repeater` (and is an error without one, like any relative type), and a relative macro in it
@@ -85,7 +103,8 @@
   relative paths, unless `allow_std_prelude = true`.
 - A value path that starts with a primitive type (`u8::MAX`) is fine with `allow_primitive`, the
   default. The value of an attribute (`#[name = Wrap]`), which type-leak reads, is a relative
-  value path, an error of type-leak for the consumer.
+  value path, an error of type-leak: at the definition without a `repeater`, for the consumer
+  with one.
 - The definition error is one error for each relative type or entry without an impl, at its
   tokens in the item, saying what the definer can do (``add `repeater = ..` to the
   `#[announce]`, or write the path absolutely``). All the causes of an item are reported at
@@ -94,13 +113,15 @@
   carried with the type by a `repeater`, instead of being errors for their trait or value path;
   without a `repeater` they are relative types. Trait paths in bounds and `impl Trait`, and value
   paths in discriminants, const defaults and the const arguments of a bound, are errors of
-  type-leak: the consumer reports them.
-- `Entry::type_leak()` (and `item_resolved()`) read only the bare `type_leak(..)` element. A user
+  type-leak: reported at the definition without a `repeater`, by the consumer with one.
+- `Entry::type_leak()` is `None` for a definition without a `repeater`, which has no such
+  element (`item_resolved()` then gives the item as written). `Entry::type_leak()` (and
+  `item_resolved()`) read only the bare `type_leak(..)` element. A user
   check or `meta =` with the same last segment (`my::type_leak(1)`) is no longer taken for it.
   `Entry::find_meta` still compares the last segment.
 - A value path names a const parameter only where the parameter is in scope: the const
   parameter `N` of a method no longer lets `const M: usize = N;` of the trait pass (an error of
-  type-leak, for the consumer).
+  type-leak).
 - Breaking: `TypeLeak::from_kv` is removed. `TypeLeak` implements `syn::parse::Parse` for the
   `type_leak(..)` META element instead (`Entry::type_leak()` is unchanged).
 - Breaking: `KvArgs` and `Meta::kv()` are removed. Parse `key = value` args with your own

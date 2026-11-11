@@ -139,6 +139,13 @@
 //! it with others or to report it with another span. The API uses the types of
 //! `proc-macro2` 1 and `syn` 2.
 //!
+//! What is wrong with the item itself is reported later, where the generated code expands (the
+//! derive, or the runner), as it is for the attribute: a relative type without a `repeater`
+//! and, without one, every error of type-leak, each at its tokens of the item you gave. Keep
+//! the spans of the item for that. With a `repeater` the errors of type-leak go to the
+//! `type_leak(..)` META instead (see
+//! [Type context](macro@crate::announce#type-context)).
+//!
 //! [attrs]: crate::helper::attrs
 pub use announce_core::{
     announce, define_repeater, finish, try_announce, try_define_repeater, try_finish, Check,

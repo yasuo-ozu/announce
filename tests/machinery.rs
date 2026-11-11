@@ -90,6 +90,23 @@ pub mod user_defs {
     pub struct MergedAbove {
         pub a: u8,
     }
+
+    // The errors of type-leak go the way of the attribute: with a `repeater` the META of the item
+    // carries them (the definition compiles), and an item with nothing to carry and no `repeater`
+    // has no `type_leak(..)` element. Without a `repeater` they are errors at the definition
+    // (`machinery_errors` in `ui_options.rs`).
+    machinery_lib::announce::define_repeater!(pub Repeater);
+    pub trait Base {}
+
+    #[tracked(repeater = crate::Repeater, macro_name = CarriesAnnounce)]
+    pub struct Carries<T: Base> {
+        pub t: T,
+    }
+
+    #[tracked(macro_name = NothingAnnounce)]
+    pub struct Nothing {
+        pub t: u8,
+    }
 }
 
 macro_rules! capture {
@@ -158,6 +175,30 @@ fn the_announce_impl_resolves_through_the_facade() {
         tracked: true,
     };
     assert_eq!((p.x, p.kept, p.tracked), (1, 2, true));
+}
+
+mod carries {
+    use super::lib;
+    lib::CarriesAnnounce! { [lib::CarriesAnnounce!, capture!] }
+    pub mod nothing {
+        use super::super::lib;
+        lib::NothingAnnounce! { [lib::NothingAnnounce!, capture!] }
+    }
+}
+
+#[test]
+fn the_errors_of_type_leak_are_carried_by_a_repeater_through_the_machinery() {
+    let out = norm(carries::OUT);
+    assert!(
+        out.contains("type_leak(repeater=$crate::Repeater,id="),
+        "{}",
+        out
+    );
+    assert!(out.contains("@[{trait(Base)"), "{}", out);
+    // Nothing to carry and no `repeater`: no `type_leak(..)` element.
+    let out = norm(carries::nothing::OUT);
+    assert!(out.contains("pubstructNothing"), "{}", out);
+    assert!(!out.contains("type_leak"), "{}", out);
 }
 
 mod owned {

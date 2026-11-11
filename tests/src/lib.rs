@@ -16,7 +16,8 @@
 //!   so `cfg(test)` tells the defining crate from the calling one;
 //! - [`machinery`] and [`machinery_lib`]: a library whose macros announce with
 //!   `announce::machinery`;
-//! - [`ui_lib`]: a macro of a library that announces the item it is given, for the UI tests.
+//! - [`ui_lib`]: a library for the UI tests: a macro that announces the item it is given, and
+//!   items with a `repeater` whose table has errors, for `same_context!`.
 //!
 //! The test files reach them as `announce_tests::defs` and so on; a subcrate of a test
 //! file links them as siblings (`#[subcrate(::announce, defs)]`).
@@ -622,9 +623,7 @@ pub mod derive {
                         // The errors of type-leak are ignored in a copy, to list the entries.
                         let referrer = tl.result.clone().ignore_if(|_| true).finish()?;
                         for (ix, ty, context) in referrer.iter() {
-                            let projection = tl.projection.as_ref().ok_or_else(|| {
-                                syn::Error::new(proc_macro2::Span::call_site(), "no repeater")
-                            })?;
+                            let projection = &tl.projection;
                             // `<() as Repeater<ARGS, KEY>>::Type`: the arguments are the first
                             // generic argument of the trait.
                             let written = projection.of(&unit, context, ix)?;
@@ -3162,6 +3161,151 @@ pub mod defs {
         #[passthrough]
         pub struct UserBetweenTwoUnknown(pub u8);
     }
+    pub mod same_context {
+        //! Items with a `repeater` whose table has errors of type-leak (a relative trait path in a
+        //! bound, a relative value path in a discriminant): `announce::same_context!` accepts those
+        //! errors for the next callback in the module of the item, and fails to compile anywhere
+        //! else. The calls in the module compile here and make the copies that
+        //! `tests/same_context.rs` uses; the calls that fail are in `tests/ui_same_context.rs`.
+
+        use announce::announce;
+
+        ::announce::define_repeater!(pub Repeater);
+
+        pub mod m {
+            use super::announce;
+
+            pub mod inner {
+                pub struct Local(pub u8);
+                pub trait Base {
+                    fn base(&self) -> u8;
+                }
+                impl Base for Local {
+                    fn base(&self) -> u8 {
+                        self.0
+                    }
+                }
+            }
+            use inner::{Base, Local};
+
+            const ONE: isize = 1;
+
+            /// The relative trait path `Base` is an error of type-leak; `Local` is carried.
+            #[announce(repeater = crate::same_context::Repeater)]
+            pub struct Holder<T: Base> {
+                pub t: T,
+                pub a: Local,
+            }
+
+            /// A relative value path in a discriminant.
+            #[announce(repeater = crate::same_context::Repeater)]
+            pub enum Choice {
+                A = ONE,
+                B,
+            }
+
+            /// Nothing to accept.
+            #[announce(repeater = crate::same_context::Repeater)]
+            pub struct Plain(pub Local);
+
+            // In front of the item: the names of a module do not depend on the order of its items.
+            Holder! { [Holder!, ::announce::same_context!, ::announce_test_derive::resolved_copy!] HolderBefore }
+
+            Holder! { [Holder!, ::announce::same_context!, ::announce_test_derive::resolved_copy!] HolderCopy }
+            Choice! { [Choice!, ::announce::same_context!, ::announce_test_derive::resolved_copy!] ChoiceCopy }
+            Plain! { [Plain!, ::announce::same_context!, ::announce_test_derive::resolved_copy!] PlainCopy }
+
+            /// A macro of the module that builds the chain: its names are those of the module.
+            macro_rules! through_the_check {
+                ($item:ident, $name:ident) => {
+                    $item! { [$item!, ::announce::same_context!, ::announce_test_derive::resolved_copy!] $name }
+                };
+            }
+            through_the_check!(Holder, HolderForwarded);
+
+            // Without the check the callback reports the errors, with it they are accepted: the
+            // rows say `Entry::item_resolved` for each entry, in the order of the definitions.
+            Holder! {
+                [Holder!, Choice!, Plain!, ::announce_test_derive::table_errors!] ROWS_BEFORE
+            }
+            Holder! {
+                [Holder!, Choice!, Plain!, ::announce::same_context!, ::announce_test_derive::table_errors!] ROWS_AFTER
+            }
+
+            /// The item of the entry, as text.
+            macro_rules! item_text {
+                (@announce_format "1" $( ($($o:tt)*) )? [$($l:tt)*] $($p:ident)? $(:: $s:ident)* ! => [$($m:tt)*] { $($item:tt)* } $($r:tt)*) => {
+                    stringify!($($item)*)
+                };
+            }
+
+            /// In an expression the check is a block, and the callback's expression is its value.
+            pub fn context_in_expr() -> &'static str {
+                Holder! { (expr) [Holder!, ::announce::same_context!, item_text!] }
+            }
+
+            macro_rules! method {
+                (@announce_format "1" [$($l:tt)*] $($t:tt)*) => {
+                    pub fn from_the_item(&self) -> u8 {
+                        9
+                    }
+                };
+            }
+
+            /// The check of `same_context!` is an item, which an `impl` cannot hold: the call goes
+            /// beside the impl, and the call in the impl has no check.
+            pub struct Methods;
+
+            Holder! { [Holder!, ::announce::same_context!] }
+
+            impl Methods {
+                Holder! { [Holder!, method!] }
+            }
+
+            pub fn in_fn() -> u8 {
+                Holder! { [Holder!, ::announce::same_context!, ::announce_test_derive::resolved_copy!] HolderInFn }
+                let h = HolderInFn {
+                    t: Local(5),
+                    a: Local(6),
+                };
+                h.t.base() + h.a.0
+            }
+
+            /// A submodule that brings the module's names in scope.
+            pub mod child {
+                use super::*;
+
+                Holder! { [Holder!, ::announce::same_context!, ::announce_test_derive::resolved_copy!] HolderInChild }
+            }
+        }
+
+        /// An item announced in a function body, checked there and in a nested block.
+        pub fn in_a_fn_body() -> u8 {
+            struct Local(u8);
+            trait Base {
+                fn base(&self) -> u8;
+            }
+            impl Base for Local {
+                fn base(&self) -> u8 {
+                    self.0
+                }
+            }
+
+            #[allow(dead_code)]
+            #[announce(repeater = crate::same_context::Repeater)]
+            struct Item<T: Base> {
+                t: T,
+            }
+
+            Item! { [Item!, ::announce::same_context!, ::announce_test_derive::resolved_copy!] Outer }
+            let first = Outer { t: Local(1) }.t.base();
+            let second = {
+                Item! { [Item!, ::announce::same_context!, ::announce_test_derive::resolved_copy!] Inner }
+                Inner { t: Local(2) }.t.base()
+            };
+            first + second
+        }
+    }
     pub mod runner {
         //! Several announcements of one item: the first announcement puts the runner (the hidden
         //! attribute `__announce_runner`) last among the attributes of the item, the others are
@@ -4035,9 +4179,11 @@ pub mod defs {
         pub struct NoLeaks2;
     }
 
-    /// The errors of type-leak are in the table, not at the definition: the items compile, the table
-    /// has the errors (and, with a `repeater`, the impls of the entries), and the consumer decides
-    /// (`tests/type_leak.rs`; the UI tests that report them are in `tests/ui_leak.rs`).
+    /// With a `repeater` the errors of type-leak are in the table, not at the definition: the items
+    /// compile, the table has the errors and the impls of the entries, and the consumer decides
+    /// (`tests/type_leak.rs`; the UI tests that report them are in `tests/ui_leak.rs`). Without a
+    /// `repeater` they are errors at the definition (`leak_definition_errors` in the same file),
+    /// so there is no such item here.
     pub mod table_errors {
         use super::announce;
 
@@ -4050,8 +4196,9 @@ pub mod defs {
         }
         use inner::{Base, Local, Wrap};
 
-        /// Without a `repeater`, and nothing relative but a trait path: the table has the error only.
-        #[announce]
+        /// With a `repeater`, and nothing relative but a trait path: the table has the error and no
+        /// entry.
+        #[announce(repeater = crate::table_errors::Repeater)]
         pub trait OnlyErrors: Base {
             fn f(&self) -> u8;
         }
@@ -4068,7 +4215,7 @@ pub mod defs {
             fn f(&self, b: Local);
         }
 
-        /// Nothing at all: no table.
+        /// Nothing at all, and no `repeater`: no `type_leak(..)` element.
         #[announce]
         pub trait Nothing {
             fn f(&self) -> u8;
@@ -4481,10 +4628,39 @@ pub mod machinery_lib {
     pub use machinery::{owner, pair, tracked};
 }
 
-// A macro of a library that announces the item it is given (`tests/ui_leak.rs`).
-// `ui_lib::announce` is the `announce` it links.
+// A library for the UI tests. `ui_lib::announce` is the `announce` it links. Its items have a
+// `repeater` and an error of type-leak (a relative trait path in a bound): the UI tests of
+// `same_context!` call them from another crate (`tests/ui_same_context.rs`).
 #[subcrate(::announce)]
 pub mod ui_lib {
+    announce::define_repeater!(pub Repeater);
+
+    pub mod m {
+        use announce::announce;
+
+        pub mod inner {
+            pub trait UiBase {}
+        }
+        use inner::UiBase;
+
+        #[announce(repeater = crate::Repeater)]
+        pub struct Holder<T: UiBase> {
+            pub t: T,
+        }
+
+        #[announce(repeater = crate::Repeater)]
+        pub struct Plain(pub u8);
+    }
+
+    /// Calls the trampoline of an item of the library through `$crate`. A proc macro cannot tell
+    /// which crate that is, so the texts of the error name the path without the crate.
+    #[macro_export]
+    macro_rules! check_holder {
+        () => {
+            $crate::m::Holder! { [$crate::m::Holder!, $crate::announce::same_context!] }
+        };
+    }
+
     /// Announces the item it is given: the item is the user's (`leak_errors` in
     /// `tests/ui_leak.rs`).
     #[macro_export]

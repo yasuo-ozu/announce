@@ -244,7 +244,8 @@ fn method_lifetime_kept_by_another_argument() {
     assert_eq!(c::ty::T, ["[Wrap<'a>@(&'a(),)]"]);
 }
 
-// The errors of type-leak travel in the table: the consumer reports them, or allows them.
+// With a `repeater`, the errors of type-leak travel in the table: the consumer reports them, or
+// allows them. Without one there is no table: `#[announce]` reports them at the definition.
 mod errors {
     pub mod rows {
         ::announce_tests::defs::table_errors::OnlyErrors! {
@@ -269,7 +270,7 @@ mod errors {
     }
     pub mod meta {
         ::announce_tests::defs::table_errors::OnlyErrors! {
-            [::announce_tests::defs::table_errors::OnlyErrors!, ::announce_tests::defs::table_errors::Mixed!, ::announce_tests::defs::table_errors::Clean!, ::announce_tests::derive::rest_probe!]
+            [::announce_tests::defs::table_errors::OnlyErrors!, ::announce_tests::defs::table_errors::Mixed!, ::announce_tests::defs::table_errors::Clean!, ::announce_tests::defs::table_errors::Nothing!, ::announce_tests::derive::rest_probe!]
         }
     }
 }
@@ -287,16 +288,20 @@ fn the_errors_of_type_leak_are_in_the_table_for_the_consumer() {
 }
 
 #[test]
-fn a_table_without_a_repeater_has_the_errors_and_no_entry() {
-    // The META of an item without a `repeater`: no `repeater` and no `id`, the context and the
-    // result with the error; with a `repeater`, the table has the entries and the error.
+fn a_repeater_table_has_the_errors_and_the_entries() {
+    // The META of an item with a `repeater` always has the repeater and the `id`, the context and
+    // the result: with the error only (`OnlyErrors`), with the entry and the error (`Mixed`) and
+    // with the entry alone (`Clean`).
     let m = errors::meta::META;
-    assert_eq!(m.len(), 3);
-    let only = norm(m[0]);
-    assert!(only.starts_with("type_leak(context="), "{}", only);
+    assert_eq!(m.len(), 4);
+    let only = without_id(m[0]);
+    assert!(
+        only.starts_with("type_leak(repeater=$crate::table_errors::Repeater,id=ID,context="),
+        "{}",
+        only
+    );
     assert!(only.contains(",result=[\"type-leak-format-"), "{}", only);
     assert!(only.contains("@[{trait(Base)"), "{}", only);
-    assert!(!only.contains("repeater="), "{}", only);
     let mixed = without_id(m[1]);
     assert!(
         mixed.starts_with("type_leak(repeater=$crate::table_errors::Repeater,id=ID,context="),
@@ -314,4 +319,14 @@ fn a_table_without_a_repeater_has_the_errors_and_no_entry() {
     // The entries: `OnlyErrors` has none, `Mixed` has `Local` and not `Wrap<'_>`.
     assert_eq!(errors::only::T, ["[]"]);
     assert_eq!(errors::types::T, ["[Local@()]"]);
+}
+
+#[test]
+fn without_a_repeater_and_with_nothing_to_report_there_is_no_type_leak_element() {
+    // `Nothing` has no `repeater`, and nothing that a table would carry or type-leak would report:
+    // its META has no `type_leak(..)` element at all (and `Entry::type_leak()` is `None`).
+    let m = errors::meta::META;
+    assert_eq!(m[3], "");
+    assert!(!m[3].contains("type_leak"), "{}", m[3]);
+    assert_eq!(errors::rows::ROWS[3], "-");
 }

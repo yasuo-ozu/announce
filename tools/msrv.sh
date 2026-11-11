@@ -5,8 +5,9 @@
 #          the tests (announce-tests, renamed): their definers use `repeater`s
 #   1.59   the whole workspace, without the UI tests: `tests/ui_*.rs` are emptied in
 #          the copy, as they assert the texts of a current rustc
-#   1.78   announce and announce-core: 1.78 is the first with `#[diagnostic::on_unimplemented]`,
-#          which the `Announce` trait uses for its error text (1.57 and 1.59 do not have it)
+#   1.78   announce and announce-core, and the texts of a failing `announce::same_context!`:
+#          1.78 has `#[diagnostic::on_unimplemented]` and not yet `do_not_recommend` (1.85).
+#          The other steps here have neither, and stable and nightly have both
 # Needs the rustup toolchains 1.57.0, 1.59.0 and 1.78.0 (`rustup toolchain install
 # 1.57.0 --profile minimal`), and a stable cargo of 1.84 or newer. Set
 # CARGO_NET_OFFLINE=true to use only the local cargo cache.
@@ -46,4 +47,47 @@ done
 run 1.59.0 test --workspace
 run 1.78.0 test -p announce -p announce-core
 
+# The doctests only see that a failing `same_context!` fails. On 1.78 it must also say why
+# (`on_unimplemented`) and must not trip over `do_not_recommend`, which 1.78 does not know.
+mkdir texts
+# The workspace's lock file, so that the crate gets the same versions (unicode-width).
+cp Cargo.lock texts/Cargo.lock
+cat >texts/Cargo.toml <<'MANIFEST'
+[package]
+name = "texts"
+version = "0.0.0"
+edition = "2021"
+
+[workspace]
+
+[dependencies]
+announce = { path = ".." }
+MANIFEST
+mkdir texts/src
+cat >texts/src/lib.rs <<'SOURCE'
+announce::define_repeater!(pub Repeater);
+
+mod m {
+    pub trait Base {}
+
+    // A relative trait path in a bound is an error of type-leak in the table of the item.
+    #[announce::announce(repeater = crate::Repeater)]
+    pub struct Item<T: Base>(pub T);
+
+    // In the module of the item: fine.
+    Item! { [Item!, announce::same_context!] }
+}
+
+m::Item! { [m::Item!, announce::same_context!] }
+SOURCE
+echo "msrv: cargo +1.78.0 build (a failing same_context!)"
+if cargo +1.78.0 build --offline --manifest-path texts/Cargo.toml --target-dir target 2>texts/stderr; then
+    echo "msrv: the failing same_context! built" >&2
+    exit 1
+fi
+grep -q "use absolute path: 'Base'" texts/stderr || { cat texts/stderr; echo "msrv: no texts on 1.78" >&2; exit 1; }
+grep -q "is used outside its module" texts/stderr || { cat texts/stderr; echo "msrv: no way in on 1.78" >&2; exit 1; }
+! grep -q "^warning" texts/stderr || { cat texts/stderr; echo "msrv: a warning on 1.78" >&2; exit 1; }
+# One error: the call in the module passed.
+grep -q "due to 1 previous error" texts/stderr || { cat texts/stderr; echo "msrv: not one error on 1.78" >&2; exit 1; }
 echo "msrv: ok"

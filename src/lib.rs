@@ -203,8 +203,10 @@
 /// # Type context
 ///
 /// Callbacks use the item's tokens in another crate. So every path in them must mean the
-/// same thing there. `#[announce]` checks this at the definition and reports an error at a
-/// path that would not resolve. Most items need nothing.
+/// same thing there. Without a `repeater`, every path must resolve everywhere, and
+/// `#[announce]` reports at the definition each one that does not, in type-leak's words. With a
+/// `repeater`, the relative types are carried, and the parts that no repeater can carry go to
+/// the callback, which decides. Most items need nothing.
 ///
 /// ## What resolves everywhere
 ///
@@ -244,7 +246,8 @@
 /// ```
 ///
 /// For each relative type, `#[announce]` emits an impl of the repeater for `()` next to
-/// the item. With a `repeater`, `META` always has one more element, `type_leak(..)`. A
+/// the item. With a `repeater`, `META` always has one more element, `type_leak(..)`, with
+/// errors in it or without. Without a `repeater` it has none. A
 /// callback reads it with `announce::helper::Entry::type_leak`. Its format is in
 /// [`announce::helper::TypeLeak`]. `Entry::item_resolved` rewrites each relative type in the
 /// item to `<() as $crate::Repeater<ARGS, KEY>>::Type`. That resolves in any crate, because
@@ -253,12 +256,23 @@
 /// ## What a repeater does not carry
 ///
 /// A repeater carries types only. type-leak finds the parts that no repeater can carry, and
-/// copies them as written. `#[announce]` does not report them. They are in the `result` of
-/// the `type_leak(..)` element, and the callback decides. `Entry::item_resolved` reports
-/// all of them as errors, in type-leak's own words. A callback can allow some first, with
-/// `allow`, `ignore` or `ignore_if` of type-leak's `LeakerResult`. It must know that the
-/// part compiles as written where it copies it. An item with such errors but no relative
-/// type has the `type_leak(..)` element too, without `repeater` and `id`.
+/// copies them as written. With a `repeater`, `#[announce]` does not report them. They are in
+/// the `result` of the `type_leak(..)` element, and the callback decides. `Entry::item_resolved`
+/// reports all of them as errors, in type-leak's own words. A callback can allow some first,
+/// with `allow`, `ignore` or `ignore_if` of type-leak's `LeakerResult`. It must know that the
+/// part compiles as written where it copies it. The element is there with no errors in it
+/// if there is nothing to report.
+///
+/// Without a `repeater` nothing is carried, so `#[announce]` reports every one of them at the
+/// definition, with the same words, at the same tokens (see
+/// [Errors at the definition](#errors-at-the-definition)).
+///
+/// An item meant for its own module can let its consumers accept them there: a caller puts
+/// [`announce::same_context!`] in the chain in front of the callback. In the module of the item
+/// it forwards the item with the errors accepted, so the callback copies those parts as written.
+/// Anywhere else it is a compile error at each of them, instead of the callback's. A definition
+/// with errors in its table has a private marker next to it, which only its module can see, for
+/// that.
 ///
 /// The common causes are:
 ///
@@ -279,12 +293,14 @@
 ///
 /// ## Errors at the definition
 ///
-/// `#[announce]` itself reports these. Each one points at its tokens in the item, and all
-/// are reported at once.
+/// `#[announce]` reports these. Each one points at its tokens in the item, and all are
+/// reported at once.
 ///
+/// - Without a `repeater`: every cause in the list above, in type-leak's own words.
 /// - A relative type without a `repeater`. Add the option, or write the path absolutely.
 /// - A relative type in a type alias, which takes no `repeater`. Write
-///   `::core::option::Option<crate::Local>`, not `Option<Local>`.
+///   `::core::option::Option<crate::Local>`, not `Option<Local>`. The causes above are errors
+///   in an alias too.
 /// - A relative type that names `Self`, as `Local<Self>` does. The impls of the repeater
 ///   are for `()`, which has no `Self`. `::std::boxed::Box<Self::Out>` and a bare
 ///   `Self::Out` are fine.
@@ -322,6 +338,7 @@
 /// `&mut self` methods, and at most `Send` and `Sync` as supertraits. With
 /// `emit_item = false` or `mock` there is no impl.
 ///
+/// [`announce::same_context!`]: macro@crate::same_context
 /// [wire format]: helper::Input#the-wire-format
 /// [`announce::helper::attrs`]: helper::attrs
 /// [`announce::helper::TypeLeak`]: helper::TypeLeak
@@ -465,5 +482,112 @@ pub mod machinery;
 
 #[doc(hidden)]
 pub mod __private {
-    pub use announce_macros::{__announce_runner, finish, remove, Capture};
+    pub use announce_macros::{__announce_runner, finish, remove, same_context_impl, Capture};
+
+    // The parts of the check of `same_context!`. It calls `__announce_ctx` on a `Probe<R>`: inside
+    // the item's module the definition's private trait answers `ThisCallInTheModule`; elsewhere
+    // only `ContextFallback` is found, after an autoref, and answers `ThisCall`.
+    pub struct Probe<const R: u64>;
+    pub struct ThisCallInTheModule;
+    pub struct ThisCall;
+
+    pub trait ContextFallback {
+        fn __announce_ctx(self) -> ThisCall;
+    }
+
+    impl<const R: u64> ContextFallback for &Probe<R> {
+        fn __announce_ctx(self) -> ThisCall {
+            ThisCall
+        }
+    }
+}
+
+/// A callback for the chain of a trampoline call: it requires the call to be in the module of an
+/// item that has parts which resolve there only, and lets the next callback copy those parts.
+///
+/// An item announced with a `repeater` can have parts that no repeater can carry: a relative trait
+/// path in a bound, a relative value path, a type with `'_`, and so on (see
+/// [What a repeater does not carry](macro@crate::announce#what-a-repeater-does-not-carry)). They
+/// are in the item's table as errors of type-leak, and a callback copies them as written. There
+/// they resolve only in the module of the item: the module itself, its function bodies and the
+/// submodules that `use super::*`. `Entry::item_resolved` reports them as errors; a callback that
+/// takes them decides that the call is in the right module. `same_context!` makes that decision
+/// for it: put it in the chain, in front of the callback. For each item whose table has errors
+/// it
+///
+/// - emits a check that fails to compile unless the call is in the module of the item. It gives
+///   one error for each distinct error, at its tokens in the definition (all of them underlined)
+///   and in type-leak's words, and
+/// - forwards the item with its errors accepted (`LeakerResult::ignore` of type-leak), so the next
+///   callback's `Entry::item_resolved` copies those parts as written.
+///
+/// An item without a table, or whose table has no errors, passes through unchanged, as does
+/// everything else the call carries. The next element is called as usual.
+///
+/// ```ignore
+/// # fn main() {}
+/// announce::define_repeater!(pub Repeater);
+///
+/// mod m {
+///     pub trait Base {}
+///
+///     // `Base` is a relative trait path: an error of type-leak in the table of `Item`.
+///     #[announce::announce(repeater = crate::Repeater)]
+///     pub struct Item<T: Base>(pub T);
+///
+///     // In the module of `Item`: it compiles, and `my_lib::callback!` gets `Item` with `Base`
+///     // as written.
+///     Item! { [Item!, announce::same_context!, my_lib::callback!] }
+/// }
+///
+/// // Outside the module: an error at `Base` in the definition.
+/// m::Item! { [m::Item!, announce::same_context!, my_lib::callback!] }
+/// ```
+///
+/// ```text
+/// error[E0277]: use absolute path: 'Base'
+///   --> src/main.rs:8:24
+///    |
+///  8 |     pub struct Item<T: Base>(pub T);
+///    |                        ^^^^ relative path, not in scope where `m::Item!` is called
+///    |
+///    = help: the trait `InModuleOf_Item` is not implemented for `announce::__private::ThisCall`
+///    = note: `m::Item` is used outside its module `m`
+///    = note: write `Base` with an absolute path (e.g. `::my_crate::Base`)
+/// note: required by a bound in `announce_check::Check::used_outside_its_module`
+///   --> src/main.rs:16:4
+///    |
+/// 16 | m::Item! { [m::Item!, announce::same_context!, my_lib::callback!] }
+///    |    ^^^^ required by this bound in `Check::used_outside_its_module`
+/// ```
+///
+/// What decides is the module where the call expands, not how the name of the trampoline got
+/// there. For a call in the body of a `macro_rules!` macro that is the module of the invocation,
+/// not the module that defines the macro. A module that imports `Item` with `use` is outside,
+/// even when `Base` is in scope in it.
+///
+/// The texts need Rust 1.78 (`#[diagnostic::on_unimplemented]`); 1.85 shortens the error. On
+/// 1.78 and later the check does not compile in a `#[no_implicit_prelude]` module, which has no
+/// `diagnostic` attributes in scope, so leave `same_context!` out of calls there.
+///
+/// The check is a `const _` item, so `same_context!` works in item and statement position, and in
+/// expression position when the call starts with the `(expr)` option
+/// (`Item! { (expr) [Item!, announce::same_context!, cb!] }`): the checks go in a block with the
+/// value. It does not work in type or pattern position, where other trampoline calls do. It
+/// never goes inside an `impl` or a `trait` block either: put it at module level beside the
+/// impl (its answer depends only on the module where the call expands), and call the callback in
+/// the impl without it:
+///
+/// ```text
+/// Item! { [Item!, announce::same_context!] }        // module level: the check
+/// impl S { Item! { [Item!, my::method_callback!] } }  // the real call, no check
+/// ```
+///
+/// `same_context!` sees the items that have arrived at its place in the chain, not ones that a
+/// later callback fetches (`Input::gather`), so list the trampolines in front of it.
+#[macro_export]
+macro_rules! same_context {
+    ($($input:tt)*) => {
+        $crate::__private::same_context_impl! { $crate, $($input)* }
+    };
 }

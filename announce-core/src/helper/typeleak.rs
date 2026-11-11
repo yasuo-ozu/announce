@@ -12,17 +12,21 @@
 //! rewriting: a callback uses type-leak's API on its fields, or
 //! [`Entry::item_resolved`](crate::helper::Entry::item_resolved), which does it in one call.
 //!
-//! The errors of type-leak (the parts that no table can carry) are in the result too.
-//! The definer does not report them: the consumer does. `Entry::item_resolved` reports them
-//! all at once. A callback that allows some first uses `allow`, `ignore` and `ignore_if` of
-//! [`TypeLeak::result`], then `finish`.
+//! The errors of type-leak (the parts that no repeater can carry) are in the result too, for a
+//! definition with a `repeater`. The definer does not report them: the consumer does.
+//! `Entry::item_resolved` reports them all at once. A callback that allows some first uses
+//! `allow`, `ignore` and `ignore_if` of [`TypeLeak::result`], then `finish`. A call in the
+//! module of the item can accept them all with [`same_context()`](crate::helper::same_context)
+//! (`announce::same_context!`), which checks the module and `ignore`s each error in the table it
+//! forwards. A definition without a `repeater` has no `type_leak(..)` element: there,
+//! `#[announce]` reports these errors at the definition.
 //!
 //! The use-site arguments of a replacement come from [`Referrer::complete_args`]. The
 //! definer's impls come from [`LeakerResult::repeater_impls`], which encodes the same
 //! generics, so the two sides cannot disagree.
 
 use crate::helper::keys::{need, read_element};
-use proc_macro2::{Literal, Span, TokenStream};
+use proc_macro2::{Literal, TokenStream};
 use syn::parse::{Parse, ParseStream};
 use syn::visit_mut::VisitMut;
 use syn::{Error, Item, Path, Result, Type};
@@ -59,9 +63,9 @@ use type_leak::{ContextId, ImplSelf, LeakerResult, Projection, Referrer};
 /// the `Referrer`, then the errors that remain, if any. It is opaque to announce: do not
 /// parse it yourself. Its first token is a format tag, and a version of type-leak that does
 /// not match is an error. `context` is the top-level `ContextId` of the item in it, where a
-/// callback rewrites the item. `repeater` and `id` are there when the definition has
-/// `repeater = ..`, both or neither: without them the META has no impl behind it, and it is
-/// there for the errors of type-leak that the consumer reports ([`result`](Self::result)).
+/// callback rewrites the item. The element is there for every definition with
+/// `repeater = ..`, with errors in the `result` or without. A definition without a `repeater`
+/// has no such element, and reading one without `repeater` and `id` is an error.
 /// Other keys are ignored when reading with `syn::parse2::<TypeLeak>(meta)`.
 ///
 /// A callback calls `Entry::item_resolved`. To decide on the errors first, it uses type-leak's
@@ -78,14 +82,13 @@ use type_leak::{ContextId, ImplSelf, LeakerResult, Projection, Referrer};
 ///     let item: syn::ItemStruct = syn::parse_quote! { struct S { a: Local } };
 ///     let context = leaker.intern_struct(&item);
 ///     let projection = TypeLeak::projection_of(syn::parse_quote!(crate::Repeater), 7);
-///     TypeLeak::new(Some(projection), context, leaker.result()).meta()
+///     TypeLeak::new(projection, context, leaker.result()).meta()
 /// };
 /// let tl: TypeLeak = syn::parse2(meta)?;
 /// // Errors of type-leak would be accepted here: `tl.result.ignore_if(..)`.
 /// let referrer = tl.result.clone().finish().unwrap();
-/// let projection = tl.projection.as_ref().expect("a repeater");
 /// let mut item: syn::Item = syn::parse_quote! { struct S { a: Local } };
-/// referrer.visitor(tl.context, projection).visit_item_mut(&mut item);
+/// referrer.visitor(tl.context, &tl.projection).visit_item_mut(&mut item);
 /// let written = template_quote::ToTokens::to_token_stream(&item).to_string();
 /// assert!(written.contains("crate :: Repeater"));
 /// # Ok::<(), syn::Error>(())
@@ -94,12 +97,9 @@ use type_leak::{ContextId, ImplSelf, LeakerResult, Projection, Referrer};
 pub struct TypeLeak {
     /// How the definer wrote its impls, and so how the entries are written: the repeater trait
     /// (`$crate::Repeater`) and the `id` of the table, which is the `KEY`'s high half, for the
-    /// marker `()`. `None` for a definition without `repeater`, which has no impl: its table has
-    /// no entries (the definer refuses entries without a `repeater`) and is there for the errors.
-    ///
-    /// `Referrer::complete_args` takes a `&Projection` even then. Pass `Projection::unused()`:
-    /// nothing is written through it.
-    pub projection: Option<Projection>,
+    /// marker `()`. It is the `repeater` and the `id` of the META, which a definition with a
+    /// `repeater` always has.
+    pub projection: Projection,
     /// The top-level context of the item in the [`result`](Self::result). Reading the META checks
     /// that the result has it.
     pub context: ContextId,
@@ -113,8 +113,9 @@ pub struct TypeLeak {
 }
 
 impl TypeLeak {
-    /// The table of `result`, for the item whose top-level context is `context`.
-    pub fn new(projection: Option<Projection>, context: ContextId, result: LeakerResult) -> Self {
+    /// The table of `result`, for the item whose top-level context is `context`, written by
+    /// `projection`.
+    pub fn new(projection: Projection, context: ContextId, result: LeakerResult) -> Self {
         TypeLeak {
             projection,
             context,
@@ -134,41 +135,29 @@ impl TypeLeak {
     /// any crate. The copy is in the scope of the item itself: every generic by its own name.
     ///
     /// It fails if an error of type-leak remains (all of them, as one error, so that one run lists
-    /// everything the item cannot carry), if there are types to replace but no
-    /// [`projection`](Self::projection), or if the table is inconsistent (an entry has no impl
+    /// everything the item cannot carry), or if the table is inconsistent (an entry has no impl
     /// for the marker, as the definer's impls are). An empty `Referrer` leaves the item as it is.
     pub(crate) fn resolve_into(&self, item: &mut Item) -> Result<()> {
         let referrer = self.result.clone().finish()?;
-        if !referrer.is_empty() {
-            let projection = self.projection.as_ref().ok_or_else(|| {
-                Error::new(
-                    Span::call_site(),
-                    "announce: the `type_leak(..)` META has types to replace but no `repeater` \
-                     and `id`: the definition has no impl to write them by",
-                )
-            })?;
-            let unit: Type = syn::parse_quote!(());
-            for (entry, _, context) in referrer.iter() {
-                projection.of(&unit, context, entry)?;
-            }
+        let unit: Type = syn::parse_quote!(());
+        for (entry, _, context) in referrer.iter() {
+            self.projection.of(&unit, context, entry)?;
         }
-        if let Some(projection) = self.projection.as_ref() {
-            referrer
-                .visitor(self.context, projection)
-                .visit_item_mut(item);
-        }
+        referrer
+            .visitor(self.context, &self.projection)
+            .visit_item_mut(item);
         Ok(())
     }
 
     /// The `type_leak(..)` META element, as the definer writes it.
     pub fn meta(&self) -> TokenStream {
         let (context, result) = (&self.context, &self.result);
-        let projection = self.projection.as_ref().map(|p| {
-            let (repeater, id) = (&p.path, Literal::u64_suffixed(p.id));
-            quote! { repeater = #repeater, id = #id, }
-        });
+        let (repeater, id) = (
+            &self.projection.path,
+            Literal::u64_suffixed(self.projection.id),
+        );
         quote! {
-            type_leak(#projection context = #context, result = [#result])
+            type_leak(repeater = #repeater, id = #id, context = #context, result = [#result])
         }
     }
 }
@@ -241,14 +230,17 @@ impl Parse for TypeLeak {
                 ));
             }
         }
-        // Both or neither: without them there is no impl.
-        let projection = match (repeater, id) {
-            (None, None) => None,
-            (repeater, id) => Some(Self::projection_of(
-                need(repeater, &name, "repeater")?,
-                need(id, &name, "id")?,
-            )),
-        };
+        // A definition without a `repeater` has no such element: no impl is behind one without.
+        if repeater.is_none() && id.is_none() {
+            return Err(Error::new(
+                name.span(),
+                "announce: the `type_leak(..)` META has no `repeater` and no `id`: announce \
+                 writes it only for a definition with `repeater = ..`, and reports the errors of \
+                 type-leak at the definition of one without",
+            ));
+        }
+        let projection =
+            Self::projection_of(need(repeater, &name, "repeater")?, need(id, &name, "id")?);
         Ok(TypeLeak::new(projection, context, result))
     }
 }
@@ -280,7 +272,7 @@ mod tests {
             _ => panic!("struct, enum or trait"),
         };
         TypeLeak::new(
-            Some(TypeLeak::projection_of(syn::parse_quote!(::my::R), 7)),
+            TypeLeak::projection_of(syn::parse_quote!(::my::R), 7),
             context,
             leaker.result(),
         )
@@ -305,12 +297,10 @@ mod tests {
     }
 
     /// `item` written for a use site with `args`, with type-leak's API on the fields of `tl`:
-    /// the visitor, then `Referrer::complete_args` (`Projection::unused()` when the table has
-    /// none, as the docs of `TypeLeak::projection` say).
+    /// the visitor, then `Referrer::complete_args`.
     fn resolved_at(tl: &TypeLeak, item: &mut Item, args: &[GenericArgument]) -> Result<()> {
         let referrer = tl.result.clone().finish()?;
-        let placeholder = Projection::unused();
-        let projection = tl.projection.as_ref().unwrap_or(&placeholder);
+        let projection = &tl.projection;
         referrer
             .visitor(tl.context, projection)
             .visit_item_mut(item);
@@ -349,7 +339,7 @@ mod tests {
         assert_eq!(back.result.errors(), tl.result.errors());
         assert_eq!(ignored_view(&back.result), ignored_view(&tl.result));
         assert_eq!(back.context, tl.context);
-        let projection = back.projection.as_ref().unwrap();
+        let projection = &back.projection;
         assert_eq!(s(&projection.path), "::my::R");
         assert_eq!(projection.id, 7);
         assert!(entries(&back).len() >= 3);
@@ -364,26 +354,6 @@ mod tests {
             "{}",
             meta
         );
-    }
-
-    #[test]
-    fn a_table_without_a_projection_has_neither_repeater_nor_id() {
-        let item: Item = syn::parse_quote! { struct S<T: Base>(T); };
-        let mut tl = table_of(&item);
-        tl.projection = None;
-        let meta = s(tl.meta());
-        assert!(
-            meta.starts_with(&format!(
-                "type_leak(context={},result=[\"type-leak-format-",
-                tl.context
-            )),
-            "{}",
-            meta
-        );
-        let back = read(&tl);
-        assert!(back.projection.is_none());
-        assert_eq!(back.result.errors(), tl.result.errors());
-        assert_eq!(back.result.errors().len(), 1);
     }
 
     #[test]
@@ -434,11 +404,11 @@ mod tests {
         let (r, i) = ("repeater = ::my::R,", "id = 7u64,");
         assert!(syn::parse_str::<TypeLeak>(&meta(r, i, "")).is_ok());
         let err = |src: String| syn::parse_str::<TypeLeak>(&src).unwrap_err().to_string();
-        // Both or neither.
+        // Both are needed: announce writes the element for a definition with a `repeater` only.
         assert!(err(meta("", i, "")).contains("missing `repeater`"));
         assert!(err(meta(r, "", "")).contains("missing `id`"));
-        let none = syn::parse_str::<TypeLeak>(&meta("", "", "")).unwrap();
-        assert!(none.projection.is_none());
+        let none = err(meta("", "", ""));
+        assert!(none.contains("no `repeater` and no `id`"), "{}", none);
         assert!(err(meta(r, i, "extra")).contains("unexpected tokens after the result"));
         // The id is the high half of the `KEY`, a `u64`.
         assert!(err(meta(r, "id = 18446744073709551616u64,", "")).contains("too large"));
@@ -470,7 +440,7 @@ mod tests {
         assert_eq!(lookup(&tl, syn::parse_quote!(T)), None);
         assert_eq!(lookup(&tl, syn::parse_quote!(u8)), None);
         // The marker is `()`, the KEY has the id in its high half.
-        let projection = tl.projection.as_ref().unwrap();
+        let projection = &tl.projection;
         let entry = entries(&tl)[wrap].0;
         assert_eq!(projection.key(entry) >> 64, 7);
         assert_eq!(projection.key(entry) as u64 as usize, wrap);
@@ -697,17 +667,11 @@ mod tests {
     }
 
     #[test]
-    fn types_to_replace_need_a_projection() {
-        let item: Item = syn::parse_quote! { struct S { a: Local } };
-        let mut tl = table_of(&item);
-        tl.projection = None;
-        let err = tl.resolve_into(&mut item.clone()).unwrap_err().to_string();
-        assert!(err.contains("no `repeater` and `id`"), "{}", err);
-        // Nothing to replace: nothing to write, and `Projection::unused()` is enough for a use
-        // site.
+    fn a_table_with_no_entry_leaves_the_item_as_it_is() {
+        // Nothing to replace: the item is as written, with the projection or at a use site.
         let item: Item = syn::parse_quote! { struct S { a: u8 } };
-        let mut tl = table_of(&item);
-        tl.projection = None;
+        let tl = table_of(&item);
+        assert!(entries(&tl).is_empty());
         assert_eq!(s(resolved(&tl, &item)), s(&item));
         let mut it = item.clone();
         resolved_at(&tl, &mut it, &[]).unwrap();
@@ -742,11 +706,13 @@ mod tests {
         let tl = table_of(&item);
         let err = entry(&tl, &item).item_resolved().unwrap_err();
         assert_eq!(err.into_iter().count(), 2);
-        // An empty table, with no projection or with one, leaves the item as it is.
+        // An empty table leaves the item as it is.
         let item: Item = syn::parse_quote! { struct S { a: u8 } };
-        let mut tl = table_of(&item);
+        let tl = table_of(&item);
         assert_eq!(s(entry(&tl, &item).item_resolved().unwrap()), s(&item));
-        tl.projection = None;
-        assert_eq!(s(entry(&tl, &item).item_resolved().unwrap()), s(&item));
+        // Without a `type_leak(..)` element there is no table: the item as written.
+        let input: Input = syn::parse_quote! { [cb!] a::S! => [] { #item } };
+        assert!(input.entries[0].type_leak().unwrap().is_none());
+        assert_eq!(s(input.entries[0].item_resolved().unwrap()), s(&item));
     }
 }

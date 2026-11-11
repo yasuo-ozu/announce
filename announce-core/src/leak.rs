@@ -8,20 +8,27 @@
 //! both sides), primitives with `allow_primitive`, and with `allow_std_prelude = true` the
 //! prelude names (`Rules::prelude()`: the prelude of every edition, as of Rust 1.56, so `Sized`
 //! is one of them, and `TryFrom`, `TryInto` and `FromIterator` are not). announce adds nothing
-//! to them, and the fast path asks the same rules. A bare `?Sized` needs no rule. A name that
-//! the rules do not allow is an error of type-leak in the META, for the consumer. For a trait,
+//! to them, and the fast path asks the same rules. A bare `?Sized` needs no rule. For a trait,
 //! `Leaker::check_values` is on, so the defaults of associated consts are read too, but not the
 //! bodies of provided methods (`Leaker::check_bodies` stays off), as announce does not analyse
 //! them. Inline modules are not analysed.
 //!
 //! The result of the analysis is a [`LeakerResult`]: the `Referrer`, which lists
 //! the *entries* (the types that depend on where they are written), and the errors
-//! for the parts that no table can carry. type-leak recovers from such an error:
-//! the part is copied as written and the analysis goes on. The errors are not
-//! announce's business. The definition never reports or rewords them: they
-//! travel in the META inside the `LeakerResult`, and the consumer decides, by
-//! reporting them (`Entry::item_resolved`) or by allowing them (type-leak's `allow`, `ignore`
-//! and `ignore_if` on `TypeLeak::result`).
+//! for the parts that no table can carry (a relative trait path in a bound, a relative value
+//! path, `'_`, a name that the rules do not allow, ..). type-leak recovers from such an error:
+//! the part is copied as written and the analysis goes on. What happens to the errors depends on
+//! the `repeater`:
+//!
+//! - With a `repeater` the definition carries them. They travel in the META inside the
+//!   `LeakerResult`, and the consumer decides: it reports them (`Entry::item_resolved`), or
+//!   allows them (type-leak's `allow`, `ignore` and `ignore_if` on `TypeLeak::result`), or has
+//!   `announce::same_context!` accept them for a call in the item's module. For the last, a table
+//!   with errors comes with a private marker next to the item ([`Leaked::has_errors`]).
+//! - Without a `repeater` nothing is carried. Every error of type-leak is an error at the
+//!   definition, in type-leak's own words and at its own tokens, and so is every entry (a
+//!   relative type): without a repeater every path must resolve everywhere. All of them are
+//!   reported at once.
 //!
 //! The analysis also gives the check of the primitive names (`Leaker::assertions()`): a
 //! primitive name that a callback copies as written (`u8`, with `Rules::primitive()` and as the
@@ -32,8 +39,8 @@
 //! that the fast path accepts is not analysed, and gets the same check from the names that the
 //! scan sees (`fastpath`).
 //!
-//! announce's own failures are these, and each is an error at the definition, at its tokens, all
-//! reported at once ([`definition_error`]):
+//! announce's own failures are these, and each is an error at the definition, at its tokens,
+//! reported at once with the errors of type-leak ([`definition_error`]):
 //! - an entry without a `repeater = ..` ([`WITHOUT_REPEATER`]), or in a type alias
 //!   ([`ALIAS`]; aliases get no table),
 //! - an entry that has no impl: its type needs `Self`, or a const generic that is not
@@ -60,12 +67,11 @@
 //! ```
 //!
 //! `result` is the `LeakerResult` as type-leak serializes it: the `Referrer`, then the
-//! errors that remain. `repeater` and `id` are there for a definition with `repeater = ..`.
-//! Without one, and with no entry but some errors, the META is
-//! `type_leak(context = .., result = [..])`, so that the consumer sees the errors. A
-//! callback rewrites the payload with it (`announce::helper::Entry::item_resolved`).
-//! An item that the analysis found nothing in has no META, unless it has a `repeater`
-//! (then the table is empty).
+//! errors that remain. The element is there for every definition with a `repeater`, with
+//! errors or without, and with an empty `Referrer` where there is no entry. A definition
+//! without a `repeater` has no `type_leak(..)` element: there is no impl behind it, and an
+//! error of type-leak is an error at the definition. A callback rewrites the payload with it
+//! (`announce::helper::Entry::item_resolved`).
 
 use crate::helper::ignored_view;
 use crate::helper::TypeLeak;
@@ -78,17 +84,21 @@ use type_leak::{ContextId, ImplSelf, LeakerResult, Projection, Referrer, Rules};
 pub struct Leaked {
     /// Impls emitted at the definition site.
     pub impls: TokenStream,
-    /// `type_leak(repeater = .., id = .., context = .., result = [..])`; without the first two
-    /// where there is no `repeater`.
+    /// `type_leak(repeater = .., id = .., context = .., result = [..])`.
     pub meta: TokenStream,
+    /// Whether the `result` has errors of type-leak: the parts that a callback copies as written,
+    /// which resolve in the item's module only. The definition gets the marker that
+    /// `announce::same_context!` looks for (`generate::here_marker`, keyed by the `id` of the
+    /// table).
+    pub has_errors: bool,
 }
 
 /// What [`table`] makes of an item: the table, and the check that goes with the definition.
 #[derive(Default)]
 pub struct Outcome {
-    /// The impls and the `type_leak(..)` META of an item with a `repeater`, or the META alone of
-    /// an item without one that has errors of type-leak and no entry; `None` where the item has
-    /// nothing for a table to carry.
+    /// The impls and the `type_leak(..)` META of an item with a `repeater` (also where it has no
+    /// entry and no error: the table is empty). `None` for an item without one: nothing is
+    /// carried there, and what a table would have to carry is an error.
     pub table: Option<Leaked>,
     /// type-leak's check that the primitive names that a callback copies as written (`u8`) are
     /// the primitives in the module of the definition (`Leaker::assertions()`). Empty where none
@@ -247,7 +257,8 @@ fn intern(item: &Item, opts: &Options) -> Analysis {
 // The reasons of a cause that announce itself reports: the first two are names that resolve in the
 // item's module only, `NOT_PRIMITIVE` a const generic of another type than a primitive. The
 // others are phrases of `encode_error`, which cannot be carried either. (The errors of type-leak
-// are no cause: they are in the `type_leak(..)` META, and the consumer reports them.)
+// are no cause. With a `repeater` they are in the `type_leak(..)` META, and the consumer reports
+// them. Without one they are reported at the definition beside the causes, as they are.)
 const WITHOUT_REPEATER: &str = "without `repeater`";
 const ALIAS: &str = "with a relative path in a type alias";
 const NOT_PRIMITIVE: &str = "with a const generic that is not of a primitive type";
@@ -296,9 +307,10 @@ impl Culprit {
 
 /// One error per cause, at its tokens in the item: "TYPE cannot be named outside its module
 /// (WHY): FIX" for a name that resolves in the module only, "TYPE cannot be carried (WHY): FIX"
-/// for the others. `causes` is not empty.
-fn definition_error(causes: &[Culprit]) -> syn::Error {
-    let mut errors = causes.iter().map(|c| {
+/// for the others. Then `leak`, the errors of type-leak, each in type-leak's own words and at its
+/// own tokens (`syn::Error::from(LeakerResultError)`). At least one of them is there.
+fn definition_error(causes: &[Culprit], leak: Option<syn::Error>) -> syn::Error {
+    let own = causes.iter().map(|c| {
         // The tokens as the definer reads them.
         let ty = tidy(&c.tokens.to_string()).replace("$crate", "crate");
         let clause = if c.is_scope() {
@@ -309,6 +321,7 @@ fn definition_error(causes: &[Culprit]) -> syn::Error {
         let message = format!("`{}` {}{}: {}", ty, clause, c.why(), c.fix());
         syn::Error::new_spanned(&c.tokens, message)
     });
+    let mut errors = own.chain(leak);
     let mut all = errors.next().expect("a definition error has a cause");
     for e in errors {
         all.combine(e);
@@ -433,6 +446,11 @@ fn culprits_of(item: &Item, projection: Option<&Projection>, analysis: &Analysis
 }
 
 /// The table of `analysis`, the analysis of `item`.
+///
+/// Without a `repeater` nothing is carried, so the item has no table, or no definition: every
+/// cause and every error of type-leak is an error at the definition, all at once. With one, the
+/// table has the impls and the META, with the errors of type-leak in it for the consumer; only
+/// what has no impl is an error here.
 fn tabulate(
     item: &Item,
     repeater: Option<&Path>,
@@ -441,23 +459,19 @@ fn tabulate(
 ) -> Result<Option<Leaked>> {
     let projection = repeater.map(|repeater| projection(repeater, random));
     let causes = culprits_of(item, projection.as_ref(), &analysis);
-    if !causes.is_empty() {
-        return Err(definition_error(&causes));
-    }
     let projection = match projection {
-        Some(projection) => projection,
+        Some(projection) => {
+            if !causes.is_empty() {
+                return Err(definition_error(&causes, None));
+            }
+            projection
+        }
         None => {
-            // Nothing for a table to carry. The errors of type-leak are the consumer's.
-            if analysis.result.errors().is_empty() {
+            let leak = analysis.result.finish().err().map(syn::Error::from);
+            if causes.is_empty() && leak.is_none() {
                 return Ok(None);
             }
-            let table = TypeLeak::new(None, analysis.context, analysis.result);
-            let meta = table.meta();
-            check_round_trip(&meta, &table)?;
-            return Ok(Some(Leaked {
-                impls: TokenStream::new(),
-                meta,
-            }));
+            return Err(definition_error(&causes, leak));
         }
     };
     let written = match analysis.result.repeater_impls(&projection) {
@@ -465,7 +479,7 @@ fn tabulate(
         Err(e) => {
             // Every cause is in `encode_errors` already; this is no more than a guard.
             let ty: Type = syn::parse_quote!(());
-            return Err(definition_error(&[encode_error(e, &ty)]));
+            return Err(definition_error(&[encode_error(e, &ty)], None));
         }
     };
     let mut impls = TokenStream::new();
@@ -474,12 +488,17 @@ fn tabulate(
         imp.attrs.push(syn::parse_quote!(#[doc(hidden)]));
         imp.to_tokens(&mut impls);
     }
-    let table = TypeLeak::new(Some(projection), analysis.context, analysis.result);
+    let has_errors = !analysis.result.errors().is_empty();
+    let table = TypeLeak::new(projection, analysis.context, analysis.result);
     // The consumer reads the META back and uses the same indices as the impls
     // above, so the table must survive its own serialization unchanged.
     let meta = table.meta();
     check_round_trip(&meta, &table)?;
-    Ok(Some(Leaked { impls, meta }))
+    Ok(Some(Leaked {
+        impls,
+        meta,
+        has_errors,
+    }))
 }
 
 /// The table that a consumer parses from `meta` is the one the impls were
@@ -489,11 +508,7 @@ fn check_round_trip(meta: &TokenStream, table: &TypeLeak) -> Result<()> {
     let same = |a: &Projection, b: &Projection| {
         a.id == b.id && a.path.to_token_stream().to_string() == b.path.to_token_stream().to_string()
     };
-    let projection = match (&read.projection, &table.projection) {
-        (Some(a), Some(b)) => same(a, b),
-        (None, None) => true,
-        _ => false,
-    };
+    let projection = same(&read.projection, &table.projection);
     // The result does not compare as a whole: its errors, and its Referrer the same way for both.
     let same_result = read.result.errors() == table.result.errors()
         && ignored_view(&read.result) == ignored_view(&table.result);
@@ -664,7 +679,16 @@ mod tests {
             .collect()
     }
 
-    /// The META of `it` that has no repeater, read back; `None` where it has no META.
+    /// `o` with the repeater `crate::R`.
+    fn repeating(o: &Options) -> Options {
+        Options {
+            repeater: with_repeater().repeater,
+            ..o.clone()
+        }
+    }
+
+    /// The META of `it`, read back; `None` where it has no META, which is for every item
+    /// without a repeater (`table` is an error or empty there).
     fn meta_of(it: TokenStream, o: &Options) -> Option<TypeLeak> {
         let l = table(&item(it), o, 42).unwrap().table?;
         Some(syn::parse2(l.meta).unwrap())
@@ -1104,8 +1128,9 @@ mod tests {
     #[test]
     fn a_bare_sized_without_the_option_and_a_bare_try_from_with_it_are_errors_of_type_leak() {
         // Announce 0.2 accepted both. Now neither is a name that type-leak's rules allow: each is
-        // an error of type-leak (a relative trait path) in the `result` of the META, for the
-        // consumer. The definition compiles: no cause at the definition, and a META is written.
+        // an error of type-leak (a relative trait path). Without a `repeater` it is an error at
+        // the definition, in type-leak's words. With one, the definition compiles and the error is
+        // in the `result` of the META, for the consumer. It is no cause of announce's own.
         for (it, o, name, absolute) in [
             (
                 quote! { trait T: Sized { fn f(&self) where Self: Sized; } },
@@ -1146,9 +1171,22 @@ mod tests {
                 errors
             );
             assert!(causes_with(it.clone(), &o).is_empty(), "{}", it);
-            assert!(table(&item(it.clone()), &o, 1).is_ok(), "{}", it);
+            // No repeater: every error is one at the definition, none is carried.
+            let defined = errors_of_definition(it.clone(), &o);
+            assert_eq!(defined.len(), errors.len(), "{:?}", defined);
+            assert!(
+                defined.iter().all(|text| {
+                    text.starts_with(&format!("use absolute path: '{}", name))
+                        && text.contains(absolute)
+                }),
+                "{:?}",
+                defined
+            );
+            // A repeater: the definition compiles, and the META carries the errors.
+            let o = repeating(&o);
+            assert!(causes_with(it.clone(), &o).is_empty(), "{}", it);
             let read = meta_of(it.clone(), &o).unwrap_or_else(|| panic!("a META: {}", it));
-            assert!(read.projection.is_none(), "{}", it);
+            assert_eq!(read.projection.id, 42, "{}", it);
             assert!(!read.result.errors().is_empty(), "{}", it);
             assert!(read.result.clone().finish().is_err(), "{}", it);
             // The consumer reports it in type-leak's words, with the absolute path to write.
@@ -1359,7 +1397,7 @@ mod tests {
                 "with `Self` in a carried type",
             ),
         ];
-        let errors: Vec<String> = definition_error(&causes)
+        let errors: Vec<String> = definition_error(&causes, None)
             .into_iter()
             .map(|e| e.to_string())
             .collect();
@@ -1673,10 +1711,15 @@ mod tests {
             "{}",
             meta
         );
-        // The consumer reads it back, with nothing to replace.
+        // The consumer reads it back, with nothing to replace and no error: the element is there.
         let read: TypeLeak = syn::parse2(leaked.meta).unwrap();
+        assert_eq!(read.projection.id, 42);
         assert_eq!(entries(&read).len(), 0);
         assert!(read.result.errors().is_empty());
+        let it = quote! { struct S { a: u8 } };
+        let mut copy = item(it.clone());
+        read.resolve_into(&mut copy).unwrap();
+        assert_eq!(squash(&copy), squash(&it));
     }
 
     #[test]
@@ -1699,13 +1742,11 @@ mod tests {
         }
     }
 
-    // --- the errors of type-leak travel in the META ---
+    // --- the errors of type-leak: at the definition, or in the META of a repeater ---
 
-    #[test]
-    fn the_errors_of_type_leak_are_no_cause_at_the_definition() {
-        // The part is copied as written and the analysis goes on: the entries of the rest are
-        // there, and so is each error.
-        for it in [
+    /// The items of type-leak's errors of every kind that these tests use.
+    fn erroneous() -> Vec<TokenStream> {
+        vec![
             quote! { struct S { a: Wrap<'_>, b: u8 } },
             quote! { struct S<T: Base>(T); },
             quote! { struct S { a: Vec<&'_ u8> } },
@@ -1713,60 +1754,153 @@ mod tests {
             quote! { struct S([u8; two!()]); },
             quote! { struct S<const N: inner::Ty>; },
             quote! { trait Tr { fn f<'a>(&self, a: Wrap<'a>) -> &'a u8; } },
-            quote! { type A = Self; },
-            quote! { type A = Wrap<'_>; },
-        ] {
+        ]
+    }
+
+    #[test]
+    fn the_errors_of_type_leak_are_no_cause_of_announce() {
+        // The part is copied as written and the analysis goes on: the entries of the rest are
+        // there, and so is each error. None of them is announce's own cause, with a repeater or
+        // without one: the errors are reported or carried as they are.
+        for it in erroneous() {
             assert!(causes(it.clone()).is_empty(), "{}", it);
-            if !matches!(item(it.clone()), Item::Type(_)) {
-                assert!(
-                    causes_with(it.clone(), &with_repeater()).is_empty(),
-                    "{}",
-                    it
-                );
-            }
-            let read = meta_of(it.clone(), &opts()).unwrap_or_else(|| panic!("a META: {}", it));
-            assert!(!read.result.errors().is_empty(), "{}", it);
+            assert!(
+                causes_with(it.clone(), &with_repeater()).is_empty(),
+                "{}",
+                it
+            );
+            assert!(!errors_of(it.clone(), &opts()).is_empty(), "{}", it);
+        }
+        for it in [quote! { type A = Self; }, quote! { type A = Wrap<'_>; }] {
+            assert!(causes(it.clone()).is_empty(), "{}", it);
+            assert_eq!(errors_of(it.clone(), &opts()).len(), 1, "{}", it);
         }
     }
 
     #[test]
-    fn errors_without_entries_are_a_meta_without_a_repeater() {
+    fn without_a_repeater_every_error_of_type_leak_is_an_error_at_the_definition() {
+        for it in erroneous()
+            .into_iter()
+            .chain([quote! { type A = Self; }, quote! { type A = Wrap<'_>; }])
+        {
+            // Nothing is carried: no table, no META, and the definition fails with each error of
+            // type-leak, in its own words (`syn::Error::from(ErrorItem)`) and once.
+            let own: Vec<String> = analyze(&item(it.clone()), &opts())
+                .unwrap()
+                .result
+                .errors()
+                .iter()
+                .map(|e| syn::Error::from(e.clone()).to_string())
+                .collect();
+            assert!(!own.is_empty(), "{}", it);
+            assert_eq!(errors_of_definition(it.clone(), &opts()), own, "{}", it);
+        }
+    }
+
+    #[test]
+    fn a_relative_trait_bound_without_a_repeater_has_type_leaks_text() {
         let it = quote! { struct S<T: Base>(T); };
-        let l = table(&item(it), &opts(), 42)
-            .unwrap()
-            .table
-            .expect("a table");
-        // No impl, and no `repeater` or `id`: only the context and the result.
+        let defined = errors_of_definition(it.clone(), &opts());
+        assert_eq!(
+            defined,
+            [concat!(
+                "use absolute path: 'Base'\n\n",
+                "  = help: write `Base` with an absolute path (e.g. `::my_crate::Base`)\n"
+            )]
+        );
+        // The analysis is type-leak's: the error is its `ErrorItem`, there is no announce cause.
+        assert!(causes(it).is_empty());
+    }
+
+    #[test]
+    fn all_the_causes_of_an_item_are_reported_at_once_without_a_repeater() {
+        // A relative type (announce's own cause) and a relative trait path (type-leak's error),
+        // and a `'_` and a macro in an array length, in one item.
+        let it = quote! {
+            struct S<T: Base> { a: Local, b: Wrap<'_>, c: [u8; two!()], t: T }
+        };
+        assert_eq!(causes(it.clone()), ["Local: relative"]);
+        let all = errors_of_definition(it.clone(), &opts());
+        assert_eq!(all.len(), 4, "{:?}", all);
+        // announce's causes come first, then type-leak's errors in the order that it found them.
+        assert!(
+            all[0].starts_with("`Local` cannot be named outside its module: add `repeater = ..`"),
+            "{:?}",
+            all
+        );
+        assert!(all[1].starts_with("use absolute path: 'Base'"), "{:?}", all);
+        assert!(
+            all[2].starts_with("use absolute path: 'Wrap<'_>'"),
+            "{:?}",
+            all
+        );
+        assert!(all[3].starts_with("use absolute path: 'two'"), "{:?}", all);
+        // A type alias takes no repeater: the same, with its own cause.
+        let it = quote! { type A = Wrap<Local, Self>; };
+        let all = errors_of_definition(it.clone(), &opts());
+        assert_eq!(all.len(), 2, "{:?}", all);
+        assert!(
+            all[0].contains("`Local` cannot be named outside its module"),
+            "{:?}",
+            all
+        );
+        assert!(all[0].contains("in a type alias"), "{:?}", all);
+        assert!(
+            all[1].starts_with("`Self` has no meaning here"),
+            "{:?}",
+            all
+        );
+    }
+
+    #[test]
+    fn nothing_to_report_is_no_meta_without_a_repeater() {
+        for it in [
+            quote! { struct S { a: u8, b: crate::X, c: ::std::string::String } },
+            quote! { struct S<T: ::core::fmt::Debug>(T); },
+            quote! { type A = u8; },
+        ] {
+            assert!(table(&item(it.clone()), &opts(), 1)
+                .unwrap()
+                .table
+                .is_none());
+            assert!(meta_of(it, &opts()).is_none());
+        }
+    }
+
+    #[test]
+    fn a_repeater_has_the_errors_in_the_meta_and_the_definition_compiles() {
+        // No entry, one error: the definition compiles, with no impl, and the element is there.
+        let it = quote! { struct S<T: Base>(T); };
+        assert!(causes_with(it.clone(), &with_repeater()).is_empty());
+        let l = leaked(it.clone());
         assert!(l.impls.is_empty());
         let meta = squash(&l.meta);
         assert!(
-            meta.starts_with("type_leak(context=1,result=[\"type-leak-format-"),
+            meta.starts_with(
+                "type_leak(repeater=crate::R,id=42u64,context=1,result=[\"type-leak-format-"
+            ),
             "{}",
             meta
         );
         assert!(meta.contains("@["), "{}", meta);
         let read: TypeLeak = syn::parse2(l.meta).unwrap();
-        assert!(read.projection.is_none());
+        assert_eq!(read.projection.id, 42);
         assert_eq!(read.result.errors().len(), 1);
         assert_eq!(squash(&read.result.errors()[0].cause), "Base");
         // The consumer reports it, at the cause.
-        let e = read
-            .resolve_into(&mut item(quote! { struct S<T: Base>(T); }))
-            .unwrap_err();
+        let e = read.resolve_into(&mut item(it)).unwrap_err();
         assert!(e.to_string().contains("use absolute path: 'Base'"), "{}", e);
-    }
-
-    #[test]
-    fn a_type_alias_with_errors_has_a_meta_without_a_repeater() {
-        for it in [quote! { type A = Self; }, quote! { type A = Wrap<'_>; }] {
-            let read = meta_of(it.clone(), &opts()).unwrap();
-            assert!(read.projection.is_none(), "{}", it);
-            assert_eq!(read.result.errors().len(), 1, "{}", it);
+        // Every item of type-leak's errors compiles with a repeater, and carries them all.
+        for it in erroneous() {
+            let read: TypeLeak = syn::parse2(leaked(it.clone()).meta).unwrap();
+            assert_eq!(
+                read.result.errors().len(),
+                errors_of(it.clone(), &opts()).len(),
+                "{}",
+                it
+            );
+            assert!(read.resolve_into(&mut item(it)).is_err());
         }
-        // An alias with a relative type is a cause, and has no META.
-        assert_eq!(causes(quote! { type A = Local; }), ["Local: alias"]);
-        // A clean alias has nothing.
-        assert!(meta_of(quote! { type A = u8; }, &opts()).is_none());
     }
 
     #[test]
@@ -1776,7 +1910,7 @@ mod tests {
         let impls = squash(&l.impls);
         assert!(impls.contains("typeType=Local;"), "{}", impls);
         let read: TypeLeak = syn::parse2(l.meta).unwrap();
-        assert!(read.projection.is_some());
+        assert_eq!(read.projection.id, 42);
         assert_eq!(entries(&read).len(), 1);
         assert_eq!(read.result.errors().len(), 1);
         assert_eq!(squash(&read.result.errors()[0].cause), "Wrap<'_>");
@@ -1807,8 +1941,10 @@ mod tests {
                 fn z(&self) -> Local;
             }
         };
-        // Without a repeater the entry is a cause at the definition, and there is no META.
+        // Without a repeater the entry and every error are reported at the definition at once:
+        // the entry (announce's cause) first, then the three errors of type-leak.
         assert_eq!(causes(it.clone()), ["Local: relative"]);
+        assert_eq!(errors_of_definition(it.clone(), &opts()).len(), 4);
         let l = leaked(it.clone());
         let read: TypeLeak = syn::parse2(l.meta).unwrap();
         let e = read.resolve_into(&mut item(it)).unwrap_err();
