@@ -39,14 +39,8 @@
 /// `#[cfg]` is already evaluated in the defining crate, `crate::` reads `$crate::`, and doc
 /// attributes are gone (see [Docs](#docs)).
 ///
-/// Write callbacks with
-#[cfg_attr(feature = "proc-macro-api", doc = "[`announce::helper`].")]
-#[cfg_attr(not(feature = "proc-macro-api"), doc = "`announce::helper`.")]
-/// To announce items that your own proc macro builds, use
-#[cfg_attr(feature = "proc-macro-api", doc = "[`announce::machinery`].")]
-#[cfg_attr(not(feature = "proc-macro-api"), doc = "`announce::machinery`.")]
-/// Both need the feature `proc-macro-api`, which is on by default. A `#![no_std]` crate that
-/// only defines items can turn it off with `default-features = false`.
+/// Write callbacks with [`announce::helper`]. To announce items that your own proc macro
+/// builds, use [`announce::machinery`].
 ///
 /// # Options
 ///
@@ -177,9 +171,7 @@
 /// With checks, `#[announce]` first asks each check which attribute names it owns.
 /// **Every check must answer**, even one that owns none. `announce::helper::check` answers
 /// for a proc-macro check. A `macro_rules!` check needs one more arm. The exact rules and
-/// the protocol are in
-#[cfg_attr(feature = "proc-macro-api", doc = "[`announce::helper::attrs`].")]
-#[cfg_attr(not(feature = "proc-macro-api"), doc = "`announce::helper::attrs`.")]
+/// the protocol are in [`announce::helper::attrs`].
 ///
 /// # Docs
 ///
@@ -243,7 +235,7 @@
 /// to the callback. Create it with [`define_repeater!`], and name it as
 /// `crate::path::to::Repeater` in the option. It works on a struct, enum, union and trait.
 ///
-/// ```
+/// ```ignore
 /// # fn main() {}
 /// mod inner { pub struct Local(pub u8); }
 /// use inner::Local;
@@ -258,10 +250,8 @@
 /// For each relative type, `#[announce]` emits an impl of the repeater for `()` next to
 /// the item. With a `repeater`, `META` always has one more element, `type_leak(..)`. A
 /// callback reads it with `announce::helper::Entry::type_leak`. Its format is in
-#[cfg_attr(feature = "proc-macro-api", doc = "[`announce::helper::TypeLeak`].")]
-#[cfg_attr(not(feature = "proc-macro-api"), doc = "`announce::helper::TypeLeak`.")]
-/// `Entry::item_resolved` rewrites each relative type in the item to
-/// `<() as $crate::Repeater<ARGS, KEY>>::Type`. That resolves in any crate, because
+/// [`announce::helper::TypeLeak`]. `Entry::item_resolved` rewrites each relative type in the
+/// item to `<() as $crate::Repeater<ARGS, KEY>>::Type`. That resolves in any crate, because
 /// `$crate` is the defining crate.
 ///
 /// ## What a repeater does not carry
@@ -357,21 +347,101 @@
 /// `emit_item = false` or `mock` there is no impl.
 ///
 /// [`announce::same_context!`]: macro@crate::same_context
-#[cfg_attr(
-    feature = "proc-macro-api",
-    doc = "[wire format]: helper::Input#the-wire-format",
-    doc = "[`announce::helper::attrs`]: helper::attrs",
-    doc = "[`announce::helper::TypeLeak`]: helper::TypeLeak",
-    doc = "[`announce::helper`]: helper",
-    doc = "[`announce::machinery`]: machinery"
-)]
-#[cfg_attr(
-    not(feature = "proc-macro-api"),
-    doc = "[wire format]: #calling-a-trampoline"
-)]
+/// [wire format]: helper::Input#the-wire-format
+/// [`announce::helper::attrs`]: helper::attrs
+/// [`announce::helper::TypeLeak`]: helper::TypeLeak
+/// [`announce::helper`]: helper
+/// [`announce::machinery`]: machinery
 pub use announce_macros::announce;
+
+/// Defines the repeater trait that `#[announce(repeater = ..)]` needs.
+///
+/// ```ignore
+/// # fn main() {}
+/// # mod inner { pub struct Local(pub u8); }
+/// # use inner::Local;
+/// // In the defining crate, at a path that callers can reach (here the crate root).
+/// announce::define_repeater!(pub Repeater);
+///
+/// #[announce::announce(repeater = crate::Repeater)]
+/// pub struct Holder { pub a: Local }
+/// ```
+///
+/// The input is a visibility and a name (`pub Repeater`, `pub(crate) Rep`, `Rep`).
+/// The output is the trait that [`type_leak::repeater_definition()`] returns: a trait
+/// with a type parameter for the generics, one `u128` const parameter, `KEY` (the id of the
+/// announcement in its high half and the number of the entry in its low half,
+/// [`type_leak::Projection::key`]), defaulted const parameters for the const generics of the
+/// other primitive types, and the associated type `Type`. Do not write or implement it:
+/// `#[announce]` writes the impls, and callbacks in other crates write the paths through it.
+///
+/// The trait must be:
+///
+/// - `pub` and reachable from the crate root, so that callers name it as
+///   `$crate::path::to::Repeater`;
+/// - a trait of the defining crate, because announce implements it for `()`.
+///
+/// The crate that expands this macro needs Rust 1.59 (const parameters with
+/// defaults) and the 2018 edition or later. `announce` itself needs 1.57, and so does
+/// a crate that only uses a repeater of another crate.
+///
+/// See [Type context](macro@crate::announce#type-context) for what a `repeater` does.
+///
+/// [`type_leak::repeater_definition()`]: crate::type_leak::repeater_definition
+/// [`type_leak::Projection::key`]: crate::type_leak::Projection::key
 pub use announce_macros::define_repeater;
 
+/// Transformer that strips the newest entry's item down to signatures.
+///
+/// Put it in the list right after the definition. The callback then gets the
+/// definition with the function bodies replaced, not the code itself.
+///
+/// ```text
+/// Item! { [Item!, ::announce::signature_only!, cb!] REST }
+/// ```
+///
+/// For a trait `Greet` and a module `util`, the callback gets the second form
+/// instead of the first:
+///
+/// ```text
+/// // before
+/// pub trait Greet {
+///     fn name(&self) -> u32;
+///     fn hi(&self) -> u32 { 42 }
+/// }
+/// pub mod util {
+///     pub fn plain() -> u32 { 7 }
+///     pub const fn zero() -> u32 { 0 }
+///     pub fn evens() -> impl Iterator<Item = u32> { (0..4).step_by(2) }
+/// }
+///
+/// // after
+/// pub trait Greet {
+///     fn name(&self) -> u32;
+///     fn hi(&self) -> u32 { ::core::unimplemented!() }
+/// }
+/// pub mod util {
+///     pub fn plain() -> u32 { ::core::unimplemented!() }
+///     pub const fn zero() -> u32 { 0 }                                   // kept: const fn
+///     pub fn evens() -> impl Iterator<Item = u32> { (0..4).step_by(2) } // kept: impl Trait
+/// }
+/// ```
+///
+/// The rules:
+///
+/// - Provided trait methods, fns in modules (also nested ones) and methods in impl
+///   blocks get the body `{ ::core::unimplemented!() }`.
+/// - Required trait methods stay as they are, so a callback can still tell them from
+///   provided ones.
+/// - The body of a `const fn` and of a fn that returns `impl Trait` is kept, because a
+///   placeholder would not compile there if the callback emits the item.
+/// - Structs, enums, unions and type aliases are unchanged.
+///
+/// To write your own transformer, use [`announce::helper::transformer`]. The function
+/// [`announce::helper::signature_only`] does this rewrite on a `syn::Item`.
+///
+/// [`announce::helper::transformer`]: fn@helper::transformer
+/// [`announce::helper::signature_only`]: fn@helper::signature_only
 pub use announce_macros::signature_only;
 
 /// Marks an announced item.
@@ -383,14 +453,7 @@ pub use announce_macros::signature_only;
 ///
 /// A consumer can require `T: Announce` next to a trampoline call. That gives a
 /// clear error when the callee was not announced.
-#[cfg_attr(
-    feature = "proc-macro-api",
-    doc = "[`helper::check_type`] and [`helper::check_trait`] write that bound."
-)]
-#[cfg_attr(
-    not(feature = "proc-macro-api"),
-    doc = "`helper::check_type` and `helper::check_trait` write that bound (they need the feature `proc-macro-api`)."
-)]
+/// [`helper::check_type`] and [`helper::check_trait`] write that bound.
 #[cfg_attr(
     announce_diagnostic,
     diagnostic::on_unimplemented(

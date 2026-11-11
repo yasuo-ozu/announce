@@ -42,7 +42,6 @@ jobs:
     - name: Build docs
       run: |
         cargo doc --no-deps -p announce -p announce-core -p announce-macros -p announce-std --verbose
-        cargo doc --no-deps -p announce --no-default-features --verbose
       env:
         RUSTDOCFLAGS: -D warnings
     - name: Run clippy
