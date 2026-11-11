@@ -931,29 +931,6 @@ fn trampoline_with(
     out
 }
 
-/// The marker of a recorded failure `id`, next to the item: a private trait implemented for
-/// `Probe<id>`, in scope only in the item's module. The check of `LeakFailure::assume_success`
-/// calls its method on that probe, so it finds this one there and `ContextFallback` elsewhere.
-fn here_marker(opts: &Options, random: u64, id: &syn::LitInt) -> TokenStream {
-    let krate = opts.krate();
-    let name = Ident::new(
-        &format!("__AnnounceHere_{}", hex(random)),
-        Span::call_site(),
-    );
-    quote! {
-        #[doc(hidden)]
-        #[allow(non_camel_case_types, dead_code)]
-        trait #name {
-            fn __announce_ctx(self) -> #krate::__private::ThisCallInTheModule;
-        }
-        impl #name for #krate::__private::Probe<#id> {
-            fn __announce_ctx(self) -> #krate::__private::ThisCallInTheModule {
-                #krate::__private::ThisCallInTheModule
-            }
-        }
-    }
-}
-
 /// What stands in for the trampoline and the `Announce` impl when `generate` has failed
 /// (after its error), for the sentinel of the announcement (`runner::Sentinel`) to find: the
 /// impl, or a macro with the arm of the sentinel only. Without it the sentinel would report a
@@ -1081,8 +1058,8 @@ pub(crate) fn emit(
     // `repeater` is required when the item has types that do not resolve
     // outside this crate. When every path in the item certainly resolves
     // everywhere there is nothing to find, and type-leak is not run.
-    // A relative type without a `repeater`, and one that has no impl, is an error here, or with
-    // `strict = false` a record. The errors of type-leak are in the table, for the consumer.
+    // A relative type without a `repeater`, and one that has no impl, is an error here. The
+    // errors of type-leak are in the table, for the consumer.
     //
     // Either way the definition gets the check that the primitive names that a callback copies
     // as written are the primitives here (`Leaker::assertions()`): from the analysis, or, where
@@ -1093,37 +1070,19 @@ pub(crate) fn emit(
         None
     };
     let fast = scanned.is_some();
-    let (leak_impls, leak_meta, here, assertions) = if let Some(scanned) = scanned {
+    let (leak_impls, leak_meta, assertions) = if let Some(scanned) = scanned {
         #[cfg(test)]
         crate::fastpath::assert_agrees(item, opts);
         (
-            TokenStream::new(),
             TokenStream::new(),
             TokenStream::new(),
             crate::fastpath::assertions(&scanned.primitives),
         )
     } else {
         let outcome = crate::leak::table(item, opts, random)?;
-        let assertions = outcome.assertions;
         match outcome.table {
-            Some(crate::leak::Table::Leaked(l)) => {
-                (l.impls, l.meta, TokenStream::new(), assertions)
-            }
-            Some(crate::leak::Table::Failed(f)) if opts.strict => {
-                return Err(f.to_definition_error())
-            }
-            Some(crate::leak::Table::Failed(f)) => (
-                TokenStream::new(),
-                f.meta(),
-                here_marker(opts, random, &f.id),
-                assertions,
-            ),
-            None => (
-                TokenStream::new(),
-                TokenStream::new(),
-                TokenStream::new(),
-                assertions,
-            ),
+            Some(l) => (l.impls, l.meta, outcome.assertions),
+            None => (TokenStream::new(), TokenStream::new(), outcome.assertions),
         }
     };
     t.step_labelled("analysis", if fast { "fast" } else { "full" });
@@ -1155,7 +1114,6 @@ pub(crate) fn emit(
         #tramp
         #leak_impls
         #assertions
-        #here
         #(#checks)*
         #mock_copy
         #marker
@@ -1830,16 +1788,7 @@ mod tests {
         );
         assert_eq!(checked_names(&out), ["bool"], "{}", out);
         assert!(!out.contains("type_leak("), "{}", out);
-        // A record (`strict = false`): the item is copied as written by the callbacks all the
-        // same.
-        let out = generate_for(
-            "crate = ::l::announce, strict = false",
-            &[],
-            quote! { pub struct S { pub a: u8, pub b: Local } },
-        );
-        assert_eq!(checked_names(&out), ["u8"], "{}", out);
-        assert!(out.contains("type_leak_error("), "{}", out);
-        // With `strict = true` the same item is an error, and nothing is emitted.
+        // A relative type without a repeater is an error, and nothing is emitted.
         let opts: Options = syn::parse_str(attr).unwrap();
         let it: Item = syn::parse2(quote! { pub struct S { pub a: u8, pub b: Local } }).unwrap();
         assert!(generate(it, &opts, 3, &OwnedAttrs::new()).is_err());
@@ -1891,7 +1840,7 @@ mod tests {
     }
 
     #[test]
-    fn a_failure_is_an_error_unless_strict_is_false_and_then_it_is_recorded() {
+    fn a_failure_is_an_error_at_the_definition() {
         let attempt = |opts: &str, item: TokenStream| {
             let opts: Options =
                 syn::parse_str(&format!("crate = ::l::announce, {}", opts)).unwrap();
@@ -1915,27 +1864,7 @@ mod tests {
                  or write the path absolutely"
             ]
         );
-        // With `strict = false`: the record, not a table, and a marker for its id. (The META
-        // ends with `krate = ".."` when Cargo names the crate that compiles.)
-        let out = squash(attempt("strict = false", local()).unwrap());
-        for needle in [
-            "=>[type_leak_error(id=3u64,item=S,errors=[(Local)\"without`repeater`\"{\
-             message=\"useabsolutepath:'Local'\",\
-             help=\"write`Local`withanabsolutepath(e.g.`crate::Local`),oradd`repeater=..`\
-             tothe`#[announce]`of`S`\"}]",
-            "]{pubstructS{puba:Local}}",
-            "#[doc(hidden)]#[allow(non_camel_case_types,dead_code)]\
-             trait__AnnounceHere_0000000000000003{\
-             fn__announce_ctx(self)->::l::announce::__private::ThisCallInTheModule;}\
-             impl__AnnounceHere_0000000000000003for::l::announce::__private::Probe<3u64>{\
-             fn__announce_ctx(self)->::l::announce::__private::ThisCallInTheModule{\
-             ::l::announce::__private::ThisCallInTheModule}}",
-        ] {
-            assert!(out.contains(needle), "{} in {}", needle, out);
-        }
-        assert!(!out.contains("type_leak("), "{}", out);
-        // A repeater carries the type: a table, no failure and no marker. Nothing to carry,
-        // nothing recorded.
+        // A repeater carries the type: a table. Nothing to carry, no table.
         for (opts, item, table) in [
             ("repeater = crate::R", local(), true),
             (
@@ -1944,23 +1873,16 @@ mod tests {
                 false,
             ),
         ] {
-            for strict in ["strict = false, ", ""] {
-                let out = squash(attempt(&format!("{}{}", strict, opts), item.clone()).unwrap());
-                assert_eq!(
-                    out.contains("type_leak(repeater=$crate::R"),
-                    table,
-                    "{}",
-                    out
-                );
-                assert!(!out.contains("__AnnounceHere_"), "{}", out);
-            }
+            let out = squash(attempt(opts, item.clone()).unwrap());
+            assert_eq!(
+                out.contains("type_leak(repeater=$crate::R"),
+                table,
+                "{}",
+                out
+            );
         }
         // A repeater on a type alias stays an error.
-        assert!(attempt(
-            "strict = false, repeater = crate::R",
-            quote! { pub type A = u8; }
-        )
-        .is_err());
+        assert!(attempt("repeater = crate::R", quote! { pub type A = u8; }).is_err());
     }
 
     #[test]

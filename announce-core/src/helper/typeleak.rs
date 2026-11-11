@@ -442,8 +442,8 @@ mod tests {
         assert!(err(meta(r, i, "extra")).contains("unexpected tokens after the result"));
         // The id is the high half of the `KEY`, a `u64`.
         assert!(err(meta(r, "id = 18446744073709551616u64,", "")).contains("too large"));
-        let msg = err(meta(r, i, "").replace("type_leak(", "type_leak_error("));
-        assert!(msg.contains("expected `type_leak(..)`, found `type_leak_error`"));
+        let msg = err(meta(r, i, "").replace("type_leak(", "other_element("));
+        assert!(msg.contains("expected `type_leak(..)`, found `other_element`"));
         // Without a context.
         let src = meta(r, i, "").replace(&format!("context = {},", context), "");
         assert!(err(src).contains("older `announce`"));
@@ -727,7 +727,6 @@ mod tests {
     #[test]
     fn item_resolved_is_the_table_applied_to_the_payload() {
         use crate::helper::{Entry, Input};
-        let krate: Path = syn::parse_quote!(::announce);
         let entry = |tl: &TypeLeak, item: &Item| -> Entry {
             let meta = tl.meta();
             let input: Input = syn::parse_quote! { [cb!] a::S! => [#meta] { #item } };
@@ -735,26 +734,19 @@ mod tests {
         };
         let item: Item = syn::parse_quote! { struct S<T> { a: Local, b: Wrap<T>, c: u8 } };
         let tl = table_of(&item);
-        let (out, check) = entry(&tl, &item).item_resolved(&krate).unwrap();
+        let out = entry(&tl, &item).item_resolved().unwrap();
         assert_eq!(s(&out), s(resolved(&tl, &item)));
         assert!(!s(&out).contains("a:Local"), "{}", s(&out));
-        assert!(check.is_empty());
         // The errors that remain are all reported at once, as one error each.
         let item: Item = syn::parse_quote! { struct S<T: Base> { a: Local, b: Wrap<'_>, t: T } };
         let tl = table_of(&item);
-        let err = entry(&tl, &item).item_resolved(&krate).unwrap_err();
+        let err = entry(&tl, &item).item_resolved().unwrap_err();
         assert_eq!(err.into_iter().count(), 2);
         // An empty table, with no projection or with one, leaves the item as it is.
         let item: Item = syn::parse_quote! { struct S { a: u8 } };
         let mut tl = table_of(&item);
-        assert_eq!(
-            s(&entry(&tl, &item).item_resolved(&krate).unwrap().0),
-            s(&item)
-        );
+        assert_eq!(s(entry(&tl, &item).item_resolved().unwrap()), s(&item));
         tl.projection = None;
-        assert_eq!(
-            s(&entry(&tl, &item).item_resolved(&krate).unwrap().0),
-            s(&item)
-        );
+        assert_eq!(s(entry(&tl, &item).item_resolved().unwrap()), s(&item));
     }
 }

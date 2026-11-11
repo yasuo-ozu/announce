@@ -65,9 +65,8 @@ default-members = [
     "tests/renamed",
 ]
 # `tests/renamed-ws` is its own workspace, because it tests a workspace-inherited
-# rename (`ann-ws.workspace = true`); `tests/compat-0.2` is too, because it holds
-# announce 0.2.0 of crates.io beside this one.
-exclude = ["tests/renamed-ws", "tests/compat-0.2"]
+# rename (`ann-ws.workspace = true`).
+exclude = ["tests/renamed-ws"]
 resolver = "2"
 
 # No `[workspace.package]` / `[workspace.dependencies]` inheritance: the

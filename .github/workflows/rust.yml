@@ -36,9 +36,6 @@ jobs:
     - name: Run the renamed-dependency tests (a separate workspace)
       working-directory: tests/renamed-ws
       run: cargo test --verbose
-    - name: Run the compat test (a callback built with announce 0.2 from crates.io, a separate workspace)
-      working-directory: tests/compat-0.2
-      run: cargo test --verbose
     - name: Build docs
       run: |
         cargo doc --no-deps -p announce -p announce-core -p announce-macros -p announce-std --verbose
@@ -54,8 +51,8 @@ jobs:
     # announce-std, announce without its default feature; 1.59: the whole workspace
     # (a `repeater` needs 1.59), without the UI tests, whose texts are those of a
     # current rustc;
-    # 1.78: announce and announce-core with `#[diagnostic::on_unimplemented]` and without
-    # `#[diagnostic::do_not_recommend]` (1.85), the path the other toolchains here do not take.
+    # 1.78: announce and announce-core, the first Rust with `#[diagnostic::on_unimplemented]`,
+    # which the `Announce` trait uses for its error text;
     # tools/msrv.sh builds a scratch copy with an MSRV-compatible lock file.
 
     runs-on: ubuntu-latest

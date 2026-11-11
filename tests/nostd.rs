@@ -87,21 +87,6 @@ pub mod definer {
         }
     }
 
-    /// A relative type, announced with `strict = false`: recorded, and the check passes in the module.
-    pub mod recorded {
-        pub mod inner {
-            pub struct Local(pub u8);
-        }
-        use inner::Local;
-
-        #[announce::announce(strict = false)]
-        pub struct Holder {
-            pub a: Local,
-        }
-
-        Holder! { [Holder!, announce::same_context!] }
-    }
-
     /// The `Announce` trait is there without the feature.
     pub fn is_announced<T: ?Sized + announce::Announce>() {}
 
@@ -208,21 +193,6 @@ fn the_repeater_option_works() {
     let out = norm(leaky::OUT);
     assert!(
         out.contains("type_leak(repeater=$crate::leaky::Repeater"),
-        "{}",
-        out
-    );
-}
-
-mod recorded {
-    definer::recorded::Holder! { [definer::recorded::Holder!, capture!] }
-}
-
-#[test]
-fn a_relative_type_without_a_repeater_is_recorded() {
-    let out = norm(recorded::OUT);
-    assert!(!out.contains("type_leak("), "{}", out);
-    assert!(
-        out.contains("type_leak_error(id=") && out.contains("errors=[(Local)"),
         "{}",
         out
     );

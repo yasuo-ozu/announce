@@ -1,13 +1,11 @@
-//! UI tests: names that do not resolve outside the module of the item, with `strict = true`
-//! (the default), and what a `repeater` cannot carry. The errors of type-leak are not the
-//! definition's: it compiles, and the consumer that applies the table reports them
-//! (`leak_at_the_consumer`).
+//! UI tests: names that do not resolve outside the module of the item, and what a `repeater`
+//! cannot carry. The errors of type-leak are not the definition's: it compiles, and the consumer
+//! that applies the table reports them (`leak_at_the_consumer`).
 
 use subcrate::subcrate;
 
-// With `strict = true` (the default) every relative type, and every type that has no impl, is an
-// error at its tokens, all of an item at once, and the item is still emitted. `strict = false`
-// records the causes instead (ui_same_context.rs). A trait path, a value path and a type that type-leak
+// Every relative type, and every type that has no impl, is an error at its tokens, all of an item
+// at once, and the item is still emitted. A trait path, a value path and a type that type-leak
 // cannot leak are no cause here: they are errors of type-leak, in the table (`leak_at_the_consumer`).
 #[subcrate(
     ::announce,
@@ -56,8 +54,8 @@ pub mod leak_errors {
             pub a: UiLocal,
         }
 
-        // With a derive, which the runner waits for; `strict = true` is the default written out.
-        #[announce::announce(strict = true)]
+        // With a derive, which the runner waits for.
+        #[announce::announce]
         #[derive(Clone)]
         pub struct Runner {
             pub a: UiLocal,
@@ -276,7 +274,7 @@ pub mod leak_not_carried {
     should_error = "one `u8` is a primitive defined by the language",
     should_error = "one `u16` is a primitive defined by the language",
     should_error = "one `u32` is a primitive defined by the language",
-    // The fast path, the analysis with a repeater, and a record.
+    // The fast path, the analysis with a repeater, and the analysis without one.
     should_spanned = "u8",
     should_spanned = "u16",
     should_spanned = "u32",
@@ -286,11 +284,12 @@ pub mod shadowed_primitive {
     ::announce::define_repeater!(pub Repeater);
     pub mod inner {
         pub struct Local;
+        pub trait Base {}
     }
 
     #[allow(non_camel_case_types)]
     mod shadows {
-        use super::inner::Local;
+        use super::inner::{Base, Local};
 
         pub struct u8;
         pub struct u16;
@@ -309,10 +308,11 @@ pub mod shadowed_primitive {
             pub b: Local,
         }
 
-        // The relative type, with `strict = false`: a record, and the check all the same.
-        #[announce::announce(strict = false)]
-        pub struct Recorded {
-            pub a: Local,
+        // The analysis without a repeater: no table, only the error of type-leak (the relative
+        // trait path) in the META, and the check all the same.
+        #[announce::announce]
+        pub struct ErrorsOnly<T: Base> {
+            pub a: T,
             pub b: u32,
         }
 
@@ -324,7 +324,7 @@ pub mod shadowed_primitive {
     }
 
     mod fine {
-        use super::inner::Local;
+        use super::inner::{Base, Local};
 
         #[announce::announce]
         pub struct Fast {
@@ -337,9 +337,9 @@ pub mod shadowed_primitive {
             pub b: Local,
         }
 
-        #[announce::announce(strict = false)]
-        pub struct Recorded {
-            pub a: Local,
+        #[announce::announce]
+        pub struct ErrorsOnly<T: Base> {
+            pub a: T,
             pub b: u32,
         }
     }
@@ -355,7 +355,8 @@ pub mod shadowed_primitive {
     announce_test_derive = derive,
     // A relative trait bound, a relative value path, a relative lifetime `'_`, a prelude name
     // (a trait in a bound, a value) without `allow_std_prelude`, and a method lifetime that
-    // only a relative type mentions.
+    // only a relative type mentions. `Sized` is a prelude name too (announce 0.2 took it bare),
+    // and so is `TryFrom` for type-leak: it is no name of its prelude, with the option as well.
     should_error = "use absolute path: 'UiBase'",
     should_spanned = "UiBase",
     should_error = "use absolute path: 'UiWrap<'_>'",
@@ -368,7 +369,11 @@ pub mod shadowed_primitive {
     should_spanned = "None",
     should_error = "`UiWrap<'a>` leaves the lifetime `'a` of the method unconstrained in the copy",
     should_spanned = "UiWrap<'a>",
-    should_error = "aborting due to 6 previous errors\n"
+    should_error = "use absolute path: 'Sized'",
+    should_spanned = "Sized",
+    should_error = "use absolute path: 'TryFrom<u8>'",
+    should_spanned = "TryFrom<u8>",
+    should_error = "aborting due to 8 previous errors\n"
 )]
 pub mod leak_at_the_consumer {
     ::announce::define_repeater!(pub Repeater);
@@ -428,6 +433,30 @@ pub mod leak_at_the_consumer {
         #[announce::announce(allow_std_prelude = true)]
         pub struct PreludeAllowed<T: Clone>(pub T);
 
+        // A bare `Sized` is an error of type-leak without `allow_std_prelude = true` ...
+        #[announce::announce]
+        pub trait BareSized: Sized {
+            fn f(&self) -> u8;
+        }
+
+        // ... and `TryFrom` is one with it: write `::core::convert::TryFrom`.
+        #[announce::announce(allow_std_prelude = true)]
+        pub struct BareTryFrom<T: TryFrom<u8>>(pub T);
+
+        // Fine: with the option, `?Sized` with no option, and the absolute paths.
+        #[announce::announce(allow_std_prelude = true)]
+        pub trait SizedAllowed: Sized {
+            fn f(&self) -> u8;
+        }
+
+        #[announce::announce]
+        pub trait MaybeSized {
+            fn f<U: ?Sized>(&self, u: &U) -> u8;
+        }
+
+        #[announce::announce(allow_std_prelude = true)]
+        pub struct TryFromAbsolute<T: ::core::convert::TryFrom<u8>>(pub T);
+
         #[announce::announce]
         pub trait PreludeAbsolute {
             const X: ::core::option::Option<u8> = ::core::option::Option::None;
@@ -454,11 +483,20 @@ pub mod leak_at_the_consumer {
     mod g {
         super::d::Unconstrained! { [super::d::Unconstrained!, announce_test_derive::apply_leak!] Rows }
     }
+    mod h {
+        super::d::BareSized! { [super::d::BareSized!, announce_test_derive::apply_leak!] Rows }
+    }
+    mod i {
+        super::d::BareTryFrom! { [super::d::BareTryFrom!, announce_test_derive::apply_leak!] Rows }
+    }
     mod fine {
         super::d::SelfKeepsIt! { [super::d::SelfKeepsIt!, announce_test_derive::apply_leak!] A }
         super::d::ArgKeepsIt! { [super::d::ArgKeepsIt!, announce_test_derive::apply_leak!] B }
         super::d::PreludeAllowed! { [super::d::PreludeAllowed!, announce_test_derive::apply_leak!] C }
         super::d::PreludeAbsolute! { [super::d::PreludeAbsolute!, announce_test_derive::apply_leak!] D }
+        super::d::SizedAllowed! { [super::d::SizedAllowed!, announce_test_derive::apply_leak!] E }
+        super::d::MaybeSized! { [super::d::MaybeSized!, announce_test_derive::apply_leak!] F }
+        super::d::TryFromAbsolute! { [super::d::TryFromAbsolute!, announce_test_derive::apply_leak!] G }
     }
 }
 

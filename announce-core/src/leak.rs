@@ -3,22 +3,22 @@
 //!
 //! On the cfg-evaluated item, type-leak finds the types that would not
 //! resolve at a caller: relative paths such as `Local` or `super::X`. The
-//! analysis is type-leak's own (`Leaker` and `LeakerResult`). Its rules allow
-//! `crate::` paths, every absolute path (`::std::vec::Vec<u8>`, `::other::X`:
-//! the same crate on both sides), primitives with `allow_primitive`, and with
-//! `allow_std_prelude = true` the prelude names (type-leak's `Rules::prelude()`,
-//! and the names in [`NEWER_PRELUDE`]). The one exception is `Sized`: `T: ?Sized`,
-//! `where Self: Sized` and `trait T: Sized` are accepted bare, because the
-//! language gives it a meaning of its own. For a trait, `Leaker::check_values` is
-//! on, so the defaults of associated consts are read too, but not the bodies of
-//! provided methods (`Leaker::check_bodies` stays off), as announce does not
-//! analyse them. Inline modules are not analysed.
+//! analysis is type-leak's own (`Leaker` and `LeakerResult`), and so are its rules (`rules()`):
+//! `crate::` paths, every absolute path (`::std::vec::Vec<u8>`, `::other::X`: the same crate on
+//! both sides), primitives with `allow_primitive`, and with `allow_std_prelude = true` the
+//! prelude names (`Rules::prelude()`: the prelude of every edition, as of Rust 1.56, so `Sized`
+//! is one of them, and `TryFrom`, `TryInto` and `FromIterator` are not). announce adds nothing
+//! to them, and the fast path asks the same rules. A bare `?Sized` needs no rule. A name that
+//! the rules do not allow is an error of type-leak in the META, for the consumer. For a trait,
+//! `Leaker::check_values` is on, so the defaults of associated consts are read too, but not the
+//! bodies of provided methods (`Leaker::check_bodies` stays off), as announce does not analyse
+//! them. Inline modules are not analysed.
 //!
 //! The result of the analysis is a [`LeakerResult`]: the `Referrer`, which lists
 //! the *entries* (the types that depend on where they are written), and the errors
 //! for the parts that no table can carry. type-leak recovers from such an error:
 //! the part is copied as written and the analysis goes on. The errors are not
-//! announce's business. The definition never reports, rewords or records them: they
+//! announce's business. The definition never reports or rewords them: they
 //! travel in the META inside the `LeakerResult`, and the consumer decides, by
 //! reporting them (`Entry::item_resolved`) or by allowing them (type-leak's `allow`, `ignore`
 //! and `ignore_if` on `TypeLeak::result`).
@@ -28,13 +28,12 @@
 //! type of a const parameter; also in a part that an error makes copied as written) means the
 //! primitive there, and the module of the definition may shadow it (`struct u8;`). The check is a
 //! `const _` item that does not compile in such a module. It is emitted at the definition
-//! whenever the item is analysed, with a table ([`Table::Leaked`]), without one, and with a
-//! record ([`Table::Failed`], `strict = false`): [`Outcome::assertions`]. An item that the fast
-//! path accepts is not analysed, and gets the same check from the names that the scan sees
-//! (`fastpath`).
+//! whenever the item is analysed, with a table or without one: [`Outcome::assertions`]. An item
+//! that the fast path accepts is not analysed, and gets the same check from the names that the
+//! scan sees (`fastpath`).
 //!
-//! announce's own failures are these, and each is an error at the definition (or,
-//! with `strict = false`, a `type_leak_error(..)` record, see [`Table::Failed`]):
+//! announce's own failures are these, and each is an error at the definition, at its tokens, all
+//! reported at once ([`definition_error`]):
 //! - an entry without a `repeater = ..` ([`WITHOUT_REPEATER`]), or in a type alias
 //!   ([`ALIAS`]; aliases get no table),
 //! - an entry that has no impl: its type needs `Self`, or a const generic that is not
@@ -69,12 +68,12 @@
 //! (then the table is empty).
 
 use crate::helper::ignored_view;
-use crate::helper::{LeakError, LeakFailure, TypeLeak, ALIAS, NOT_PRIMITIVE, WITHOUT_REPEATER};
+use crate::helper::TypeLeak;
 use crate::options::Options;
-use proc_macro2::{Ident, Span, TokenStream};
+use proc_macro2::{Span, TokenStream};
 use syn::{Item, ItemImpl, Path, Result, Type};
 use template_quote::ToTokens;
-use type_leak::{Cause, ContextId, ImplSelf, LeakerResult, Place, Projection, Referrer, Rules};
+use type_leak::{ContextId, ImplSelf, LeakerResult, Projection, Referrer, Rules};
 
 pub struct Leaked {
     /// Impls emitted at the definition site.
@@ -87,23 +86,14 @@ pub struct Leaked {
 /// What [`table`] makes of an item: the table, and the check that goes with the definition.
 #[derive(Default)]
 pub struct Outcome {
-    /// The table, or the record of why there is none; `None` where the item has nothing for a
-    /// table to carry.
-    pub table: Option<Table>,
+    /// The impls and the `type_leak(..)` META of an item with a `repeater`, or the META alone of
+    /// an item without one that has errors of type-leak and no entry; `None` where the item has
+    /// nothing for a table to carry.
+    pub table: Option<Leaked>,
     /// type-leak's check that the primitive names that a callback copies as written (`u8`) are
     /// the primitives in the module of the definition (`Leaker::assertions()`). Empty where none
-    /// is copied. It belongs to the definition whatever `table` is, also a record.
+    /// is copied. It belongs to the definition whatever `table` is.
     pub assertions: TokenStream,
-}
-
-/// What an item that is analysed gets in the META: see [`Outcome::table`].
-pub enum Table {
-    /// The impls and the `type_leak(..)` META of an item with a `repeater`, or the META alone
-    /// of an item without one that has errors of type-leak and no entry.
-    Leaked(Leaked),
-    /// Something in the item has no table here: an entry without a `repeater`, or without an
-    /// impl. The META is `type_leak_error(..)`.
-    Failed(LeakFailure),
 }
 
 /// The analysis of an item: what type-leak found, and the scope of the item.
@@ -149,54 +139,10 @@ pub fn check_repeater(repeater: &Path) -> Result<()> {
     }
 }
 
-/// Std prelude names (types and traits) accepted bare with
-/// `allow_std_prelude = true`.
-pub(crate) const PRELUDE: &[&str] = &[
-    "Box",
-    "String",
-    "Vec",
-    "Option",
-    "Result",
-    "Copy",
-    "Send",
-    "Sized",
-    "Sync",
-    "Unpin",
-    "Drop",
-    "Fn",
-    "FnMut",
-    "FnOnce",
-    "Clone",
-    "ToOwned",
-    "ToString",
-    "PartialEq",
-    "PartialOrd",
-    "Eq",
-    "Ord",
-    "AsRef",
-    "AsMut",
-    "Into",
-    "From",
-    "Default",
-    "Iterator",
-    "Extend",
-    "IntoIterator",
-    "DoubleEndedIterator",
-    "ExactSizeIterator",
-    "TryFrom",
-    "TryInto",
-    "FromIterator",
-];
-
-/// The names of [`PRELUDE`] that type-leak's `Rules::prelude()` does not allow, as the copy may be
-/// of an edition or a Rust whose prelude lacks them (2021, 1.56): announce accepts them with
-/// `allow_std_prelude = true`.
-const NEWER_PRELUDE: &[&str] = &["TryFrom", "TryInto", "FromIterator"];
-
 /// Token streams print a space between every token (`inner :: G < Self :: A >`,
 /// `T : :: core :: convert :: From < G < T > >`); text with such types in it
 /// printed as one writes them.
-pub(crate) fn tidy(text: &str) -> String {
+fn tidy(text: &str) -> String {
     // `T : :: core` must not become `T :::core`.
     const LEADING: &str = "\u{1}";
     let mut text = text.replace(" : :: ", &format!(": {}", LEADING));
@@ -243,34 +189,26 @@ pub(crate) fn analyze_full(item: &Item, opts: &Options) -> Option<Analysis> {
     Some(intern(item, opts))
 }
 
-/// Runs type-leak over `item`, which `analyze_full` has found to be analysed. The errors that it
-/// recovers from stay in the result: they are the consumer's to report.
-fn intern(item: &Item, opts: &Options) -> Analysis {
-    // `crate::` paths, primitives (optionally) and the prelude (optionally) are allowed, and
-    // every absolute path: `::std` and `::alloc`, and the other crates, are the same crate on both
-    // sides, so a type of them is no entry, and only the relative types inside it are carried.
+/// The rules of type-leak for `opts`: what a copy may write as written. `crate::` paths, and
+/// every absolute path (`::std` and `::alloc`, and the other crates, are the same crate on both
+/// sides, so a type of them is no entry, and only the relative types inside it are carried);
+/// primitives with `allow_primitive`; the prelude with `allow_std_prelude`. Nothing else: the
+/// analysis and the fast path (`fastpath`) both ask these rules.
+pub(crate) fn rules(opts: &Options) -> Rules {
     let mut rules = Rules::new().crate_paths().external_crates();
     if opts.allow_primitive {
         rules = rules.primitive();
     }
-    let mut allowed: Vec<Path> = Vec::new();
     if opts.allow_std_prelude {
-        // type-leak's prelude is that of every edition as of Rust 1.56, with `Some`, `None`, `Ok`,
-        // `Err` and `drop`. The names of `PRELUDE` that it leaves out as newer are kept.
         rules = rules.prelude();
-        allowed.extend(
-            NEWER_PRELUDE
-                .iter()
-                .map(|n| Path::from(Ident::new(n, Span::call_site()))),
-        );
-    } else {
-        // Bare `Sized` (`Self: Sized`, `trait T: Sized`, `T: ?Sized + Sized`) is
-        // accepted without the option.
-        allowed.push(Path::from(Ident::new("Sized", Span::call_site())));
     }
-    let rules = rules
-        .or_if(move |cause: &Cause, _: Place| allowed.iter().any(|path| cause.starts_with(path)));
-    let mut leaker = type_leak::Leaker::with_rule(rules);
+    rules
+}
+
+/// Runs type-leak over `item`, which `analyze_full` has found to be analysed. The errors that it
+/// recovers from stay in the result: they are the consumer's to report.
+fn intern(item: &Item, opts: &Options) -> Analysis {
+    let mut leaker = type_leak::Leaker::with_rule(rules(opts));
     // The default values of associated consts, but not the bodies of provided methods: a
     // relative path in a body is not an error for announce (`check_bodies` stays off).
     leaker.check_values = matches!(item, Item::Trait(_));
@@ -306,9 +244,81 @@ fn intern(item: &Item, opts: &Options) -> Analysis {
     }
 }
 
-/// Whether the errors are at the same tokens, also where they are written: `{:?}` of tokens has
+// The reasons of a cause that announce itself reports: the first two are names that resolve in the
+// item's module only, `NOT_PRIMITIVE` a const generic of another type than a primitive. The
+// others are phrases of `encode_error`, which cannot be carried either. (The errors of type-leak
+// are no cause: they are in the `type_leak(..)` META, and the consumer reports them.)
+const WITHOUT_REPEATER: &str = "without `repeater`";
+const ALIAS: &str = "with a relative path in a type alias";
+const NOT_PRIMITIVE: &str = "with a const generic that is not of a primitive type";
+
+/// What the definer cannot carry: tokens of the definition, and a short phrase that tells a name
+/// that resolves in the module only ([`WITHOUT_REPEATER`], [`ALIAS`]) from what no table can
+/// carry.
+struct Culprit {
+    /// The offending tokens as written, with their spans.
+    tokens: TokenStream,
+    reason: String,
+}
+
+impl Culprit {
+    fn new(tokens: impl ToTokens, reason: impl Into<String>) -> Self {
+        Culprit {
+            tokens: tokens.to_token_stream(),
+            reason: reason.into(),
+        }
+    }
+
+    /// Whether the cause is a name that resolves in the item's module only.
+    fn is_scope(&self) -> bool {
+        matches!(self.reason.as_str(), WITHOUT_REPEATER | ALIAS)
+    }
+
+    /// ` (why)` for a message; nothing for [`WITHOUT_REPEATER`], which the fix already says.
+    fn why(&self) -> String {
+        match self.reason.as_str() {
+            WITHOUT_REPEATER => String::new(),
+            reason => format!(" ({})", reason.strip_prefix("with ").unwrap_or(reason)),
+        }
+    }
+
+    /// What the definer can do about the cause.
+    fn fix(&self) -> &'static str {
+        match self.reason.as_str() {
+            WITHOUT_REPEATER => {
+                "add `repeater = ..` to the `#[announce]`, or write the path absolutely"
+            }
+            NOT_PRIMITIVE => "use a primitive type for the const parameter",
+            _ => "write the path absolutely",
+        }
+    }
+}
+
+/// One error per cause, at its tokens in the item: "TYPE cannot be named outside its module
+/// (WHY): FIX" for a name that resolves in the module only, "TYPE cannot be carried (WHY): FIX"
+/// for the others. `causes` is not empty.
+fn definition_error(causes: &[Culprit]) -> syn::Error {
+    let mut errors = causes.iter().map(|c| {
+        // The tokens as the definer reads them.
+        let ty = tidy(&c.tokens.to_string()).replace("$crate", "crate");
+        let clause = if c.is_scope() {
+            "cannot be named outside its module"
+        } else {
+            "cannot be carried"
+        };
+        let message = format!("`{}` {}{}: {}", ty, clause, c.why(), c.fix());
+        syn::Error::new_spanned(&c.tokens, message)
+    });
+    let mut all = errors.next().expect("a definition error has a cause");
+    for e in errors {
+        all.combine(e);
+    }
+    all
+}
+
+/// Whether the causes are at the same tokens, also where they are written: `{:?}` of tokens has
 /// the spans of a proc macro (and none in a test build, where the text alone tells them apart).
-fn at_same_tokens(a: &LeakError, b: &LeakError) -> bool {
+fn at_same_tokens(a: &Culprit, b: &Culprit) -> bool {
     format!("{:?}", a.tokens) == format!("{:?}", b.tokens)
 }
 
@@ -321,23 +331,23 @@ fn unrepeated(item: &Item) -> &'static str {
     }
 }
 
-/// An error of type-leak's encoders, as a recorded thing. `entry` is the type of the entry that
-/// has no impl.
-fn encode_error(e: type_leak::EncodeError, entry: &Type) -> LeakError {
+/// An error of type-leak's encoders, as a cause. `entry` is the type of the entry that has no
+/// impl.
+fn encode_error(e: type_leak::EncodeError, entry: &Type) -> Culprit {
     use type_leak::EncodeError;
     match &e {
-        EncodeError::UnsupportedConstType(ty) => LeakError::new(ty, NOT_PRIMITIVE),
+        EncodeError::UnsupportedConstType(ty) => Culprit::new(ty, NOT_PRIMITIVE),
         EncodeError::UnexpectedArgument(arg) => {
-            LeakError::new(arg, "with a generic argument that cannot be encoded")
+            Culprit::new(arg, "with a generic argument that cannot be encoded")
         }
         EncodeError::MissingArgument(param) => {
-            LeakError::new(param, "with a generic parameter that has no argument")
+            Culprit::new(param, "with a generic parameter that has no argument")
         }
         EncodeError::UnboundedTraitObject(ty) => {
-            LeakError::new(ty, "with a trait object that has no lifetime bound")
+            Culprit::new(ty, "with a trait object that has no lifetime bound")
         }
-        EncodeError::NeedsSelf(_) => LeakError::new(entry, "with `Self` in a carried type"),
-        _ => LeakError::new(entry, format!("with a type that cannot be encoded ({})", e)),
+        EncodeError::NeedsSelf(_) => Culprit::new(entry, "with `Self` in a carried type"),
+        _ => Culprit::new(entry, format!("with a type that cannot be encoded ({})", e)),
     }
 }
 
@@ -355,9 +365,9 @@ fn projection(repeater: &Path, random: u64) -> Projection {
 /// The causes that keep an entry from having an impl, each once: a const generic that several
 /// entries use stops them all. Every entry is looked at, so the causes are all there is, not the
 /// first.
-fn encode_errors(analysis: &Analysis, projection: &Projection) -> Vec<LeakError> {
+fn encode_errors(analysis: &Analysis, projection: &Projection) -> Vec<Culprit> {
     let unit: Type = syn::parse_quote!(());
-    let mut errors = Vec::<LeakError>::new();
+    let mut errors = Vec::<Culprit>::new();
     for (entry, ty, context) in analysis.entries() {
         if let Err(e) = projection.of(&unit, context, entry) {
             let e = encode_error(e, ty);
@@ -372,25 +382,10 @@ fn encode_errors(analysis: &Analysis, projection: &Projection) -> Vec<LeakError>
     errors
 }
 
-/// The record of `errors` for `item`, with the texts that a call says about each; `None`
-/// without errors.
-fn failed(item: &Item, random: u64, errors: Vec<LeakError>) -> Result<Option<Table>> {
-    if errors.is_empty() {
-        return Ok(None);
-    }
-    let (ident, _) = crate::generate::ident_vis(item)?;
-    let id = syn::LitInt::new(&format!("{}u64", random), Span::call_site());
-    let name = syn::ext::IdentExt::unraw(&ident).to_string();
-    let errors = errors.into_iter().map(|e| e.described(&name)).collect();
-    let mut failure = LeakFailure::new(ident, id, errors);
-    // The crate that `#[announce]` compiles is the definer, which the texts name for `$crate`.
-    failure.krate = std::env::var("CARGO_CRATE_NAME").ok();
-    Ok(Some(Table::Failed(failure)))
-}
-
-/// Enforces `repeater` when it is needed, and builds the table, or records why there is none.
-/// The check of type-leak that the primitive names are not shadowed (`Leaker::assertions()`) is
-/// of the analysis, so it is in the outcome for every item that is analysed.
+/// Enforces `repeater` when it is needed, and builds the table, or reports why there is none
+/// ([`definition_error`]). The check of type-leak that the primitive names are not shadowed
+/// (`Leaker::assertions()`) is of the analysis, so it is in the outcome for every item that is
+/// analysed.
 pub fn table(item: &Item, opts: &crate::options::Options, random: u64) -> Result<Outcome> {
     let repeater = opts.repeater.as_ref();
     // Type aliases are not a type-leak target: their right-hand side must be
@@ -416,28 +411,42 @@ pub fn table(item: &Item, opts: &crate::options::Options, random: u64) -> Result
     Ok(Outcome { table, assertions })
 }
 
+/// The causes that `item` has no table: each entry without a `repeater` (every one is a cause
+/// there, which a type alias has none of), else each entry that has no impl. Empty where the item
+/// gets a table, or has nothing for one.
+fn culprits_of(item: &Item, projection: Option<&Projection>, analysis: &Analysis) -> Vec<Culprit> {
+    let projection = match projection {
+        Some(projection) => projection,
+        None => {
+            let reason = unrepeated(item);
+            let mut causes = Vec::<Culprit>::new();
+            for (_, ty, _) in analysis.entries() {
+                let c = Culprit::new(ty, reason);
+                if !causes.iter().any(|x| at_same_tokens(x, &c)) {
+                    causes.push(c);
+                }
+            }
+            return causes;
+        }
+    };
+    encode_errors(analysis, projection)
+}
+
 /// The table of `analysis`, the analysis of `item`.
 fn tabulate(
     item: &Item,
     repeater: Option<&Path>,
     random: u64,
     analysis: Analysis,
-) -> Result<Option<Table>> {
-    let repeater = match repeater {
-        Some(repeater) => repeater,
+) -> Result<Option<Leaked>> {
+    let projection = repeater.map(|repeater| projection(repeater, random));
+    let causes = culprits_of(item, projection.as_ref(), &analysis);
+    if !causes.is_empty() {
+        return Err(definition_error(&causes));
+    }
+    let projection = match projection {
+        Some(projection) => projection,
         None => {
-            // Every entry is an error without a repeater, which a type alias has none of.
-            let reason = unrepeated(item);
-            let mut errors = Vec::<LeakError>::new();
-            for (_, ty, _) in analysis.entries() {
-                let e = LeakError::new(ty, reason);
-                if !errors.iter().any(|x| at_same_tokens(x, &e)) {
-                    errors.push(e);
-                }
-            }
-            if !errors.is_empty() {
-                return failed(item, random, errors);
-            }
             // Nothing for a table to carry. The errors of type-leak are the consumer's.
             if analysis.result.errors().is_empty() {
                 return Ok(None);
@@ -445,23 +454,18 @@ fn tabulate(
             let table = TypeLeak::new(None, analysis.context, analysis.result);
             let meta = table.meta();
             check_round_trip(&meta, &table)?;
-            return Ok(Some(Table::Leaked(Leaked {
+            return Ok(Some(Leaked {
                 impls: TokenStream::new(),
                 meta,
-            })));
+            }));
         }
     };
-    let projection = projection(repeater, random);
-    let errors = encode_errors(&analysis, &projection);
-    if !errors.is_empty() {
-        return failed(item, random, errors);
-    }
     let written = match analysis.result.repeater_impls(&projection) {
         Ok(written) => written,
         Err(e) => {
             // Every cause is in `encode_errors` already; this is no more than a guard.
             let ty: Type = syn::parse_quote!(());
-            return failed(item, random, vec![encode_error(e, &ty)]);
+            return Err(definition_error(&[encode_error(e, &ty)]));
         }
     };
     let mut impls = TokenStream::new();
@@ -475,7 +479,7 @@ fn tabulate(
     // above, so the table must survive its own serialization unchanged.
     let meta = table.meta();
     check_round_trip(&meta, &table)?;
-    Ok(Some(Table::Leaked(Leaked { impls, meta })))
+    Ok(Some(Leaked { impls, meta }))
 }
 
 /// The table that a consumer parses from `meta` is the one the impls were
@@ -509,6 +513,7 @@ mod tests {
     use crate::helper::TypeLeak;
     use crate::options::Options;
     use template_quote::quote;
+    use type_leak::{Cause, Place};
 
     fn item(ts: TokenStream) -> Item {
         syn::parse2(ts).unwrap()
@@ -597,29 +602,27 @@ mod tests {
         );
     }
 
-    /// What `table` records for `it`, as `tokens: reason` for each cause; nothing if it
-    /// builds a table or finds nothing.
+    /// What keeps `it` from having a table, as `tokens: reason` for each cause; nothing if it
+    /// has one or finds nothing.
     fn causes_with(it: TokenStream, o: &Options) -> Vec<String> {
-        match table(&item(it), o, 1).unwrap().table {
-            Some(Table::Failed(f)) => f
-                .errors
-                .iter()
-                .map(|e| format!("{}: {}", squash(&e.tokens), tag(&e.reason)))
-                .collect(),
-            _ => Vec::new(),
-        }
+        let it = item(it);
+        let projection = o.repeater.as_ref().map(|repeater| projection(repeater, 1));
+        let causes =
+            analyze(&it, o).map_or_else(Vec::new, |a| culprits_of(&it, projection.as_ref(), &a));
+        causes
+            .iter()
+            .map(|e| format!("{}: {}", squash(&e.tokens), tag(&e.reason)))
+            .collect()
     }
 
     fn causes(it: TokenStream) -> Vec<String> {
         causes_with(it, &opts())
     }
 
-    /// The record of `it`, or a panic.
-    fn record(it: TokenStream, o: &Options) -> LeakFailure {
-        match table(&item(it), o, 99).unwrap().table {
-            Some(Table::Failed(f)) => f,
-            _ => panic!("a record"),
-        }
+    /// The errors that `table` reports at the definition of `it`, a text each.
+    fn errors_of_definition(it: TokenStream, o: &Options) -> Vec<String> {
+        let e = table(&item(it), o, 99).err().expect("an error");
+        e.into_iter().map(|e| e.to_string()).collect()
     }
 
     /// The rows of a table, `item => text`, a line each.
@@ -640,10 +643,10 @@ mod tests {
 
     /// The table of `it` with the repeater `crate::R` and the id 42.
     fn leaked(it: TokenStream) -> Leaked {
-        match table(&item(it), &with_repeater(), 42).unwrap().table {
-            Some(Table::Leaked(l)) => l,
-            _ => panic!("a table"),
-        }
+        table(&item(it), &with_repeater(), 42)
+            .unwrap()
+            .table
+            .expect("a table")
     }
 
     /// The `KEY` argument of the repeater for the entry `nth` of [`leaked`], as `squash` prints it.
@@ -663,11 +666,8 @@ mod tests {
 
     /// The META of `it` that has no repeater, read back; `None` where it has no META.
     fn meta_of(it: TokenStream, o: &Options) -> Option<TypeLeak> {
-        match table(&item(it), o, 42).unwrap().table {
-            Some(Table::Leaked(l)) => Some(syn::parse2(l.meta).unwrap()),
-            Some(Table::Failed(_)) => panic!("a record"),
-            None => None,
-        }
+        let l = table(&item(it), o, 42).unwrap().table?;
+        Some(syn::parse2(l.meta).unwrap())
     }
 
     #[test]
@@ -731,7 +731,7 @@ mod tests {
     }
 
     #[test]
-    fn type_alias_with_a_relative_type_is_recorded() {
+    fn type_alias_with_a_relative_type_is_a_cause() {
         assert_eq!(causes(quote! { type A = Local; }), ["Local: alias"]);
         assert_eq!(causes(quote! { type B<T> = Wrap<T>; }), ["Wrap<T>: alias"]);
         // A prelude name is relative too.
@@ -843,11 +843,13 @@ mod tests {
     #[test]
     fn analyze_honours_the_primitive_and_prelude_options() {
         let it = quote! { struct S { a: u8, b: Vec<u8> } };
-        let strict = Options {
+        let no_primitive = Options {
             allow_primitive: false,
             ..Options::default()
         };
-        assert!(analysed(it.clone(), &strict).iter().any(|t| t == "u8"));
+        assert!(analysed(it.clone(), &no_primitive)
+            .iter()
+            .any(|t| t == "u8"));
         let default = analysed(it.clone(), &opts());
         assert_eq!(default, ["Vec<u8>"]);
         assert!(analysed(it, &prelude()).is_empty());
@@ -909,11 +911,43 @@ mod tests {
     }
 
     #[test]
-    fn the_prelude_option_takes_the_names_of_the_tables() {
-        // type-leak's `Rules::prelude()` is the prelude of Rust 1.56: it has `drop`, and leaves
-        // out `TryFrom`, `TryInto` and `FromIterator`, which announce takes bare as well (its
-        // fast path does too, and must not accept more than the analysis). This pins the set,
-        // so that a change of type-leak's list is announce's to decide.
+    fn the_prelude_option_takes_the_names_of_type_leaks_prelude() {
+        // The prelude of every edition, as of Rust 1.56, is type-leak's (`Rules::prelude()`), and
+        // announce adds nothing to it. This pins the set, so that a change of type-leak's list
+        // is announce's to decide. `Sized` is one of the names.
+        const PRELUDE: &[&str] = &[
+            "Box",
+            "String",
+            "Vec",
+            "Option",
+            "Result",
+            "Copy",
+            "Send",
+            "Sized",
+            "Sync",
+            "Unpin",
+            "Drop",
+            "Fn",
+            "FnMut",
+            "FnOnce",
+            "Clone",
+            "ToOwned",
+            "ToString",
+            "PartialEq",
+            "PartialOrd",
+            "Eq",
+            "Ord",
+            "AsRef",
+            "AsMut",
+            "Into",
+            "From",
+            "Default",
+            "Iterator",
+            "Extend",
+            "IntoIterator",
+            "DoubleEndedIterator",
+            "ExactSizeIterator",
+        ];
         let types = PRELUDE.iter().map(|n| format!("struct S({});", n));
         let values = ["Some", "None", "Ok", "Err", "drop"]
             .iter()
@@ -922,17 +956,17 @@ mod tests {
             let it: TokenStream = src.parse().unwrap();
             // `analyze` compares with the fast path as well.
             assert!(clean(it.clone(), &prelude()), "{}", src);
-            // Only `Sized` is accepted bare without the option.
-            if !src.contains("Sized") {
-                assert_eq!(found(it.clone(), &opts()), 1, "{}", src);
-            }
+            // Without the option none is accepted bare, `Sized` included.
+            assert_eq!(found(it.clone(), &opts()), 1, "{}", src);
         }
-        for name in NEWER_PRELUDE {
-            assert!(PRELUDE.contains(name), "{}", name);
-        }
-        // What a later prelude added is not taken, as type-leak leaves it out.
+        // What a later prelude added is not taken, as type-leak leaves it out: `TryFrom`,
+        // `TryInto` and `FromIterator` (the 2021 edition) among them.
         for src in [
+            "struct S(TryFrom);",
+            "struct S(TryInto);",
+            "struct S(FromIterator);",
             "struct S(Future);",
+            "struct S(IntoFuture);",
             "trait T { const X: usize = size_of::<u8>(); }",
         ] {
             let it: TokenStream = src.parse().unwrap();
@@ -992,7 +1026,7 @@ mod tests {
             struct S { a: ::std::boxed::Box<dyn Fn(Local) -> u8> } => dynFn(Local)->u8
         ",
         ) {
-            assert!(table(&item(it.clone()), &opts(), 1).is_ok());
+            assert!(table(&item(it.clone()), &opts(), 1).is_err());
             carried(it, ty);
         }
         // An absolute trait object is no entry.
@@ -1001,27 +1035,27 @@ mod tests {
     }
 
     #[test]
-    fn bare_sized_needs_no_prelude_option() {
-        // `Sized` cannot be meaningfully shadowed.
+    fn bare_sized_is_a_prelude_name_and_maybe_sized_needs_no_option() {
+        // A bare `?Sized` needs no rule of type-leak.
         for ok in [
             quote! { struct S<T: ?Sized>(::std::boxed::Box<T>); },
             quote! { struct S<T>(T) where T: ?Sized; },
-            quote! { struct S<T: Sized>(T); },
-            quote! { trait T { fn f(&self) where Self: Sized; } },
             quote! { trait T { fn f<U: ?Sized>(&self, u: &U); } },
-            quote! { trait T: Sized {} },
-            quote! { trait T: crate::Base + Sized {} },
-            quote! { trait T { fn f(&self) -> ::std::boxed::Box<dyn crate::Base + Sized>; } },
-            quote! { trait T { fn f(&self, x: impl Sized); } },
             quote! { struct S<T: ?Sized + ::core::fmt::Debug>(::std::boxed::Box<T>); },
             quote! { struct S<T: ?::core::marker::Sized>(::std::boxed::Box<T>); },
+            // Sized by its absolute path.
+            quote! { struct S<T: ::core::marker::Sized>(T); },
+            quote! { trait T: ::core::marker::Sized {} },
+            quote! { trait T { fn f(&self) where Self: ::core::marker::Sized; } },
+            quote! { trait T: crate::Base + ::core::marker::Sized {} },
         ] {
             assert!(clean(ok.clone(), &opts()), "{}", ok);
+            assert!(clean(ok.clone(), &prelude()), "{}", ok);
         }
-        // The relative types next to it are carried as before.
+        // The relative types next to `?Sized` are carried as before.
         let impls = squash(
             &leaked(quote! {
-                trait T { fn f<U: ?Sized>(&self, u: &U) -> Local<U>; fn g() -> Local2 where Self: Sized; }
+                trait T { fn f<U: ?Sized>(&self, u: &U) -> Local<U>; fn g() -> Local2 where Self: ::core::marker::Sized; }
             })
             .impls,
         );
@@ -1032,27 +1066,113 @@ mod tests {
         );
         assert!(impls.contains("typeType=Local<U>;"), "{}", impls);
         assert!(impls.contains("typeType=Local2;"), "{}", impls);
-        // Every other bare prelude trait still needs `allow_std_prelude`, and the
-        // names around `Sized` are not the prelude's.
+        // A bare `Sized` is a prelude name like `Clone`: it needs `allow_std_prelude = true`.
         for bad in [
+            quote! { struct S<T: Sized>(T); },
+            quote! { struct S<T>(T) where T: Sized; },
+            quote! { struct S<T: ?Sized + Sized>(::std::boxed::Box<T>); },
+            quote! { trait T { fn f(&self) where Self: Sized; } },
+            quote! { trait T { fn f<U: Sized>(&self, u: U); } },
+            quote! { trait T: Sized {} },
+            quote! { trait T: crate::Base + Sized {} },
+            quote! { trait T { fn f(&self, x: impl Sized); } },
             quote! { struct S<T: Clone>(T); },
-            quote! { struct S<T: Copy>(T); },
-            quote! { struct S<T: Send>(T); },
-            quote! { trait T: Clone {} },
             quote! { trait T { fn f(&self) where Self: Unpin; } },
+            // Not the prelude's.
             quote! { struct S<T: marker::Sized>(T); },
             quote! { struct S<T: self::Sized>(T); },
             quote! { struct S<T: Sized2>(T); },
         ] {
             assert_eq!(found(bad.clone(), &opts()), 1, "{}", bad);
         }
-        // With the option, the prelude traits are accepted, `Sized` as well.
+        // With the option, they are accepted.
         for ok in [
             quote! { struct S<T: Clone + ?Sized>(::std::boxed::Box<T>); },
+            quote! { struct S<T: Sized>(T); },
             quote! { trait T { fn f(&self) where Self: Sized; } },
             quote! { trait T: Sized {} },
+            quote! { trait T: crate::Base + Sized {} },
+            quote! { trait T { fn f(&self, x: impl Sized); } },
         ] {
             assert!(clean(ok.clone(), &prelude()), "{}", ok);
+        }
+        // `marker::Sized` stays relative with it.
+        let it = quote! { struct S<T: marker::Sized>(T); };
+        assert_eq!(errors_of(it, &prelude()), ["marker::Sized"]);
+    }
+
+    #[test]
+    fn a_bare_sized_without_the_option_and_a_bare_try_from_with_it_are_errors_of_type_leak() {
+        // Announce 0.2 accepted both. Now neither is a name that type-leak's rules allow: each is
+        // an error of type-leak (a relative trait path) in the `result` of the META, for the
+        // consumer. The definition compiles: no cause at the definition, and a META is written.
+        for (it, o, name, absolute) in [
+            (
+                quote! { trait T: Sized { fn f(&self) where Self: Sized; } },
+                opts(),
+                "Sized",
+                "::core::marker::Sized",
+            ),
+            (
+                quote! { struct S<T: Sized>(T); },
+                opts(),
+                "Sized",
+                "::core::marker::Sized",
+            ),
+            (
+                quote! { struct S<T: TryFrom<u8>>(T); },
+                prelude(),
+                "TryFrom",
+                "::core::convert::TryFrom",
+            ),
+            (
+                quote! { trait T { fn f<I: FromIterator<u8>>(&self) -> I; } },
+                prelude(),
+                "FromIterator",
+                "::core::iter::FromIterator",
+            ),
+            (
+                quote! { trait T: TryInto<u8> {} },
+                prelude(),
+                "TryInto",
+                "::core::convert::TryInto",
+            ),
+        ] {
+            let errors = errors_of(it.clone(), &o);
+            assert!(!errors.is_empty(), "{}", it);
+            assert!(
+                errors.iter().all(|cause| cause.starts_with(name)),
+                "{:?}",
+                errors
+            );
+            assert!(causes_with(it.clone(), &o).is_empty(), "{}", it);
+            assert!(table(&item(it.clone()), &o, 1).is_ok(), "{}", it);
+            let read = meta_of(it.clone(), &o).unwrap_or_else(|| panic!("a META: {}", it));
+            assert!(read.projection.is_none(), "{}", it);
+            assert!(!read.result.errors().is_empty(), "{}", it);
+            assert!(read.result.clone().finish().is_err(), "{}", it);
+            // The consumer reports it in type-leak's words, with the absolute path to write.
+            let e = read.resolve_into(&mut item(it.clone())).unwrap_err();
+            let text = e.to_string();
+            assert!(
+                text.contains(&format!("use absolute path: '{}", name)),
+                "{}",
+                text
+            );
+            assert!(text.contains(absolute), "{}", text);
+            // `allow_std_prelude = true` makes a bare `Sized` fine, and no option does the others.
+            assert_eq!(clean(it.clone(), &prelude()), name == "Sized", "{}", it);
+        }
+        // Written absolutely, both are fine without any option.
+        for it in [
+            quote! { trait T: ::core::marker::Sized { fn f(&self) where Self: ::core::marker::Sized; } },
+            quote! { struct S<T: ::core::convert::TryFrom<u8>>(T); },
+            quote! { trait T { fn f<I: ::core::iter::FromIterator<u8>>(&self) -> I; } },
+            quote! { trait T: ::core::convert::TryInto<u8> {} },
+        ] {
+            assert!(clean(it.clone(), &opts()), "{}", it);
+            assert!(clean(it.clone(), &prelude()), "{}", it);
+            assert!(meta_of(it.clone(), &prelude()).is_none(), "{}", it);
         }
     }
 
@@ -1163,7 +1283,7 @@ mod tests {
     }
 
     #[test]
-    fn relative_type_without_repeater_is_recorded() {
+    fn relative_type_without_repeater_is_a_cause() {
         assert_eq!(
             causes(quote! { struct S { a: Local } }),
             ["Local: relative"]
@@ -1173,65 +1293,92 @@ mod tests {
             causes(quote! { struct S { a: Local, b: Other, c: Local, d: u8 } }),
             ["Local: relative", "Other: relative"]
         );
-        // The record is for the item, with the id of the announcement.
-        let f = record(quote! { pub struct S { a: Local } }, &opts());
-        assert_eq!(f.ident.to_string(), "S");
-        assert_eq!(f.id.base10_digits(), "99");
-        // The texts of the cause are in the META that the callbacks read.
-        let meta = squash(f.meta());
-        assert!(meta.starts_with("type_leak_error(id=99u64,"), "{}", meta);
-        assert!(
-            meta.contains("message=\"useabsolutepath:'Local'\""),
-            "{}",
-            meta
+    }
+
+    #[test]
+    fn a_cause_is_an_error_at_the_definition_that_says_what_to_do() {
+        let fix = "add `repeater = ..` to the `#[announce]`, or write the path absolutely";
+        // A relative type: the cause is the type that depends on where it is written, as the
+        // definer wrote it.
+        for (it, ty) in rows(
+            "
+            pub struct S { pub a: Local } => Local
+            pub struct S { pub a: &'static Local } => &'static Local
+            pub struct S { pub a: *const inner::Other } => inner::Other
+            pub struct S { pub a: [u8; N] } => [u8 ; N]
+            pub struct S { pub a: ::std::vec::Vec<Local> } => ::std::vec::Vec<Local>
+        ",
+        ) {
+            let message = format!("`{}` cannot be named outside its module: {}", ty, fix);
+            assert_eq!(
+                errors_of_definition(it.clone(), &opts()),
+                [message],
+                "{}",
+                it
+            );
+        }
+        // One error for each cause, all at once.
+        let errors = errors_of_definition(
+            quote! { struct S { a: Local, b: Other, c: Local } },
+            &opts(),
+        );
+        assert_eq!(errors.len(), 2, "{:?}", errors);
+        assert!(errors[0].starts_with("`Local` cannot") && errors[1].starts_with("`Other` cannot"));
+        // A type alias takes no `repeater`; a const generic that is not of a primitive type.
+        assert_eq!(
+            errors_of_definition(quote! { type A<T> = Wrap<T>; }, &opts()),
+            [
+                "`Wrap<T>` cannot be named outside its module (a relative path in a type alias): \
+                 write the path absolutely"
+            ]
+        );
+        let it = quote! { struct S<const N: crate::Idx> { a: Wrap<N> } };
+        assert_eq!(
+            errors_of_definition(it, &with_repeater()),
+            [
+                "`crate::Idx` cannot be carried (a const generic that is not of a primitive \
+                 type): use a primitive type for the const parameter"
+            ]
         );
     }
 
     #[test]
-    fn a_cause_carries_the_texts_that_a_call_says() {
-        // A relative type: the path in it, written absolutely whatever stands around it.
-        for (it, path) in rows(
-            "
-            pub struct S { pub a: Local } => Local
-            pub struct S { pub a: &'static Local } => Local
-            pub struct S { pub a: *const inner::Other } => inner::Other
-            pub struct S { pub a: &'static mut inner::Third } => inner::Third
-            pub struct S { pub a: ::std::boxed::Box<dyn Fourth> } => Fourth
-            pub struct S { pub a: (u8, Local) } => Local
-            pub struct S { pub a: [u8; N] } => N
-            pub struct S(pub crate::Buf<{ N }>); => N
-        ",
-        ) {
-            let e = &record(it.clone(), &opts()).errors[0];
-            let message = format!("use absolute path: '{}'", path);
-            let help = format!(
-                "write `{p}` with an absolute path (e.g. `crate::{p}`), or add `repeater = ..` \
-                 to the `#[announce]` of `S`",
-                p = path
-            );
-            assert_eq!(e.message.as_deref(), Some(&*message), "{}", it);
-            assert_eq!(e.help.as_deref(), Some(&*help), "{}", it);
-            assert!(e.notes.is_empty());
-        }
-        // A prelude name: the help says what the name costs.
-        let f = record(quote! { trait T { fn f(&self, a: Vec<Local>); } }, &opts());
+    fn the_texts_of_the_definition_error_follow_the_reason() {
+        let tokens = |s: &str| s.parse::<TokenStream>().unwrap();
+        let causes = [
+            Culprit::new(tokens("A"), WITHOUT_REPEATER),
+            Culprit::new(tokens("B < T >"), ALIAS),
+            Culprit::new(tokens("crate :: Idx"), NOT_PRIMITIVE),
+            Culprit::new(
+                tokens("Odd"),
+                "with a generic argument that cannot be encoded",
+            ),
+            Culprit::new(tokens("Odd2"), "with a type that cannot be encoded (x)"),
+            Culprit::new(
+                tokens("inner :: G < Self >"),
+                "with `Self` in a carried type",
+            ),
+        ];
+        let errors: Vec<String> = definition_error(&causes)
+            .into_iter()
+            .map(|e| e.to_string())
+            .collect();
         assert_eq!(
-            f.errors[0].help.as_deref(),
-            Some(
-                "write `Vec` with an absolute path (it is a name of the std prelude, which a caller \
-                 may shadow), or add `allow_std_prelude = true` to the `#[announce]` of `T`"
-            )
-        );
-        // A const generic that is not of a primitive type.
-        let it = quote! { struct S<const N: crate::Idx> { a: Wrap<N> } };
-        let e = &record(it, &with_repeater()).errors[0];
-        assert_eq!(
-            e.message.as_deref(),
-            Some("const parameter of a non-primitive type: 'crate::Idx'")
-        );
-        assert_eq!(
-            e.help.as_deref(),
-            Some("use a primitive type for the const parameter")
+            errors,
+            [
+                "`A` cannot be named outside its module: add `repeater = ..` to the \
+                 `#[announce]`, or write the path absolutely",
+                "`B<T>` cannot be named outside its module (a relative path in a type alias): \
+                 write the path absolutely",
+                "`crate::Idx` cannot be carried (a const generic that is not of a primitive \
+                 type): use a primitive type for the const parameter",
+                "`Odd` cannot be carried (a generic argument that cannot be encoded): \
+                 write the path absolutely",
+                "`Odd2` cannot be carried (a type that cannot be encoded (x)): \
+                 write the path absolutely",
+                "`inner::G<Self>` cannot be carried (`Self` in a carried type): \
+                 write the path absolutely",
+            ]
         );
     }
 
@@ -1327,7 +1474,7 @@ mod tests {
     }
 
     #[test]
-    fn repeater_table_records_an_alias_as_the_type_of_a_const_generic() {
+    fn an_alias_as_the_type_of_a_const_generic_is_a_cause() {
         // An absolute alias is fine for the analysis, but cannot be encoded.
         let it = quote! { struct S<const N: crate::Idx> { a: Wrap<N> } };
         assert_eq!(causes_with(it, &with_repeater()), ["crate::Idx: const"]);
@@ -1361,20 +1508,22 @@ mod tests {
         ",
             &opts(),
         );
-        let record = record(
+        let errors = errors_of_definition(
             quote! { struct S<const N: crate::Idx, const M: crate::Idx2> { a: Local<N>, b: Other<M> } },
             &with_repeater(),
         );
-        assert_eq!(record.errors.len(), 2);
+        assert_eq!(errors.len(), 2);
     }
 
     #[test]
     fn an_entry_that_names_self_has_no_impl() {
         // The impls are for `()`, which `Self` is not: the entry cannot be written.
-        let f = record(quote! { struct S { a: inner::G<Self> } }, &with_repeater());
-        assert_eq!(f.errors.len(), 1);
-        assert_eq!(f.errors[0].reason, "with `Self` in a carried type");
-        assert_eq!(squash(&f.errors[0].tokens), "inner::G<Self>");
+        let errors =
+            errors_of_definition(quote! { struct S { a: inner::G<Self> } }, &with_repeater());
+        assert_eq!(
+            errors,
+            ["`inner::G<Self>` cannot be carried (`Self` in a carried type): write the path absolutely"]
+        );
         // A trait: `Self` is the implementor.
         check(
             "
@@ -1583,10 +1732,10 @@ mod tests {
     #[test]
     fn errors_without_entries_are_a_meta_without_a_repeater() {
         let it = quote! { struct S<T: Base>(T); };
-        let l = match table(&item(it), &opts(), 42).unwrap().table {
-            Some(Table::Leaked(l)) => l,
-            _ => panic!("a table"),
-        };
+        let l = table(&item(it), &opts(), 42)
+            .unwrap()
+            .table
+            .expect("a table");
         // No impl, and no `repeater` or `id`: only the context and the result.
         assert!(l.impls.is_empty());
         let meta = squash(&l.meta);
@@ -1614,7 +1763,7 @@ mod tests {
             assert!(read.projection.is_none(), "{}", it);
             assert_eq!(read.result.errors().len(), 1, "{}", it);
         }
-        // An alias with a relative type has the record, and no META.
+        // An alias with a relative type is a cause, and has no META.
         assert_eq!(causes(quote! { type A = Local; }), ["Local: alias"]);
         // A clean alias has nothing.
         assert!(meta_of(quote! { type A = u8; }, &opts()).is_none());

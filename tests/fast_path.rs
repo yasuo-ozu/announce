@@ -162,7 +162,9 @@ const ACCEPTED: &[&str] = &[
     "trait Tr { type Out; fn f(&self) -> ::std::boxed::Box<Self::Out>; fn g(&self) -> [Self::Out; 2]; }",
     "trait Tr<T> { fn f(&self, t: T) -> T; fn g<U>(&self, u: U) -> (T, U); }",
     "trait Tr<'a> { fn f(&'a self) -> &'a u8; fn g<'b>(&self, x: &'b u8) -> &'b u8; }",
-    "trait Tr: ::core::fmt::Debug + Sized + 'static { fn f(&self) where Self: Sized; }",
+    "trait Tr: ::core::fmt::Debug + ::core::marker::Sized + 'static { fn f(&self) where Self: ::core::marker::Sized; }",
+    "struct S<T: ?Sized>(::std::boxed::Box<T>);",
+    "trait Tr { fn f<U: ?Sized>(&self, u: &U); }",
     "trait Tr { type G<'a>: ::core::fmt::Debug where Self: 'a; const C: usize; const D: u8 = 3; }",
     "trait Tr { fn f(&self) -> u8 { helper() } }",
     "struct S<const N: usize> { a: [u8; N], b: [u8; 2 * N + 1] }",
@@ -185,6 +187,9 @@ const ACCEPTED_WITH_PRELUDE: &[&str] = &[
     "trait Tr: Clone + Send + Sync { fn f(&self) -> Option<u8>; }",
     "struct S<T: Clone + Default> where T: PartialEq { a: Vec<T>, b: Result<T, String> }",
     "trait Tr { fn f<I: IntoIterator<Item = u8>>(&self, i: I) -> Box<Self>; }",
+    // `Sized` is a prelude name like the others, and `?Sized` is no name that needs a rule.
+    "trait Tr: Sized { fn f(&self) where Self: Sized; }",
+    "struct S<T: Sized + ?Sized>(::std::boxed::Box<T>);",
 ];
 
 /// Not accepted: every one of them takes the full analysis (the first ones are
@@ -208,6 +213,12 @@ const NOT_ACCEPTED: &[&str] = &[
     "trait Tr: Base { }",
     "trait Tr { fn f<T: Display>(&self, t: T); }",
     "struct S<T: Clone>(T);",
+    "struct S<T: Sized>(T);",
+    "trait Tr: Sized {}",
+    "trait Tr { fn f(&self) where Self: Sized; }",
+    // `TryFrom`, `TryInto` and `FromIterator` are not in type-leak's prelude.
+    "struct S<T: TryFrom<u8>>(T);",
+    "trait Tr { fn f<I: FromIterator<u8>>(&self) -> I; }",
     "struct S<T> where T: Debug { a: T }",
     "trait Tr { fn f(&self) where Self: Clone; }",
     "trait Tr { fn f(&self, x: Local); }",
@@ -280,6 +291,53 @@ fn other_shapes_are_left_to_the_analysis() {
 }
 
 #[test]
+fn the_prelude_is_what_type_leaks_rules_say() {
+    // The scan has no list of prelude names: it asks the rules of the analysis. So `Sized` is
+    // a prelude name like `Clone` (it needs the option) and `?Sized` needs nothing ...
+    for src in [
+        "struct S<T: Sized>(T);",
+        "struct S<T>(T) where T: Sized;",
+        "trait Tr: Sized {}",
+        "trait Tr { fn f(&self) where Self: Sized; }",
+    ] {
+        assert!(!accepts(&item(src), &opts(true, false)), "{}", src);
+        assert!(!accepts(&item(src), &opts(false, false)), "{}", src);
+        assert!(accepts(&item(src), &opts(true, true)), "{}", src);
+        assert!(accepts(&item(src), &opts(false, true)), "{}", src);
+    }
+    for src in [
+        "struct S<T: ?Sized>(::std::boxed::Box<T>);",
+        "struct S<T>(::std::boxed::Box<T>) where T: ?Sized;",
+        "trait Tr { fn f<U: ?Sized>(&self, u: &U); }",
+    ] {
+        for (p, s) in [(true, false), (true, true), (false, false), (false, true)] {
+            assert!(accepts(&item(src), &opts(p, s)), "{}", src);
+        }
+    }
+    // ... and the names that the 2021 prelude and later ones added are not in the rules, so
+    // they are left to the analysis (an error of type-leak for the consumer) with the option.
+    for src in [
+        "struct S<T: TryFrom<u8>>(T);",
+        "struct S<T: TryInto<u8>>(T);",
+        "trait Tr { fn f<I: FromIterator<u8>>(&self) -> I; }",
+        "struct S { a: TryFrom }",
+        "struct S { a: Future }",
+        "trait Tr: Future {}",
+        // The names of the prelude are bare ones: other paths are the analysis's.
+        "struct S<T: marker::Sized>(T);",
+        "struct S<T: self::Sized>(T);",
+        "struct S { a: Vec::Item }",
+        // A name written raw is read by type-leak as the name without `r#`.
+        "struct S { a: r#Vec<u8> }",
+        "struct S<T: r#Clone>(T);",
+        "struct S { a: r#u8 }",
+    ] {
+        assert!(!accepts(&item(src), &opts(true, true)), "{}", src);
+        assert!(!accepts(&item(src), &opts(false, true)), "{}", src);
+    }
+}
+
+#[test]
 fn the_analysis_agrees_on_the_listed_items() {
     let all: Vec<Item> = ACCEPTED
         .iter()
@@ -342,6 +400,11 @@ const PRIMITIVE_FORMS: &[&str] = &[
     "struct S<'a>(&'a u8, &'a mut str);",
     "trait Tr { fn f(&self) -> u8 { helper::<u16>() } }",
     "struct S { a: Local, b: u8 }",
+    // A raw name, a name with arguments and a primitive in a bound: type-leak's rules decide.
+    "struct S { a: r#u8, b: u8 }",
+    "struct S<T: u8>(T);",
+    "struct S { a: u8<u16> }",
+    "struct S<T: Sized>(T);",
 ];
 
 #[test]

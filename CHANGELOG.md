@@ -4,33 +4,9 @@
 
 ### Added
 
-- `#[announce(strict = false)]` (default `true`; merged announcements are strict unless one says
-  `false`). A type or path that cannot be named outside its module is an error at the definition,
-  as in 0.2 (for a relative type, or one that has no impl; the errors of type-leak are the
-  consumer's, below). With `strict = false` it is recorded in the `META` (`type_leak_error(..)`,
-  below) with a private marker that only the item's module can see, and the call checks it.
-- `announce::same_context!`, a callback for the chain of a trampoline call that requires the
-  call to be in the module of the items it receives (their function bodies and `use super::*`
-  submodules too). It gives one error for each cause, at the type or path in the definition,
-  worded like the errors at the definition. The texts need Rust 1.78
-  (`#[diagnostic::on_unimplemented]`); 1.85 shortens the error. The check is a `const _` item:
-  put it beside an `impl`, not in it. A later callback that emits the item elsewhere gets
-  rustc's own errors first.
-- `announce::helper::LeakFailure` and `LeakError`, read (`syn::parse::Parse`) from the new
-  `META` element `type_leak_error(id = R, item = Name, errors = [(TOKENS) "reason" { message =
-  "..", notes = [".."], help = ".." }, ..], krate = "..")`; `krate` is the definer's crate, which
-  the texts use for a call written through `$crate`. Also `Entry::leak_failure()`,
-  `Entry::item_resolved(&krate)` (the item, and the check of `LeakFailure::assume_success` for a
-  record) and `same_context`, the function behind the macro. `Entry::type_leak()` returns a
-  record as an error, one line for each cause at the path of the call. A reader skips keys and
-  tokens it does not know: a value ends at the next `,` outside groups and `<..>`, except that a
-  `<` that is never closed (`cmp = a < b`) ends at the first `,` that starts the next element
-  (`key =`, or `(TOKENS) "reason"` in the errors), so it does not hide the keys after it.
-- The record is the only difference from any other call: `ANNOUNCE_FORMAT` is still `"1"`. A
-  callback built with announce 0.2 ignores it and takes the item for one that resolves
-  everywhere, which works in the module of the item.
-- `announce::helper::try_same_context`, `same_context` with the error returned as a `syn::Error`.
-- `announce::machinery::Options::strict` (default `true`), the field that `strict = false` sets.
+- `announce::helper::Entry::item_resolved()`, the item as a callback emits it: rewritten through
+  the table of its `type_leak(..)` (an error for the errors of type-leak that remain), or as
+  written where it has none.
 - `#[announce]` emits type-leak's check (`Leaker::assertions()`) that the primitive names a
   callback copies as written (`u8`) are the primitives in the definition's module: a
   `struct u8;` there is an error at the definition. The fast path writes the same check.
@@ -59,15 +35,20 @@
   relative type has `type_leak(context = .., result = [..])`. The format of the `Referrer` is 16.
   Reading the META checks that `context` is one of the contexts of `result`: another is an error.
 - Breaking: the errors of type-leak are not reported at the definition any more, and `#[announce]`
-  no longer rewords or records them. The part is copied as written, and the errors travel in the
+  no longer rewords them. The part is copied as written, and the errors travel in the
   META. The consumer reports them, in type-leak's own words, at their tokens in the definition
   (`Entry::item_resolved`, which is an error for an item with errors that remain), or accepts
   them (`allow`, `ignore` and `ignore_if` of type-leak's `LeakerResult`, which is
   `TypeLeak::result`). This covers a relative trait path, a relative value path, a type with
   `'_`, a prelude name in a bound or value, a bound cycle, a relative macro in an array length,
   the type of a const parameter, `Self` in a type alias, and a method lifetime that only a
-  relative type keeps. A definition with only such errors compiles. `strict = false` records
-  none of them, and `announce::same_context!` does not check them.
+  relative type keeps. A definition with only such errors compiles.
+- Breaking: `allow_std_prelude = true` accepts type-leak's prelude only (`Rules::prelude()`).
+  `TryFrom`, `TryInto` and `FromIterator` are no longer accepted bare, and a bare `Sized` bound
+  needs `allow_std_prelude = true` like the other prelude traits (`?Sized` needs nothing). 0.2
+  accepted them. They are now errors of type-leak in the `result` of the META, for the consumer
+  (`use absolute path: 'Sized'`, with `::core::marker::Sized` to write instead): the definition
+  compiles, and `Entry::item_resolved()` reports them. Write the absolute path.
 - The causes at the definition are announce's own: a relative type without a `repeater`
   (or in a type alias), and an entry that has no impl, because its impl is for `()`: a relative
   type that names `Self` (`Local<Self>`, `Local<Self::A>`), or a const parameter that is not of a
@@ -90,9 +71,9 @@
   which reports all the errors that remain at once and rewrites the item. Removed: the fields
   `repeater`, `id` and `referrer`, `types()`, `lookup()`, `slots()`, `entry_args()`,
   `projection(ix, args)`, `apply`, `try_apply` and `try_apply_at(item, &UseSite)`.
-  `helper::leak::StableReferrer` numbers every entry (it numbered the required ones), and has
-  `stable_index(EntryId)`; its `expand` and `visit_item_mut` give the closure the type of the
-  entry and its number as before.
+- Breaking: `announce::helper::leak` (`StableReferrer`, `normalize_crate`) is removed. With a
+  `repeater`, `Entry::item_resolved` and the `type_leak(..)` META do this. type-leak's `Referrer`
+  is available through `announce::type_leak`.
 - The analysis runs type-leak once and keeps its result, where announce rewrote the item and ran
   type-leak again until it accepted it. The messages of type-leak are no longer reworded by
   announce (no more "the table" for "the Referrer", no `crate::` for its example crate
@@ -108,16 +89,15 @@
 - The definition error is one error for each relative type or entry without an impl, at its
   tokens in the item, saying what the definer can do (``add `repeater = ..` to the
   `#[announce]`, or write the path absolutely``). All the causes of an item are reported at
-  once (also in the record of `strict = false`).
+  once.
 - A trait object (`dyn Base`) and the constants inside a type (`[u8; N]`, `Wrap<{ N }>`) are
   carried with the type by a `repeater`, instead of being errors for their trait or value path;
   without a `repeater` they are relative types. Trait paths in bounds and `impl Trait`, and value
   paths in discriminants, const defaults and the const arguments of a bound, are errors of
   type-leak: the consumer reports them.
-- `Entry::type_leak()` (and `leak_failure()`, `item_resolved()`) read only the bare `type_leak(..)`
-  and `type_leak_error(..)` elements. A user check or `meta =` with the same last segment
-  (`my::type_leak_error(1)`) is no longer taken for them. `Entry::find_meta` still compares the
-  last segment.
+- `Entry::type_leak()` (and `item_resolved()`) read only the bare `type_leak(..)` element. A user
+  check or `meta =` with the same last segment (`my::type_leak(1)`) is no longer taken for it.
+  `Entry::find_meta` still compares the last segment.
 - A value path names a const parameter only where the parameter is in scope: the const
   parameter `N` of a method no longer lets `const M: usize = N;` of the trait pass (an error of
   type-leak, for the consumer).

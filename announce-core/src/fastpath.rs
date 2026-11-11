@@ -51,21 +51,28 @@
 //!     `A` and no arguments (not in a type alias; never `Self::A::B`);
 //!   - a type parameter of the item, of the method or of the associated type
 //!     that declares the scope, alone or with one associated type (`T::Output`);
-//!   - a primitive type, with `allow_primitive` (as type-leak's `Rules::primitive()`
-//!     lists them: `bool`, `char`, `str`, `u8`..`u128`, `usize`, `i8`..`i128`,
+//!   - a primitive type that type-leak's rules allow (`allow_primitive`; the names are those of
+//!     `Rules::primitive()`: `bool`, `char`, `str`, `u8`..`u128`, `usize`, `i8`..`i128`,
 //!     `isize`, `f32`, `f64`), unless a const parameter in scope has its name
 //!     (`const u8: usize`: type-leak reads it as that parameter);
-//!   - a name of the std prelude ([`crate::leak::PRELUDE`]), with
-//!     `allow_std_prelude`, with arguments that are accepted types, unless a const
-//!     parameter in scope has its name (`const Vec: usize`: type-leak reads it as that
-//!     parameter and carries the type).
+//!   - a name that type-leak's rules allow as the prelude (`allow_std_prelude`: `Rules::prelude()`),
+//!     with arguments that are accepted types, unless a const parameter in scope has its name
+//!     (`const Vec: usize`: type-leak reads it as that parameter and carries the type).
+//!
+//!   The scan has no list of the names that are allowed. It asks the rules that the analysis
+//!   uses (`leak::rules`; `Allow::allow` on the bare name, as a `Cause::Type`, or a
+//!   `Cause::Trait` for a bound), so the two agree. Its list of primitive names
+//!   ([`PRIMITIVES`]) only tells a primitive from another name, to write the check of the
+//!   primitive names. A name written raw (`r#u8`), and a primitive name as a trait, are left to
+//!   the analysis.
 //! - A lifetime is `'static` or declared by the item, the method or the associated
 //!   type that it is in; it is not `'_`.
 //! - A trait bound has no `for<..>` and is a path of `std`, `core` or `alloc`
-//!   with a leading `::`, a path of `crate`, a prelude name with
-//!   `allow_std_prelude`, or `Sized` / `?Sized`, with arguments that are accepted
-//!   types (an `Fn(A) -> B` bound included). It may be a lifetime bound. These
-//!   are also the paths that type-leak accepts as a trait.
+//!   with a leading `::`, a path of `crate`, a bare name that type-leak's rules allow
+//!   (the prelude with `allow_std_prelude`, `Sized` among them), or a bare `?Sized`
+//!   (it needs no rule), with arguments that are accepted types (an `Fn(A) -> B` bound
+//!   included). It may be a lifetime bound. These are also the paths that type-leak
+//!   accepts as a trait.
 //! - The bounded type of a `where` predicate is a type parameter in scope or
 //!   `Self`, and has no `for<..>`.
 //! - A value (an array length, an enum discriminant, a const generic argument, the
@@ -79,16 +86,16 @@
 //! and a default; a method may have its own generics. Everything else is a
 //! reason to run the full analysis.
 
-use crate::leak::PRELUDE;
 use crate::options::Options;
 use proc_macro2::TokenStream;
 use syn::visit::Visit;
 use syn::{
     Attribute, Expr, GenericArgument, GenericParam, Generics, Ident, Item, Lit, Macro, Pat, Path,
     PathArguments, Signature, TraitBound, TraitBoundModifier, TraitItem, Type, TypeParamBound,
-    Visibility, WherePredicate,
+    TypePath, Visibility, WherePredicate,
 };
 use template_quote::{quote, quote_spanned, ToTokens};
+use type_leak::{Allow, Cause, Place, Rules};
 
 /// What the scan finds in an item that it accepts.
 pub(crate) struct Scan {
@@ -105,8 +112,7 @@ pub(crate) struct Scan {
 pub(crate) fn scan(item: &Item, opts: &Options) -> Option<Scan> {
     let mut v = Fast {
         ok: true,
-        allow_primitive: opts.allow_primitive,
-        allow_prelude: opts.allow_std_prelude,
+        rules: crate::leak::rules(opts),
         in_trait: false,
         in_alias: false,
         in_bound: 0,
@@ -166,8 +172,8 @@ struct Scope {
 
 struct Fast {
     ok: bool,
-    allow_primitive: bool,
-    allow_prelude: bool,
+    /// The rules of the analysis (`leak::rules`): what a bare name may be.
+    rules: Rules,
     in_trait: bool,
     in_alias: bool,
     /// Inside the arguments of a trait bound (a predicate of the item).
@@ -189,6 +195,16 @@ pub(crate) const PRIMITIVES: &[&str] = &[
 
 fn is_one_of(id: &Ident, names: &[&str]) -> bool {
     names.iter().any(|n| id == n)
+}
+
+/// The index of the primitive name `id` in [`PRIMITIVES`]. A raw name (`r#u8`) is none.
+fn primitive_index(id: &Ident) -> Option<usize> {
+    PRIMITIVES.iter().position(|n| id == n)
+}
+
+/// Whether `id` is written raw (`r#u8`), which type-leak reads as the name without `r#`.
+fn is_raw(id: &Ident) -> bool {
+    id.to_string().starts_with("r#")
 }
 
 /// Whether the output of a signature has a reference without a lifetime, whose
@@ -296,17 +312,27 @@ impl Fast {
         }
     }
 
-    /// Whether `ty` is a path to a primitive type that `allow_primitive` admits,
+    /// Whether the rules of the analysis allow the bare name `id` as a type, or as the trait of
+    /// a bound: the question that type-leak asks of them, at no special place.
+    fn allows(&self, id: &Ident, bound: bool) -> bool {
+        let path = Path::from(id.clone());
+        let cause = if bound {
+            Cause::Trait(path)
+        } else {
+            Cause::Type(Type::Path(TypePath { qself: None, path }))
+        };
+        self.rules.allow(&cause, Place::default())
+    }
+
+    /// Whether `ty` is a path to a primitive type that the rules allow (`allow_primitive`),
     /// the only type of a const parameter that is accepted. `Some` with its index in
     /// [`PRIMITIVES`].
     fn primitive(&self, p: &Path) -> Option<usize> {
-        if self.allow_primitive
-            && p.leading_colon.is_none()
-            && p.segments.len() == 1
-            && p.segments[0].arguments.is_empty()
+        if p.leading_colon.is_none() && p.segments.len() == 1 && p.segments[0].arguments.is_empty()
         {
-            let name = p.segments[0].ident.to_string();
-            PRIMITIVES.iter().position(|n| *n == name)
+            let id = &p.segments[0].ident;
+            let index = primitive_index(id)?;
+            self.allows(id, false).then(|| index)
         } else {
             None
         }
@@ -363,13 +389,16 @@ impl Fast {
         if self.is_const_param(&first.ident) {
             return self.reject();
         }
-        if let Some(index) = self.primitive(p) {
-            return self.note(index, &first.ident);
+        // A bare name: the rules of the analysis say whether it is allowed (a primitive with
+        // `allow_primitive`, a prelude name with `allow_std_prelude`).
+        if is_raw(&first.ident) || !self.allows(&first.ident, false) {
+            return self.reject();
         }
-        if self.allow_prelude && is_one_of(&first.ident, PRELUDE) {
-            return self.visit_arguments(p);
+        match primitive_index(&first.ident) {
+            Some(index) if first.arguments.is_empty() => self.note(index, &first.ident),
+            Some(_) => self.reject(),
+            None => self.visit_arguments(p),
         }
-        self.reject()
     }
 
     /// A value: an array length, a discriminant, a const argument, a default.
@@ -414,20 +443,18 @@ impl Fast {
         }
     }
 
-    /// A bound: a trait path (the modifier `?` on `Sized` only) or a lifetime.
+    /// A bound: a trait path (the modifier `?` on a bare `Sized` only) or a lifetime.
     fn bound(&mut self, b: &TraitBound) {
         if b.lifetimes.is_some() {
             return self.reject();
         }
         let p = &b.path;
-        let bare_sized = p.leading_colon.is_none()
-            && p.segments.len() == 1
-            && p.segments[0].ident == "Sized"
-            && p.segments[0].arguments.is_empty();
+        let bare = p.leading_colon.is_none() && p.segments.len() == 1;
         match b.modifier {
             TraitBoundModifier::None => {}
+            // A bare `?Sized` needs no rule of type-leak.
             TraitBoundModifier::Maybe(_) => {
-                if !bare_sized {
+                if !(bare && p.segments[0].ident == "Sized" && p.segments[0].arguments.is_empty()) {
                     self.reject();
                 }
                 return;
@@ -435,20 +462,22 @@ impl Fast {
             #[allow(unreachable_patterns)]
             _ => return self.reject(),
         }
-        if bare_sized {
-            return;
-        }
         if Self::is_absolute(p) {
             return self.bound_arguments(p);
         }
-        let prelude = self.allow_prelude
-            && p.leading_colon.is_none()
-            && p.segments.len() == 1
-            && is_one_of(&p.segments[0].ident, PRELUDE);
-        if prelude {
-            self.bound_arguments(p)
-        } else {
-            self.reject()
+        // A bare name (`Clone`, `Sized`): the rules of the analysis decide. A primitive name is
+        // no trait, and type-leak checks it like the primitive type that it is, so it is left to
+        // the analysis, as a raw name is.
+        match p.segments.first() {
+            Some(seg)
+                if bare
+                    && !is_raw(&seg.ident)
+                    && primitive_index(&seg.ident).is_none()
+                    && self.allows(&seg.ident, true) =>
+            {
+                self.bound_arguments(p)
+            }
+            _ => self.reject(),
         }
     }
 

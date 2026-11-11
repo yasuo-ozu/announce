@@ -20,10 +20,6 @@
 //!   `repeater = ..`, which has the errors of type-leak too. [`Entry::item_resolved`] rewrites an
 //!   item so that its types resolve in any crate, and reports those errors. To accept some
 //!   first, use type-leak's API on the table's [`result`](TypeLeak::result).
-//! - Use relative types as written: [`Entry::item_resolved`] gives the item, and with a
-//!   `strict = false` record ([`Entry::leak_failure`], [`LeakFailure`]) the check that fails
-//!   outside its module (`announce::same_context!`, [`same_context()`]).
-//!
 //! - Detect announce: every call that announce makes starts with the prefix
 //!   `@announce_format "1"` ([`format_prefix`], [`ANNOUNCE_FORMAT`], [`Input::format`]).
 //!
@@ -35,14 +31,10 @@
 
 pub mod attrs;
 mod keys;
-pub mod leak;
-mod leakfail;
 mod transformer;
 mod typeleak;
 
 pub use attrs::{remove_attributes, CheckCall, OwnedAttrs, Query};
-pub use leakfail::{same_context, try_same_context, LeakError, LeakFailure};
-pub(crate) use leakfail::{ALIAS, NOT_PRIMITIVE, WITHOUT_REPEATER};
 pub use transformer::{signature_only, transformer};
 /// The version of `type-leak` that [`TypeLeak`] uses. Name it through this crate,
 /// so there is never a second, incompatible copy.
@@ -442,7 +434,7 @@ impl ToTokens for Meta {
 pub struct Entry {
     /// The continuation that produced this entry, as written in the list.
     pub key: Cont,
-    /// The META elements: checks, `meta =`, `mock(..)`, `type_leak(..)`, `type_leak_error(..)`.
+    /// The META elements: checks, `meta =`, `mock(..)`, `type_leak(..)`.
     pub meta: Vec<Meta>,
     /// The raw item tokens.
     pub item: TokenStream,
@@ -480,13 +472,8 @@ impl Entry {
     /// The `type_leak(..)` META of an entry announced with `repeater = ..`, or of an item without
     /// one that has errors of type-leak (and no relative type). Unknown keys are ignored.
     /// The errors of type-leak that the table has are not reported here:
-    /// [`item_resolved`](Self::item_resolved) reports them. A recorded failure
-    /// ([`leak_failure`](Self::leak_failure)) is an error ([`LeakFailure::to_error`]);
-    /// [`item_resolved`](Self::item_resolved) uses the item as written.
+    /// [`item_resolved`](Self::item_resolved) reports them.
     pub fn type_leak(&self) -> Result<Option<TypeLeak>> {
-        if let Some(failure) = self.leak_failure()? {
-            return Err(failure.to_error());
-        }
         let m = match self.reserved_meta("type_leak") {
             Some(m) => m,
             None => return Ok(None),
@@ -494,53 +481,32 @@ impl Entry {
         syn::parse2(m.to_token_stream()).map(Some)
     }
 
-    /// The `type_leak_error(..)` META of an entry announced with `strict = false` whose types do
-    /// not resolve outside its module. The record's path is the key of the entry.
-    pub fn leak_failure(&self) -> Result<Option<LeakFailure>> {
-        let m = match self.reserved_meta("type_leak_error") {
-            Some(m) => m,
-            None => return Ok(None),
-        };
-        let mut failure: LeakFailure = syn::parse2(m.to_token_stream())?;
-        failure.path = self.key.path();
-        Ok(Some(failure))
-    }
-
-    /// The item as a callback emits it, and what goes next to it: with a table
-    /// ([`type_leak`](Self::type_leak)) the item with its entries written through the repeater, or
-    /// an error if the table has errors of type-leak that remain (all of them, each over its whole
-    /// cause; the item cannot be copied as it is. To use it anyway, read the table with
-    /// [`type_leak`](Self::type_leak) and use type-leak's API on its [`result`](TypeLeak::result):
-    /// `allow`, `ignore` or `ignore_if` them, then `finish` and `Referrer::visitor`); with a
-    /// recorded failure ([`leak_failure`](Self::leak_failure)) the item as written and
-    /// [`LeakFailure::assume_success`]; otherwise the item and no tokens. `krate` is the path of
-    /// the `announce` crate where the tokens are emitted (`::announce`). The check is a
-    /// `const _` item: put it beside an `impl` or `trait` block, not in it.
+    /// The item as a callback emits it: with a table ([`type_leak`](Self::type_leak)) the item
+    /// with its entries written through the repeater, or an error if the table has errors of
+    /// type-leak that remain (all of them, each over its whole cause; the item cannot be copied
+    /// as it is. To use it anyway, read the table with [`type_leak`](Self::type_leak) and use
+    /// type-leak's API on its [`result`](TypeLeak::result): `allow`, `ignore` or `ignore_if`
+    /// them, then `finish` and `Referrer::visitor`); otherwise the item as written.
     ///
     /// ```
     /// # use announce_core as announce;
     /// # use announce::helper::Input;
     /// # use template_quote::quote;
     /// # let input: Input = syn::parse_quote! { [cb!] a::S! => [] { pub struct S { pub a: u8 } } };
-    /// # let krate: syn::Path = syn::parse_quote!(::announce);
     /// # let mut out = proc_macro2::TokenStream::new();
     /// for entry in input.entries_in_order() {
-    ///     let (item, check) = entry.item_resolved(&krate)?;
-    ///     out.extend(quote! { #item #check });
+    ///     let item = entry.item_resolved()?;
+    ///     out.extend(quote! { #item });
     /// }
-    /// # // The item has no record: it comes as written, with no check.
     /// # assert_eq!(out.to_string(), "pub struct S { pub a : u8 }");
     /// # Ok::<(), syn::Error>(())
     /// ```
-    pub fn item_resolved(&self, krate: &Path) -> Result<(syn::Item, TokenStream)> {
+    pub fn item_resolved(&self) -> Result<syn::Item> {
         let mut item = self.item()?;
-        if let Some(failure) = self.leak_failure()? {
-            return Ok((item, failure.assume_success(krate)));
-        }
         if let Some(table) = self.type_leak()? {
             table.resolve_into(&mut item)?;
         }
-        Ok((item, TokenStream::new()))
+        Ok(item)
     }
 
     /// Whether META lists a check whose last path segment is `name`. Only the
@@ -663,10 +629,7 @@ impl ToTokens for Entry {
 /// - `attrs(a, b)`: the attribute names that checks own ([`Entry::owned_attrs`]);
 /// - `type_leak(repeater = .., id = .., context = .., result = [..])`: the type table of a
 ///   `repeater`, with the errors of type-leak ([`Entry::type_leak`]). Without a `repeater` it has
-///   no `repeater` and no `id`, and it is there only for errors;
-/// - `type_leak_error(id = R, item = Name, errors = [(TOKENS) "reason" { .. }, ..], krate = "..")`:
-///   instead of a table, what a definer announced with `strict = false` could not carry
-///   ([`Entry::leak_failure`]; [`LeakFailure`] has the syntax). `ANNOUNCE_FORMAT` is still `"1"`.
+///   no `repeater` and no `id`, and it is there only for errors.
 ///
 /// Ignore elements you do not know.
 ///
@@ -1954,86 +1917,6 @@ mod tests {
             body
         );
         assert!(redirect(list.invoke(TokenStream::new()), &syn::parse_quote!(::x::Y)).is_some());
-    }
-}
-
-#[cfg(test)]
-mod stable_referrer_tests {
-    use super::*;
-
-    #[test]
-    fn stable_referrer_is_deterministic() {
-        let item: syn::ItemStruct = syn::parse_quote! {
-            pub struct S { a: Foo, b: Bar, c: Baz, d: Qux, e: Quux, f: Corge }
-        };
-        let analyse = || {
-            let mut l = type_leak::Leaker::new();
-            let context = l.intern_struct(&item);
-            (
-                crate::helper::leak::StableReferrer::new(l.result().finish().unwrap()),
-                context,
-            )
-        };
-        let order = || {
-            let (r, _) = analyse();
-            r.types()
-                .iter()
-                .map(|t| t.to_token_stream().to_string())
-                .collect::<Vec<_>>()
-        };
-        let first = order();
-        assert_eq!(first.len(), 6);
-        let mut sorted = first.clone();
-        sorted.sort();
-        assert_eq!(first, sorted);
-        for _ in 0..20 {
-            assert_eq!(order(), first);
-        }
-        let (r, context) = analyse();
-        let mut it: syn::Item = syn::Item::Struct(item.clone());
-        r.visit_item_mut(context, &mut it, |_, i| {
-            syn::parse_str(&format!("T{}", i)).unwrap()
-        });
-        let s = it.to_token_stream().to_string();
-        assert!(
-            s.contains("a : T3") && s.contains("b : T0") && s.contains("f : T2"),
-            "{}",
-            s
-        );
-        let ty: syn::Type = syn::parse_quote!(Qux);
-        assert_eq!(r.index_of(&ty), Some(5));
-        let ty = r.expand(context, ty, |_, i| {
-            syn::parse_str(&format!("T{}", i)).unwrap()
-        });
-        assert_eq!(ty.to_token_stream().to_string(), "T5");
-    }
-
-    #[test]
-    fn stable_referrer_numbers_the_entries_only() {
-        // `::other::X` names another crate that the analysis takes for the same one on both
-        // sides (`external_crates()`): no entry, left as written.
-        let item: syn::ItemStruct = syn::parse_quote! {
-            pub struct S { a: Foo, b: ::other::X, c: Bar, d: ::std::string::String }
-        };
-        let mut l = type_leak::Leaker::with_rule(type_leak::Rules::new().external_crates());
-        let context = l.intern_struct(&item);
-        let r = crate::helper::leak::StableReferrer::new(l.result().finish().unwrap());
-        let types: Vec<String> = r
-            .types()
-            .iter()
-            .map(|t| t.to_token_stream().to_string())
-            .collect();
-        assert_eq!(types, ["Bar", "Foo"]);
-        let mut it = syn::Item::Struct(item);
-        r.visit_item_mut(context, &mut it, |_, i| {
-            syn::parse_str(&format!("T{}", i)).unwrap()
-        });
-        let s = it.to_token_stream().to_string();
-        assert!(
-            s.contains("a : T1") && s.contains("b : :: other :: X") && s.contains("c : T0"),
-            "{}",
-            s
-        );
     }
 }
 

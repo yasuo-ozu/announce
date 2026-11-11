@@ -112,8 +112,7 @@
 //! path in `crate = ..` must reach it, which a library that re-exports `announce`
 //! does. `finish!` expands to the output above, without the attributes that the
 //! checks own. [`finish`] is the function behind that macro; a library does not
-//! call it. The marker of a `strict = false` item also names the hidden `__private::Probe`
-//! and `__private::ThisCallInTheModule` through that path.
+//! call it.
 //!
 //! ```
 //! use announce::machinery::announce;
