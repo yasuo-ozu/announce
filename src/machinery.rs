@@ -111,8 +111,7 @@
 //! `<crate path>::__private::finish!`, a hidden macro of the `announce` crate. The
 //! path in `crate = ..` must reach it, which a library that re-exports `announce`
 //! does. `finish!` expands to the output above, without the attributes that the
-//! checks own. [`finish`] is the function behind that macro; a library does not
-//! call it.
+//! checks own. A library does not call it.
 //!
 //! ```
 //! use announce::machinery::announce;
@@ -148,6 +147,5 @@
 //!
 //! [attrs]: crate::helper::attrs
 pub use announce_core::{
-    announce, define_repeater, finish, try_announce, try_define_repeater, try_finish, Check,
-    Layout, Options, SINGLE_COPY_THRESHOLD,
+    announce, define_repeater, try_announce, try_define_repeater, Check, Layout, Options,
 };

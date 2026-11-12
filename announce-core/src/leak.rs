@@ -77,33 +77,33 @@ use crate::options::Options;
 use proc_macro2::{Span, TokenStream};
 use syn::{Item, ItemImpl, Path, Result, Type};
 use template_quote::ToTokens;
-use type_leak::{ContextId, ImplSelf, LeakerResult, Projection, Referrer, Rules};
+use type_leak::{ContextId, LeakerResult, Projection, Referrer, Rules};
 
 /// What [`table`] makes of an item: the table, and the check that goes with the definition.
 #[derive(Default)]
-pub struct Outcome {
+pub(crate) struct Outcome {
     /// Impls emitted at the definition site. Empty for an item without a table.
-    pub impls: TokenStream,
+    pub(crate) impls: TokenStream,
     /// `type_leak(repeater = .., id = .., context = .., result = [..])`: the META of an item with
     /// a `repeater` (also where it has no entry and no error: the table is empty). Empty for an
     /// item without one: nothing is carried there, and what a table would have to carry is an
     /// error.
-    pub meta: TokenStream,
+    pub(crate) meta: TokenStream,
     /// Whether the `result` has errors of type-leak: the parts that a callback copies as written,
     /// which resolve in the item's module only. The definition gets the marker that
     /// `announce::same_context!` looks for (`generate::here_marker`, keyed by the `id` of the
     /// table). `false` for an item without a table.
-    pub has_errors: bool,
+    pub(crate) has_errors: bool,
     /// type-leak's check that the primitive names that a callback copies as written (`u8`) are
     /// the primitives in the module of the definition (`Leaker::assertions()`). Empty where none
     /// is copied. It belongs to the definition whether the item has a table or not.
-    pub assertions: TokenStream,
+    pub(crate) assertions: TokenStream,
 }
 
 /// The repeater must be a local trait (`crate::..` / `$crate::..`): the table
 /// implements it for `()`, which the orphan rule only allows for a local
 /// trait. Callers resolve it through `$crate`.
-pub fn check_repeater(repeater: &Path) -> Result<()> {
+pub(crate) fn check_repeater(repeater: &Path) -> Result<()> {
     let first = repeater.segments.first().map(|s| s.ident.to_string());
     if repeater.leading_colon.is_none()
         && matches!(first.as_deref(), Some("crate") | Some("$crate"))
@@ -303,17 +303,6 @@ fn encode_error(e: type_leak::EncodeError, entry: &Type) -> Culprit {
     }
 }
 
-/// The repeater `repeater` as the projection of the impls: for `()`, with the `id` of the
-/// announcement, and `()` is what a consumer's projection names. An entry that names `Self` has
-/// no impl for `()`, so it is a cause of [`encode_errors`].
-fn projection(repeater: &Path, random: u64) -> Projection {
-    Projection::new(
-        repeater.clone(),
-        random,
-        ImplSelf::Marker(syn::parse_quote!(())),
-    )
-}
-
 /// The causes that keep an entry from having an impl, each once: a const generic that several
 /// entries use stops them all. Every entry of `referrer` is looked at, so the causes are all there
 /// is, not the first (`repeater_impls` stops at the first error). It encodes every entry, which is
@@ -381,7 +370,7 @@ fn culprits_of(
 /// contexts and projection, and an entry that needs `Self` has no impl for the marker), so an
 /// entry that has no impl is found by its failing, and only then does [`encode_errors`] list every
 /// cause for the error at the definition.
-pub fn table(item: &Item, opts: &crate::options::Options, random: u64) -> Result<Outcome> {
+pub(crate) fn table(item: &Item, opts: &crate::options::Options, random: u64) -> Result<Outcome> {
     let repeater = opts.repeater.as_ref();
     // Type aliases are not a type-leak target: their right-hand side must be
     // written with paths that resolve everywhere.
@@ -407,7 +396,7 @@ pub fn table(item: &Item, opts: &crate::options::Options, random: u64) -> Result
     }
     let (result, context, assertions) = intern(item, opts);
     let projection = match repeater {
-        Some(repeater) => projection(repeater, random),
+        Some(repeater) => TypeLeak::projection_of(repeater.clone(), random),
         None => {
             let causes = culprits_of(item, None, &result);
             let leak = result.finish().err().map(syn::Error::from);
@@ -569,7 +558,10 @@ mod tests {
     /// has one or finds nothing.
     fn causes_with(it: TokenStream, o: &Options) -> Vec<String> {
         let it = item(it);
-        let projection = o.repeater.as_ref().map(|repeater| projection(repeater, 1));
+        let projection = o
+            .repeater
+            .as_ref()
+            .map(|repeater| TypeLeak::projection_of(repeater.clone(), 1));
         let (result, ..) = intern(&it, o);
         culprits_of(&it, projection.as_ref(), &result)
             .iter()

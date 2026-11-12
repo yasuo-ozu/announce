@@ -14,8 +14,6 @@
   the parts as written. Items without errors pass through unchanged. The check is a `const _` item:
   put it beside an `impl`, not in it. A definition with a `repeater` and errors in its table also
   gets a private marker next to it, which only its module sees.
-- `announce::helper::same_context` and `try_same_context`, the function behind the macro, with the
-  error as a `compile_error!` or as a `syn::Error`.
 - `announce::helper::Entry::item_resolved()`, the item as a callback emits it: rewritten through
   the table of its `type_leak(..)` (an error for the errors of type-leak that remain), or as
   written where it has none.
@@ -25,8 +23,7 @@
 
 ### Changed
 
-- Breaking: announce builds on type-leak 0.9, and `announce::type_leak` and
-  `announce::helper::type_leak` are that crate.
+- Breaking: announce builds on type-leak 0.9, and `announce::type_leak` is that crate.
   Its errors are `ErrorItem`s with a typed `Cause` and `Reason` (`NotInternableError` is gone;
   `finish()` gives them as a `LeakerResultError`, which `?` turns into one `syn::Error`),
   `Leaker::intern_*` return the `ContextId` (and take no `allow_self`), `LeakerConfig` and
@@ -44,9 +41,8 @@
   then the errors that remain. A META with `referrer = [..]` and no `result` is read as
   "announced by an older announce", an error. The element is there for every definition with
   `repeater = ..`, whether `result` has errors or not, and for no other: a definition without
-  a `repeater` has no `type_leak(..)` element, and reading one without `repeater` and `id` is an
-  error. The format of the `Referrer` is 16. Reading the META checks that `context` is one of
-  the contexts of `result`: another is an error.
+  a `repeater` has no `type_leak(..)` element. The format of the `Referrer` is 16. Reading the
+  META checks that `context` is one of the contexts of `result`: another is an error.
 - Breaking: with a `repeater`, the errors of type-leak are not reported at the definition any
   more, and `#[announce]` no longer rewords them. The part is copied as written, and the errors
   travel in the META. The consumer reports them, in type-leak's own words, at their tokens in
@@ -126,6 +122,27 @@
   `type_leak(..)` META element instead (`Entry::type_leak()` is unchanged).
 - Breaking: `KvArgs` and `Meta::kv()` are removed. Parse `key = value` args with your own
   `syn::parse::Parse` impl, through `Meta::parse_args_with`.
+- Breaking: `announce::machinery::Check` is now another name for `announce::helper::Meta`: one
+  type for a check or `meta = ..` entry of `#[announce(..)]` and for an element of `META`. It has
+  the same fields (`path`, `args`) and the same `ToTokens` as before. As they are one type, a trait
+  cannot be implemented for both.
+
+### Removed
+
+- `announce::helper::callback!` and `transformer!`, the macros that kept 0.1 working, and
+  `announce::helper::__private`, which only they used. Call the functions `callback` and
+  `transformer` from a `#[proc_macro]` function you write.
+- `announce::helper::Entry::has_check` (use `find_meta(name).is_some()`) and
+  `Meta::name_values` (use `parse_args_with` with your own parser).
+- `announce::helper::type_leak`. Use `announce::type_leak` (a crate that depends on
+  `announce-core` alone adds `type-leak` itself).
+- These are not public any more: `announce::helper::gensym`, `payload` and `remove_attributes`,
+  `ContList::name_dummies`, `Input::option_items`, `newest` and `forward_transformed`,
+  `CheckInput::with_owned`, and `OwnedAttrs::from_idents`, `extend`, `parse_names` and
+  `check_names`. The rest of `OwnedAttrs` stays.
+- `announce::machinery::finish`, `try_finish` and `SINGLE_COPY_THRESHOLD`. `finish` is the code
+  behind the hidden `finish!` macro, which a library does not call. `layout = auto` holds an item
+  once when it has more than 300 tokens with its `META`.
 
 ### announce-std
 

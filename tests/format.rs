@@ -317,25 +317,18 @@ mod helpers {
     use super::*;
     // `ContList::invoke`, from a proc macro.
     start!([::announce_tests::defs::kinds::Greet!, format_report!] STARTED);
-    // `Input::forward_transformed`, from a transformer.
+    // The function `transformer`, from a transformer (`public_fields!`).
     pub mod transformed {
         use super::*;
         ::announce_tests::defs::transformed::Partly! {
             [::announce_tests::defs::transformed::Partly!, public_fields!, format_report!] FORMAT
         }
     }
-    // The function forms `callback` and `transformer`, and the macro forms that wrap them
-    // (`format_report!`, `compat_noop!`).
+    // The functions `callback` and `transformer` (`format_report!`, `pass_through_fn!`).
     pub mod functions {
-        use announce_tests::derive::{compat_noop, format_report_fn, pass_through_fn};
+        use announce_tests::derive::{format_report, pass_through_fn};
         ::announce_tests::defs::kinds::Greet! {
-            [::announce_tests::defs::kinds::Greet!, pass_through_fn!, format_report_fn!] FN_FN
-        }
-        ::announce_tests::defs::kinds::Greet! {
-            [::announce_tests::defs::kinds::Greet!, compat_noop!, format_report_fn!] MACRO_FN
-        }
-        ::announce_tests::defs::kinds::Greet! {
-            [::announce_tests::defs::kinds::Greet!, pass_through_fn!, super::super::format_report!] FN_MACRO
+            [::announce_tests::defs::kinds::Greet!, pass_through_fn!, format_report!] FN_FN
         }
     }
 }
@@ -344,8 +337,7 @@ mod helpers {
 fn proc_macro_helpers_write_the_prefix() {
     assert_eq!(helpers::STARTED, "1");
     assert_eq!(helpers::transformed::FORMAT, "1");
-    use helpers::functions as f;
-    assert_eq!((f::FN_FN, f::MACRO_FN, f::FN_MACRO), ("1", "1", "1"));
+    assert_eq!(helpers::functions::FN_FN, "1");
 }
 
 /// The sentinel of the runner calls the trampoline: `NAME! { @announce_format "1"

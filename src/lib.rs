@@ -192,8 +192,8 @@
 ///   expansion.
 /// - `single`: the item is held once, so the metadata is about a third of `direct`.
 ///   A call takes three nested expansions, or two through the derive and attribute route.
-/// - `auto` (the default): `single` for an item of more than 300 tokens with its `META`
-///   (`announce::machinery::SINGLE_COPY_THRESHOLD`), else `direct`.
+/// - `auto` (the default): `single` for an item of more than 300 tokens with its `META`, else
+///   `direct`.
 ///
 /// Rustc's `recursion_limit` is 128 by default. It counts nested expansions, and a chain
 /// nests all of its macros. A chain fits the default limit with up to 127 small

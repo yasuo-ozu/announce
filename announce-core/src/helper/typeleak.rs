@@ -16,20 +16,19 @@
 //! definition with a `repeater`. The definer does not report them: the consumer does.
 //! `Entry::item_resolved` reports them all at once. A callback that allows some first uses
 //! `allow`, `ignore` and `ignore_if` of [`TypeLeak::result`], then `finish`. A call in the
-//! module of the item can accept them all with [`same_context()`](crate::helper::same_context)
-//! (`announce::same_context!`), which checks the module and `ignore`s each error in the table it
-//! forwards. A definition without a `repeater` has no `type_leak(..)` element: there,
-//! `#[announce]` reports these errors at the definition.
+//! module of the item can accept them all with `announce::same_context!`, which checks the module
+//! and `ignore`s each error in the table it forwards. A definition without a `repeater` has no
+//! `type_leak(..)` element: there, `#[announce]` reports these errors at the definition.
 //!
 //! The use-site arguments of a replacement come from [`Referrer::complete_args`]. The
 //! definer's impls come from [`LeakerResult::repeater_impls`], which encodes the same
 //! generics, so the two sides cannot disagree.
 
-use crate::helper::keys::{need, read_element};
-use proc_macro2::{Literal, TokenStream};
+use proc_macro2::{Ident, Literal, TokenStream, TokenTree};
+use syn::ext::IdentExt;
 use syn::parse::{Parse, ParseStream};
 use syn::visit_mut::VisitMut;
-use syn::{Error, Item, Path, Result, Type};
+use syn::{Error, Item, Path, Result, Token, Type};
 use template_quote::quote;
 use type_leak::{ContextId, ImplSelf, LeakerResult, Projection, Referrer};
 
@@ -65,7 +64,7 @@ use type_leak::{ContextId, ImplSelf, LeakerResult, Projection, Referrer};
 /// not match is an error. `context` is the top-level `ContextId` of the item in it, where a
 /// callback rewrites the item. The element is there for every definition with
 /// `repeater = ..`, with errors in the `result` or without. A definition without a `repeater`
-/// has no such element, and reading one without `repeater` and `id` is an error.
+/// has no such element.
 /// Other keys are ignored when reading with `syn::parse2::<TypeLeak>(meta)`.
 ///
 /// A callback calls `Entry::item_resolved`. To decide on the errors first, it uses type-leak's
@@ -73,12 +72,12 @@ use type_leak::{ContextId, ImplSelf, LeakerResult, Projection, Referrer};
 /// `Referrer`, then its `visitor` (or `complete_args` for a use site):
 ///
 /// ```
-/// # use announce_core as announce;
+/// # mod announce { pub use announce_core::*; pub use ::type_leak; }
 /// use announce::helper::TypeLeak;
 /// use syn::visit_mut::VisitMut;
 ///
 /// let meta: proc_macro2::TokenStream = {
-///     let mut leaker = announce::helper::type_leak::Leaker::new();
+///     let mut leaker = announce::type_leak::Leaker::new();
 ///     let item: syn::ItemStruct = syn::parse_quote! { struct S { a: Local } };
 ///     let context = leaker.intern_struct(&item);
 ///     let projection = TypeLeak::projection_of(syn::parse_quote!(crate::Repeater), 7);
@@ -230,19 +229,81 @@ impl Parse for TypeLeak {
                 ));
             }
         }
-        // A definition without a `repeater` has no such element: no impl is behind one without.
-        if repeater.is_none() && id.is_none() {
-            return Err(Error::new(
-                name.span(),
-                "announce: the `type_leak(..)` META has no `repeater` and no `id`: announce \
-                 writes it only for a definition with `repeater = ..`, and reports the errors of \
-                 type-leak at the definition of one without",
-            ));
-        }
         let projection =
             Self::projection_of(need(repeater, &name, "repeater")?, need(id, &name, "id")?);
         Ok(TypeLeak::new(projection, context, result))
     }
+}
+
+/// Reads the META element `name(key = value, ..)`. `value` reads the value of a key and tells
+/// whether it knows the key; a key it does not know, with or without a value, is skipped, so a
+/// later version can add keys. A value is skipped up to the next `,` that is outside groups and
+/// outside `<..>` (so `Map<K, V>` is one value). A `<` that is never closed, as in `a < b`, ends
+/// at the first `,` that starts the next element: `key =`.
+fn read_element(
+    input: ParseStream,
+    name: &str,
+    value: impl FnMut(&str, ParseStream) -> Result<bool>,
+) -> Result<Ident> {
+    let ident: Ident = input.parse()?;
+    if ident != name {
+        let found = format!("expected `{}(..)`, found `{}`", name, ident);
+        return Err(Error::new(ident.span(), found));
+    }
+    let args;
+    syn::parenthesized!(args in input);
+    read_keys(&args, value)?;
+    Ok(ident)
+}
+
+/// Reads `key = value, ..` up to the end of `input`, as [`read_element`] does.
+fn read_keys(
+    input: ParseStream,
+    mut value: impl FnMut(&str, ParseStream) -> Result<bool>,
+) -> Result<()> {
+    while !input.is_empty() {
+        let key = Ident::parse_any(input)?.to_string();
+        if input.parse::<Option<Token![=]>>()?.is_none() || !value(&key, input)? {
+            skip_to_comma(input)?;
+        }
+        if !input.is_empty() {
+            input.parse::<Token![,]>()?;
+        }
+    }
+    Ok(())
+}
+
+/// The value of `key`, or the error for a missing one.
+fn need<T>(value: Option<T>, element: &Ident, key: &str) -> Result<T> {
+    value.ok_or_else(|| {
+        let missing = format!("missing `{}` in the `{}(..)` META", key, element);
+        Error::new(element.span(), missing)
+    })
+}
+
+/// Skips up to the next `,` outside groups and `<..>`, so a type like `Map<K, V>` is one value. A
+/// `<` that is never closed (`a < b`) ends at the first `,` that starts the next element (`key =`).
+fn skip_to_comma(input: ParseStream) -> Result<()> {
+    let (mut depth, mut arrow) = (0usize, false);
+    while !input.is_empty() && !(input.peek(Token![,]) && (depth == 0 || element_follows(input))) {
+        let c = match input.parse::<TokenTree>()? {
+            TokenTree::Punct(p) => Some(p.as_char()),
+            _ => None,
+        };
+        match c {
+            Some('<') => depth += 1,
+            Some('>') if !arrow => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        arrow = c == Some('-');
+    }
+    Ok(())
+}
+
+/// Whether the `,` at `input` is followed by the next element: `key =`.
+fn element_follows(input: ParseStream) -> bool {
+    let rest = input.fork();
+    rest.parse::<Token![,]>().is_ok() && rest.peek(Ident::peek_any) && rest.peek2(Token![=])
 }
 
 #[cfg(test)]
@@ -408,7 +469,7 @@ mod tests {
         assert!(err(meta("", i, "")).contains("missing `repeater`"));
         assert!(err(meta(r, "", "")).contains("missing `id`"));
         let none = err(meta("", "", ""));
-        assert!(none.contains("no `repeater` and no `id`"), "{}", none);
+        assert!(none.contains("missing `repeater`"), "{}", none);
         assert!(err(meta(r, i, "extra")).contains("unexpected tokens after the result"));
         // The id is the high half of the `KEY`, a `u64`.
         assert!(err(meta(r, "id = 18446744073709551616u64,", "")).contains("too large"));

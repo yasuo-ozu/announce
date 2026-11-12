@@ -296,7 +296,7 @@ fn workspace_root(start: &FsPath) -> Option<PathBuf> {
 
 /// The name (as an identifier) under which `manifest_dir`'s crate depends
 /// on `announce`, if it does.
-pub fn dependency_name(manifest_dir: &FsPath) -> Option<String> {
+pub(crate) fn dependency_name(manifest_dir: &FsPath) -> Option<String> {
     let manifest_path = manifest_dir.join("Cargo.toml");
     let manifest = std::fs::read_to_string(&manifest_path).ok()?;
     let deps = scan(&manifest, false);
@@ -325,7 +325,7 @@ pub fn dependency_name(manifest_dir: &FsPath) -> Option<String> {
 /// `::<name>` for the caller's `announce` dependency, defaulting to
 /// `::announce` (also when the caller *is* the announce package, i.e. its own
 /// tests and doctests, which reach it as `::announce`).
-pub fn default_crate_path() -> syn::Path {
+pub(crate) fn default_crate_path() -> syn::Path {
     let name = default_crate_name();
     let ident = proc_macro2::Ident::new(&name, proc_macro2::Span::call_site());
     syn::parse_quote!(::#ident)

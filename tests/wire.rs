@@ -141,7 +141,7 @@ fn the_documented_example_parses_as_annotated() {
     assert_eq!(norm(&length.item), "pubstructLength(pubMeters);");
 
     // `Point`: a check, a `meta = ..` entry and the owned attribute names.
-    assert!(point.has_check("lib_check"));
+    assert!(point.find_meta("lib_check").is_some());
     assert_eq!(
         norm(point.find_meta("info").unwrap().to_token_stream()),
         "crate::info(1)"

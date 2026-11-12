@@ -1,30 +1,16 @@
+use crate::helper::Meta;
 use proc_macro2::{Ident, TokenStream};
 use syn::parse::{Parse, ParseStream};
 use syn::{Error, LitBool, Path, Result, Token};
 use template_quote::{quote, ToTokens};
 
-/// One check or `meta` entry of the attribute: `path` or `path(args)`.
+/// One check or `meta` entry of the attribute: `path` or `path(args)`. It is
+/// [`helper::Meta`](crate::helper::Meta), the element that a trampoline lists in its `META`.
 ///
 /// As a check (`#[announce(my_lib::check(args))]`) it runs at the definition, as
 /// `path! { @announce_format "1" (args), ITEM }`. As a `meta` entry it is only listed in
 /// `META`.
-#[derive(Clone)]
-pub struct Check {
-    /// The macro path.
-    pub path: Path,
-    /// The tokens inside the parentheses, if there were any.
-    pub args: Option<TokenStream>,
-}
-
-impl ToTokens for Check {
-    fn to_tokens(&self, tokens: &mut TokenStream) {
-        let p = &self.path;
-        match &self.args {
-            Some(a) => tokens.extend(quote! { #p(#a) }),
-            None => tokens.extend(quote! { #p }),
-        }
-    }
-}
+pub type Check = Meta;
 
 /// How the generated trampoline holds the item (`layout = ..`, advanced).
 ///
@@ -33,8 +19,7 @@ impl ToTokens for Check {
 #[non_exhaustive]
 pub enum Layout {
     /// [`Layout::Direct`] for a small item, [`Layout::Single`] for a large one
-    /// (more than [`SINGLE_COPY_THRESHOLD`](crate::SINGLE_COPY_THRESHOLD)
-    /// tokens with its `META`).
+    /// (more than 300 tokens with its `META`).
     Auto,
     /// The item is held once, so the macro's metadata is about the size of one
     /// item, and one call takes three expansions (two through the derive route)
@@ -134,16 +119,16 @@ impl Options {
 pub(crate) struct MergeConflict {
     /// The name of the option, as written in the attribute. For `macro_name` the
     /// values are the effective trampoline names: the item's name where it is not set.
-    pub option: &'static str,
+    pub(crate) option: &'static str,
     /// Its value in the announcement that is merged into.
-    pub target: String,
+    pub(crate) target: String,
     /// Its value in the announcement that is merged.
-    pub folder: String,
+    pub(crate) folder: String,
 }
 
 impl MergeConflict {
     /// The message of the error, for the attribute that folds (`here`).
-    pub fn message(&self) -> String {
+    pub(crate) fn message(&self) -> String {
         if self.option == "macro_name" {
             return format!(
                 "announce: this item is announced twice with different trampoline names (`{}` \
@@ -346,33 +331,11 @@ impl Parse for Options {
                 opts.given.push(key.to_string());
                 match key.to_string().as_str() {
                     "macro_name" => opts.macro_name = Some(input.parse()?),
-                    "export_name" | "marker" => {
-                        return Err(Error::new(
-                            key.span(),
-                            if key == "export_name" {
-                                "`export_name` was removed: the hidden macro name is generated; \
-                                 use `macro_name = ..` to choose the public name"
-                            } else {
-                                "`marker` was removed: the `Announce` impl follows the item \
-                                 (none with `emit_item = false` or `mock`)"
-                            },
-                        ))
-                    }
                     "mock" => opts.mock = Some(Path::parse_mod_style(input)?),
                     "repeater" => {
                         let p = Path::parse_mod_style(input)?;
                         crate::leak::check_repeater(&p)?;
                         opts.repeater = Some(p);
-                    }
-                    "signature_only" | "transform" => {
-                        return Err(Error::new(
-                            key.span(),
-                            format!(
-                                "`{}` is not a definition-side option: transformers are chosen by the caller, \
-                                 e.g. `F! {{ [F!, ::announce::signature_only!, callback!] .. }}`",
-                                key
-                            ),
-                        ))
                     }
                     "emit_item" => opts.emit_item = input.parse::<LitBool>()?.value,
                     "layout" => {
@@ -392,17 +355,7 @@ impl Parse for Options {
                     "docs" => opts.docs = input.parse::<LitBool>()?.value,
                     "allow_primitive" => opts.allow_primitive = input.parse::<LitBool>()?.value,
                     "allow_std_prelude" => opts.allow_std_prelude = input.parse::<LitBool>()?.value,
-                    "meta" => {
-                        let path = Path::parse_mod_style(input)?;
-                        let args = if input.peek(syn::token::Paren) {
-                            let content;
-                            syn::parenthesized!(content in input);
-                            Some(content.parse::<TokenStream>()?)
-                        } else {
-                            None
-                        };
-                        opts.metas.push(Check { path, args });
-                    }
+                    "meta" => opts.metas.push(input.parse()?),
                     _ => {
                         return Err(Error::new(
                             key.span(),
@@ -412,15 +365,7 @@ impl Parse for Options {
                     }
                 }
             } else {
-                let path = Path::parse_mod_style(input)?;
-                let args = if input.peek(syn::token::Paren) {
-                    let content;
-                    syn::parenthesized!(content in input);
-                    Some(content.parse::<TokenStream>()?)
-                } else {
-                    None
-                };
-                opts.checks.push(Check { path, args });
+                opts.checks.push(input.parse()?);
             }
             if input.is_empty() {
                 break;
@@ -435,12 +380,12 @@ impl Parse for Options {
 /// attribute that `#[announce]` puts on the capture dummy. `OWNED` is a bracketed,
 /// comma-separated list of the attribute names that the checks own; it is left
 /// out when there are none.
-pub struct CaptureArgs {
-    pub random: u64,
+pub(crate) struct CaptureArgs {
+    pub(crate) random: u64,
     /// The sentinel of the announcement, if it emitted one (see `runner::Sentinel`).
-    pub sentinel: Option<crate::runner::Sentinel>,
-    pub owned: crate::helper::OwnedAttrs,
-    pub opts: Options,
+    pub(crate) sentinel: Option<crate::runner::Sentinel>,
+    pub(crate) owned: crate::helper::OwnedAttrs,
+    pub(crate) opts: Options,
 }
 
 impl Parse for CaptureArgs {

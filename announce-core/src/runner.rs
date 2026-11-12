@@ -186,6 +186,7 @@
 use crate::helper::OwnedAttrs;
 use crate::options::{MergeConflict, Options};
 use crate::scan::{self, Outer, OuterAttr};
+use crate::tokens::{contains_ident, error_with_item, respan, split_commas};
 use proc_macro2::{Delimiter, Group, Ident, Span, TokenStream, TokenTree};
 use template_quote::{quote, ToTokens};
 
@@ -225,7 +226,7 @@ const SENTINEL_KEY: &str = "__announce_sentinel";
 /// cannot be resolved is the error: `Announce` is not implemented for `S`, or "cannot find
 /// macro `NAME`", at the name of the item.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Sentinel {
+pub(crate) enum Sentinel {
     Impl,
     Macro,
 }
@@ -316,49 +317,11 @@ impl Sentinel {
     }
 }
 
-/// The tokens with this span, but for `$crate` (its span is what tells the crate it names).
-pub(crate) fn respan(ts: TokenStream, span: Span) -> TokenStream {
-    ts.into_iter()
-        .map(|mut tt| {
-            match &mut tt {
-                TokenTree::Group(g) => {
-                    let mut ng = Group::new(g.delimiter(), respan(g.stream(), span));
-                    ng.set_span(span);
-                    *g = ng;
-                }
-                TokenTree::Ident(i) if i == "$crate" => {}
-                t => t.set_span(span),
-            }
-            tt
-        })
-        .collect()
-}
-
-/// An error at the announcement that is expanding, and the item as it was.
-pub(crate) fn error_with_item(message: String, item: &TokenStream) -> TokenStream {
-    let mut out = syn::Error::new(Span::call_site(), message).to_compile_error();
-    out.extend(item.clone());
-    out
-}
-
 fn conflict(c: &MergeConflict, item: &TokenStream) -> TokenStream {
     error_with_item(c.message(), item)
 }
 
 // ---- the arguments of the runner -------------------------------------------------
-
-/// The tokens split at the commas of the top level (an empty entry is dropped).
-fn entries(ts: TokenStream) -> Vec<Vec<TokenTree>> {
-    let mut out = vec![Vec::new()];
-    for t in ts {
-        match &t {
-            TokenTree::Punct(p) if p.as_char() == ',' => out.push(Vec::new()),
-            _ => out.last_mut().unwrap().push(t),
-        }
-    }
-    out.retain(|e| !e.is_empty());
-    out
-}
 
 /// `__announce_format_version = "lit"`: the text of the literal, without quotes.
 fn version_entry(entry: &[TokenTree]) -> Option<String> {
@@ -385,7 +348,7 @@ fn string_entry(entry: &[TokenTree], key: &str) -> Option<String> {
 
 /// The versions in the arguments of a runner, in order, without reading anything else.
 fn versions_in(args: &TokenStream) -> Vec<String> {
-    entries(args.clone())
+    split_commas(args.clone())
         .iter()
         .filter_map(|e| version_entry(e))
         .collect()
@@ -396,11 +359,11 @@ fn versions_in(args: &TokenStream) -> Vec<String> {
 pub(crate) struct RunnerArgs {
     /// The attribute names that the checks of the announcements own: the answer of the
     /// query.
-    pub owned: OwnedAttrs,
+    pub(crate) owned: OwnedAttrs,
     /// The merged options.
-    pub opts: Options,
+    pub(crate) opts: Options,
     /// The sentinel that was emitted next to the item, `None` if there is none.
-    pub sentinel: Option<Sentinel>,
+    pub(crate) sentinel: Option<Sentinel>,
 }
 
 impl ToTokens for RunnerArgs {
@@ -433,7 +396,7 @@ impl RunnerArgs {
         let mut owned = OwnedAttrs::new();
         let mut sentinel = None;
         let mut rest: Vec<TokenStream> = Vec::new();
-        for e in entries(args) {
+        for e in split_commas(args) {
             if version_entry(&e).is_some() {
                 continue;
             }
@@ -639,15 +602,20 @@ fn merged_runners(
 fn owns(a: &OuterAttr, owned: &OwnedAttrs) -> bool {
     fn in_cfg_attr(args: TokenStream, owned: &OwnedAttrs) -> bool {
         // The first entry is the condition.
-        entries(args).iter().skip(1).any(|e| match e.as_slice() {
-            [TokenTree::Ident(id), TokenTree::Group(g)]
-                if id == "cfg_attr" && g.delimiter() == Delimiter::Parenthesis =>
-            {
-                in_cfg_attr(g.stream(), owned)
-            }
-            [TokenTree::Ident(id), ..] => owned.contains(id.to_string().trim_start_matches("r#")),
-            _ => false,
-        })
+        split_commas(args)
+            .iter()
+            .skip(1)
+            .any(|e| match e.as_slice() {
+                [TokenTree::Ident(id), TokenTree::Group(g)]
+                    if id == "cfg_attr" && g.delimiter() == Delimiter::Parenthesis =>
+                {
+                    in_cfg_attr(g.stream(), owned)
+                }
+                [TokenTree::Ident(id), ..] => {
+                    owned.contains(id.to_string().trim_start_matches("r#"))
+                }
+                _ => false,
+            })
     }
     a.is_owned_by(owned)
         || (a.is_bare("cfg_attr")
@@ -786,19 +754,14 @@ fn assemble(
 /// `None` if the item has a `#[cfg_attr(..)]` that can make a `cfg` of its own: the sentinel
 /// is left out then, as it could not tell whether the item is there.
 fn sentinel_cfgs(outer: &Outer) -> Option<TokenStream> {
-    fn mentions_cfg(ts: TokenStream) -> bool {
-        ts.into_iter().any(|t| match t {
-            TokenTree::Ident(i) => i == "cfg",
-            TokenTree::Group(g) => mentions_cfg(g.stream()),
-            _ => false,
-        })
-    }
     let mut cfgs = TokenStream::new();
     for a in &outer.attrs {
         if a.is_bare("cfg") {
             cfgs.extend([outer.tts[a.at].clone(), outer.tts[a.at + 1].clone()]);
         } else if a.is_bare("cfg_attr")
-            && a.args.as_ref().map_or(true, |g| mentions_cfg(g.stream()))
+            && a.args
+                .as_ref()
+                .map_or(true, |g| contains_ident(g.stream(), "cfg"))
         {
             return None;
         }
@@ -929,7 +892,7 @@ pub(crate) fn run(args: TokenStream, item: TokenStream) -> TokenStream {
                     sentinel,
                     &head.ident,
                     &mine.opts,
-                    crate::random_u64(),
+                    crate::tokens::random_u64(),
                 ));
             }
         }
@@ -977,7 +940,7 @@ pub(crate) fn run(args: TokenStream, item: TokenStream) -> TokenStream {
         errors = syn::Error::new(Span::call_site(), LATE).to_compile_error();
         assemble(&outer, &late, &[], &OwnedAttrs::new(), Run::None)
     };
-    let random = crate::random_u64();
+    let random = crate::tokens::random_u64();
     let attr = mine.opts.to_token_stream();
     errors.extend(crate::capture_output(
         &mine.opts,

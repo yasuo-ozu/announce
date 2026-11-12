@@ -94,9 +94,9 @@ pub mod item_syntax {
 
 #[subcrate(
     ::announce,
-    should_error = "`export_name` was removed",
+    should_error = "unknown announce option",
     should_spanned = "export_name",
-    should_error = "`marker` was removed",
+    should_error = "unknown announce option",
     should_spanned = "marker",
     should_error = "aborting due to 2 previous errors\n"
 )]

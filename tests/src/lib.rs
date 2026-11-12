@@ -680,10 +680,7 @@ pub mod derive {
                         e.item()?;
                         let applied = verdict(e.item_resolved().is_ok());
                         let all = tl.result.clone().allow(
-                            |_: &announce::helper::type_leak::Cause,
-                             _: announce::helper::type_leak::Place| {
-                                true
-                            },
+                            |_: &announce::type_leak::Cause, _: announce::type_leak::Place| true,
                         );
                         let allowed = verdict(all.finish().is_ok());
                         format!("{}/{}/{}", causes.join("|"), applied, allowed)
@@ -693,46 +690,6 @@ pub mod derive {
             Ok(quote! { pub const #name: &[&str] = &[ #(#rows),* ]; })
         })
         .into()
-    }
-
-    // The macro forms `callback!` and `transformer!` are kept for compatibility
-    // (flat_enum 0.2 and other crates define their proc macros with them). They are thin
-    // wrappers around the functions `callback` and `transformer`; these three are tests
-    // that they still work.
-
-    announce::helper::callback! {
-        /// `compat_idents! { [compat_idents!] NAME }`: emits `NAME: &[&str]` with the item
-        /// idents of the entries in visiting order. Defined with the macro `callback!`.
-        pub fn compat_idents(input) {
-            let name: syn::Ident = input.rest_as()?;
-            let mut idents = Vec::new();
-            for e in input.entries_in_order() {
-                match e.item()? {
-                    syn::Item::Struct(s) => idents.push(s.ident.to_string()),
-                    other => return Err(syn::Error::new_spanned(other, "expected a struct")),
-                }
-            }
-            Ok(quote! { pub const #name: &[&str] = &[ #(#idents),* ]; })
-        }
-    }
-
-    announce::helper::transformer! {
-        /// Adds `tagged` to the META of the newest entry. Defined with the macro
-        /// `transformer!`; the body returns early when there is no META.
-        pub fn compat_tag(entry) {
-            if entry.meta.is_empty() {
-                return Ok(entry);
-            }
-            entry.meta.push(syn::parse_quote!(tagged));
-            Ok(entry)
-        }
-    }
-
-    announce::helper::transformer! {
-        /// Changes nothing: its `entry` is not mutated, and that must not warn.
-        pub fn compat_noop(entry) {
-            Ok(entry)
-        }
     }
 
     // ---- several announcements of one item (`defs::merge`) ----
@@ -960,20 +917,11 @@ pub mod derive {
         }
     }
 
-    announce::helper::callback! {
-        /// Reports the format prefix of the call it got: `pub const <REST>: &str` is the
-        /// version in `@announce_format "VERSION"` (`Input::format`), or `"none"` for a
-        /// call without the prefix. `REST` is the name. Defined with the macro `callback!`.
-        pub fn format_report(input) {
-            let name: syn::Ident = input.rest_as()?;
-            let format = input.format.clone().unwrap_or_else(|| "none".to_string());
-            Ok(quote! { pub const #name: &str = #format; })
-        }
-    }
-
-    /// The same as `format_report!`, defined with the function `announce::helper::callback`.
+    /// Reports the format prefix of the call it got: `pub const <REST>: &str` is the
+    /// version in `@announce_format "VERSION"` (`Input::format`), or `"none"` for a
+    /// call without the prefix. `REST` is the name.
     #[proc_macro]
-    pub fn format_report_fn(input: TokenStream) -> TokenStream {
+    pub fn format_report(input: TokenStream) -> TokenStream {
         announce::helper::callback(input.into(), |input| {
             let name: syn::Ident = input.rest_as()?;
             let format = input.format.clone().unwrap_or_else(|| "none".to_string());
@@ -1213,8 +1161,8 @@ pub mod defs {
         }
     }
     pub mod large {
-        //! Items above `SINGLE_COPY_THRESHOLD` tokens: their trampoline holds the item
-        //! once (`Layout::Single`). Each one is well over 300
+        //! Items of more than 300 tokens (the threshold of `layout = auto`): their trampoline
+        //! holds the item once (`Layout::Single`). Each one is well over 300
         //! tokens; `tests/large.rs` runs them through every route and
         //! `large_errors` in `tests/ui_trampoline.rs` pins the errors only that layout has.
 

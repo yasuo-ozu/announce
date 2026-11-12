@@ -21,10 +21,9 @@
 //!   definition has none: `#[announce]` reports them there). [`Entry::item_resolved`] rewrites an
 //!   item so that its types resolve in any crate, and reports those errors. To accept some
 //!   first, use type-leak's API on the table's [`result`](TypeLeak::result).
-//! - Require the module of the definition: [`same_context()`] is the function behind
-//!   `announce::same_context!`, a callback for a chain. It checks that the call is in the module
-//!   of each item whose `type_leak(..)` has errors, and accepts those errors for the next
-//!   element.
+//! - Require the module of the definition: `announce::same_context!` is a callback for a chain.
+//!   It checks that the call is in the module of each item whose `type_leak(..)` has errors, and
+//!   accepts those errors for the next element.
 //! - Detect announce: every call that announce makes starts with the prefix
 //!   `@announce_format "1"` ([`format_prefix`], [`ANNOUNCE_FORMAT`], [`Input::format`]).
 //!
@@ -35,31 +34,15 @@
 //! `no_std` definitions).
 
 pub mod attrs;
-mod context;
-mod keys;
 mod transformer;
 mod typeleak;
 
-pub use attrs::{remove_attributes, CheckCall, OwnedAttrs, Query};
-pub use context::{same_context, try_same_context};
+pub use attrs::{CheckCall, OwnedAttrs, Query};
 pub use transformer::{signature_only, transformer};
-/// The version of `type-leak` that [`TypeLeak`] uses. Name it through this crate,
-/// so there is never a second, incompatible copy.
-pub use type_leak;
 pub(crate) use typeleak::ignored_view;
 pub use typeleak::TypeLeak;
 
-// The macros `callback!` and `transformer!` (kept for compatibility; the functions of
-// the same names are the API) are `#[macro_export]`ed, so they live at the crate root
-// of `announce-core`; this makes them `announce::helper::callback!` and
-// `announce::helper::transformer!`. A macro and a function of one name do not clash:
-// they are in different namespaces. The macros are thin wrappers that call the
-// functions through their `$crate` paths, which point at this module.
-#[doc(hidden)]
-pub use crate::{callback, transformer};
-
 use proc_macro2::{Ident, Span, TokenStream};
-use std::sync::atomic::{AtomicU64, Ordering};
 use syn::ext::IdentExt;
 use syn::parse::{Parse, ParseStream};
 use syn::punctuated::Punctuated;
@@ -158,12 +141,12 @@ fn split_format(ts: TokenStream) -> (Option<TokenStream>, TokenStream) {
 }
 
 /// A random identifier `<prefix><16 hex digits>`, unique within the process.
-pub fn gensym(prefix: &str) -> Ident {
-    use std::hash::{BuildHasher, Hasher};
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-    h.write_u64(COUNTER.fetch_add(1, Ordering::Relaxed));
-    Ident::new(&format!("{}{:016x}", prefix, h.finish()), Span::call_site())
+pub(crate) fn gensym(prefix: &str) -> Ident {
+    use crate::tokens::{hex, random_u64};
+    Ident::new(
+        &format!("{}{}", prefix, hex(random_u64())),
+        Span::call_site(),
+    )
 }
 
 /// One element of a continuation list (also the `KEY` of an entry).
@@ -342,7 +325,7 @@ pub fn is_expression_position(options: &TokenStream) -> bool {
 impl ContList {
     /// Gives every attribute continuation a random dummy name, so two
     /// trampolines in one module never collide.
-    pub fn name_dummies(&mut self) {
+    pub(crate) fn name_dummies(&mut self) {
         for c in &mut self.0 {
             if let Cont::Attr { name, .. } = c {
                 if name.is_none() {
@@ -389,6 +372,11 @@ impl ContList {
 }
 
 /// One `META` element: `path` or `path(args)`.
+///
+/// It is also one check or `meta = ..` entry of `#[announce(..)]` before it is listed
+/// (`announce::machinery::Check` is this type). As a check
+/// (`#[announce(my_lib::check(args))]`) it runs at the definition, as
+/// `path! { @announce_format "1" (args), ITEM }`. As a `meta` entry it is only listed in `META`.
 #[derive(Clone, Debug)]
 pub struct Meta {
     /// `path` of `path(args)`.
@@ -401,14 +389,6 @@ impl Meta {
     /// Parses the args with `parser`.
     pub fn parse_args_with<P: syn::parse::Parser>(&self, parser: P) -> Result<P::Output> {
         parser.parse2(self.args.clone().unwrap_or_default())
-    }
-
-    /// The args as `key = value` pairs. Values must be expressions; use
-    /// [`parse_args_with`](Self::parse_args_with) for types and lists.
-    pub fn name_values(&self) -> Result<Vec<syn::MetaNameValue>> {
-        let p: Punctuated<syn::MetaNameValue, Token![,]> =
-            self.parse_args_with(Punctuated::parse_terminated)?;
-        Ok(p.into_iter().collect())
     }
 }
 
@@ -478,9 +458,8 @@ impl Entry {
 
     /// The `type_leak(..)` META of an entry announced with `repeater = ..`; `None` for one without
     /// (it has no such element: `#[announce]` reported what a table would carry at the
-    /// definition). Unknown keys are ignored. An element without `repeater` and `id` is an error.
-    /// The errors of type-leak that the table has are not reported here:
-    /// [`item_resolved`](Self::item_resolved) reports them.
+    /// definition). Unknown keys are ignored. The errors of type-leak that the table has are not
+    /// reported here: [`item_resolved`](Self::item_resolved) reports them.
     pub fn type_leak(&self) -> Result<Option<TypeLeak>> {
         let m = match self.reserved_meta("type_leak") {
             Some(m) => m,
@@ -517,14 +496,6 @@ impl Entry {
             table.resolve_into(&mut item)?;
         }
         Ok(item)
-    }
-
-    /// Whether META lists a check whose last path segment is `name`. Only the
-    /// last segment is compared, since the path is as the definer wrote it.
-    pub fn has_check(&self, name: &str) -> bool {
-        self.meta
-            .iter()
-            .any(|m| m.path.segments.last().map_or(false, |s| s.ident == name))
     }
 
     /// The attribute names that the definition's checks own: the `attrs(..)` META
@@ -656,7 +627,7 @@ impl ToTokens for Entry {
 /// };
 /// assert_eq!(input.format.as_deref(), Some("1"));
 /// let entry = &input.entries[0];
-/// assert!(entry.has_check("check"));
+/// assert!(entry.find_meta("check").is_some());
 /// assert!(entry.mock().is_some());
 /// assert_eq!(input.rest.to_string(), "REST tokens");
 ///
@@ -974,22 +945,11 @@ impl Input {
     }
 
     /// The comma-separated elements of the options group.
-    pub fn option_items(&self) -> Vec<TokenStream> {
-        let mut items = Vec::new();
-        let mut cur = TokenStream::new();
-        for tt in self.options.clone().unwrap_or_default() {
-            if matches!(&tt, proc_macro2::TokenTree::Punct(p) if p.as_char() == ',') {
-                if !cur.is_empty() {
-                    items.push(std::mem::take(&mut cur));
-                }
-            } else {
-                cur.extend(Some(tt));
-            }
-        }
-        if !cur.is_empty() {
-            items.push(cur);
-        }
-        items
+    pub(crate) fn option_items(&self) -> Vec<TokenStream> {
+        crate::tokens::split_commas(self.options.clone().unwrap_or_default())
+            .into_iter()
+            .map(|entry| entry.into_iter().collect())
+            .collect()
     }
 
     fn fetched_paths(&self) -> Vec<String> {
@@ -1162,12 +1122,6 @@ fn path_key(p: &Path) -> String {
     p.to_token_stream().to_string()
 }
 
-#[doc(hidden)]
-pub mod __private {
-    pub use proc_macro2;
-    pub use syn;
-}
-
 /// Runs a callback: the body of a `#[proc_macro]` that receives definitions from
 /// trampolines.
 ///
@@ -1240,84 +1194,10 @@ pub mod __private {
 /// assert!(run(syn::parse_quote! { not a callback input }).contains("compile_error"));
 /// assert!(run(syn::parse_quote! { [cb!] 1 + 1 }).contains("compile_error"));
 /// ```
-///
-/// The macro `callback!` (`announce::helper::callback! { pub fn name(input) { .. } }`)
-/// does the same and defines the `#[proc_macro]` function too. It is kept for
-/// compatibility; write the function above instead.
 pub fn callback(input: TokenStream, f: impl FnOnce(Input) -> Result<TokenStream>) -> TokenStream {
     syn::parse2::<Input>(input)
         .and_then(f)
         .unwrap_or_else(|e| e.to_compile_error())
-}
-
-/// Defines a `#[proc_macro]` callback: the same as the function [`callback()`], in
-/// the form of a macro.
-///
-/// **Kept for compatibility; prefer the function [`callback()`]**, called from a
-/// `#[proc_macro]` function you write yourself. This macro is a thin wrapper that
-/// defines that function: the body returns `syn::Result<proc_macro2::TokenStream>`
-/// and gets the [`Input`] by value, as `input`.
-///
-/// ```ignore
-/// announce::helper::callback! {
-///     /// Receives trait definitions.
-///     pub fn my_callback(input) {
-///         let entries = match input.gather(needed(&input)?) {
-///             announce::helper::Gather::Ready(e) => e,
-///             announce::helper::Gather::Fetch(ts) => return Ok(ts),
-///         };
-///         generate(entries)
-///     }
-/// }
-/// ```
-///
-/// is the same as
-///
-/// ```
-/// # use announce_core as announce;
-/// # use announce::helper::{Cont, Entry, Input};
-/// # use proc_macro2 as proc_macro; // a doctest cannot define a `#[proc_macro]`
-/// # fn needed(_: &Input) -> syn::Result<Vec<Cont>> {
-/// #     Ok(vec![Cont::bang(syn::parse_quote!(a::Get))])
-/// # }
-/// # fn generate(entries: Vec<&Entry>) -> syn::Result<proc_macro::TokenStream> {
-/// #     let n = entries.len();
-/// #     Ok(template_quote::quote!(const COUNT: usize = #n;))
-/// # }
-/// /// Receives trait definitions.
-/// pub fn my_callback(ts: proc_macro::TokenStream) -> proc_macro::TokenStream {
-///     announce::helper::callback(ts.into(), |input| {
-///         let entries = match input.gather(needed(&input)?) {
-///             announce::helper::Gather::Ready(e) => e,
-///             announce::helper::Gather::Fetch(ts) => return Ok(ts),
-///         };
-///         generate(entries)
-///     })
-///     .into()
-/// }
-/// #
-/// # let out = my_callback(syn::parse_quote! { [cb!] a::Get! => [] { trait Get {} } });
-/// # assert_eq!(out.to_string(), "const COUNT : usize = 1usize ;");
-/// ```
-///
-/// The facade crate must re-export the callback (e.g. under `__private`) so
-/// that generated code can name it.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! callback {
-    ($(#[$m:meta])* $vis:vis fn $name:ident ($input:ident) $body:block) => {
-        $(#[$m])*
-        #[proc_macro]
-        $vis fn $name(__announce_ts: ::proc_macro::TokenStream) -> ::proc_macro::TokenStream {
-            ::core::convert::Into::into($crate::helper::callback(
-                ::core::convert::Into::into(__announce_ts),
-                |$input: $crate::helper::Input|
-                 -> $crate::helper::__private::syn::Result<$crate::helper::__private::proc_macro2::TokenStream> {
-                    $body
-                },
-            ))
-        }
-    };
 }
 
 /// Runs a check: the body of a `#[proc_macro]` that runs where an item is announced,
@@ -1337,8 +1217,8 @@ macro_rules! callback {
 ///
 /// The query is answered with `attributes` ([`Query::answer`]) and `f` is not called.
 /// For the check's own input, the result is what `f` returns. A `syn::Error` (the
-/// input does not parse, a name in `attributes` is not an identifier or is reserved
-/// ([`OwnedAttrs::check_names`]), or `f` fails) becomes a `compile_error!`, like in
+/// input does not parse, a name in `attributes` is not an identifier or is reserved (a name
+/// that rustc, a standard tool or announce uses), or `f` fails) becomes a `compile_error!`, like in
 /// [`callback()`]. So the result can be returned from the proc macro as it is.
 ///
 /// In a proc-macro crate this is a `#[proc_macro]` function. The example is run as a
@@ -1437,7 +1317,7 @@ fn is_attribute_name(name: &str) -> bool {
 
 /// Extracts the trampoline payload from the dummy enum that a derive or
 /// attribute continuation receives. Spans, hygiene and `$crate` survive.
-pub fn payload(item: TokenStream) -> Option<TokenStream> {
+pub(crate) fn payload(item: TokenStream) -> Option<TokenStream> {
     let di: syn::DeriveInput = syn::parse2(item).ok()?;
     let e = match di.data {
         syn::Data::Enum(e) => e,
@@ -1537,7 +1417,7 @@ pub struct CheckInput {
 
 impl CheckInput {
     /// The same input with the declared attribute names.
-    pub fn with_owned(mut self, owned: OwnedAttrs) -> Self {
+    pub(crate) fn with_owned(mut self, owned: OwnedAttrs) -> Self {
         self.owned = owned;
         self
     }
@@ -1622,7 +1502,7 @@ mod tests {
             s(input.entries[0].find_meta("check").unwrap().args.clone()),
             "1"
         );
-        assert!(input.entries[0].has_check("check"));
+        assert!(input.entries[0].find_meta("check").is_some());
         assert_eq!(
             s(input.entries[0].mock().unwrap()),
             "::core::iter::Iterator"
@@ -2037,6 +1917,32 @@ mod gap_tests {
             .collect()
     }
 
+    #[test]
+    fn option_items_split_the_options_group_at_the_commas() {
+        let input: Input = syn::parse_quote! {
+            (expr, other, ns(1, 2)) [cb!] a::F! => [] { struct F; } REST
+        };
+        let items: Vec<String> = input.option_items().into_iter().map(s).collect();
+        assert_eq!(items, ["expr", "other", "ns(1,2)"]);
+        assert!(input.has_option("other"));
+        // No options group: no items.
+        let plain: Input = syn::parse_quote! { [cb!] REST };
+        assert!(plain.option_items().is_empty());
+    }
+
+    #[test]
+    fn gensym_makes_a_fresh_identifier_with_the_prefix() {
+        let (a, b) = (gensym("__x_"), gensym("__x_"));
+        for id in [&a, &b] {
+            // The prefix and 16 hex digits.
+            let text = id.to_string();
+            assert!(text.starts_with("__x_"), "{}", text);
+            assert!(text["__x_".len()..].chars().all(|c| c.is_ascii_hexdigit()));
+            assert_eq!(text.len(), "__x_".len() + 16, "{}", text);
+        }
+        assert_ne!(a, b);
+    }
+
     fn mk_dollar() -> Punct {
         Punct::new('$', Spacing::Alone)
     }
@@ -2070,24 +1976,26 @@ mod gap_tests {
     }
 
     #[test]
-    fn meta_name_values_parse_expression_values() {
+    fn meta_parse_args_with_parses_key_value_args() {
+        type Pairs = Punctuated<syn::MetaNameValue, Token![,]>;
+        let args = |m: &Meta| m.parse_args_with(Pairs::parse_terminated);
         let m: Meta = syn::parse_quote!(lib::info(a = 1, b = "x", c = 1 + 2));
-        let nv = m.name_values().unwrap();
+        let nv: Vec<_> = args(&m).unwrap().into_iter().collect();
         assert_eq!(nv.len(), 3);
         assert_eq!(s(&nv[0].path), "a");
         assert_eq!(s(&nv[1].value), "\"x\"");
         assert_eq!(s(&nv[2].value), "1+2");
         // No args: empty list.
         let m: Meta = syn::parse_quote!(lib::info);
-        assert!(m.name_values().unwrap().is_empty());
+        assert!(args(&m).unwrap().is_empty());
         // A flag is an error.
         let m: Meta = syn::parse_quote!(lib::info(a = 1, on));
-        assert!(m.name_values().is_err());
+        assert!(args(&m).is_err());
         // Array expressions are expressions; types are not.
         let m: Meta = syn::parse_quote!(lib::info(xs = [A, B]));
-        assert_eq!(m.name_values().unwrap().len(), 1);
+        assert_eq!(args(&m).unwrap().len(), 1);
         let m: Meta = syn::parse_quote!(lib::info(ty = Vec<u8, A>));
-        assert!(m.name_values().is_err());
+        assert!(args(&m).is_err());
     }
 
     #[test]

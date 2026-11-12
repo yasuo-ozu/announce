@@ -23,19 +23,19 @@ use syn::{LitStr, Path, Result, Token};
 use template_quote::{quote, ToTokens};
 use type_leak::{ErrorItem, LeakerResult, Reason};
 
-/// The function behind `announce::same_context!`: for each entry whose `type_leak(..)` has errors
-/// it emits their checks and forwards the entry with the errors accepted, then calls the next
-/// element of the list. `input` is `KRATE, INPUT`, the path of the `announce` crate and the
-/// callback input ([`Input`]). An error comes back as a `compile_error!`; see
-/// [`try_same_context`] for a [`syn::Error`].
+/// The body of `announce::same_context!`, the only public face of this module: for each entry
+/// whose `type_leak(..)` has errors it emits their checks and forwards the entry with the errors
+/// accepted, then calls the next element of the list. `input` is `KRATE, INPUT`, the path of the
+/// `announce` crate and the callback input ([`Input`]). An error comes back as a
+/// `compile_error!`; see [`try_same_context`] for a [`syn::Error`]. Not part of the API.
 ///
 /// ```
 /// # use announce_core as announce;
-/// use announce::helper::same_context;
+/// use announce::same_context;
 ///
 /// // `T: Base` is a relative trait path: an error of type-leak in the table of `S`. Here the
 /// // table is the one that a definition with a `repeater` has.
-/// # let mut leaker = announce::helper::type_leak::Leaker::new();
+/// # let mut leaker = type_leak::Leaker::new();
 /// # let item: syn::ItemStruct = syn::parse_quote! { struct S<T: Base>(T); };
 /// # let context = leaker.intern_struct(&item);
 /// # let projection = announce::helper::TypeLeak::projection_of(syn::parse_quote!(crate::R), 7);
@@ -51,11 +51,13 @@ use type_leak::{ErrorItem, LeakerResult, Reason};
 /// # let table = rest.split_once("type_leak (").unwrap().1;
 /// # assert!(!table.contains('@'), "{}", rest);
 /// ```
+#[doc(hidden)]
 pub fn same_context(input: TokenStream) -> TokenStream {
     try_same_context(input).unwrap_or_else(|e| e.to_compile_error())
 }
 
-/// [`same_context()`] with the error returned as a [`syn::Error`].
+/// [`same_context()`] with the error returned as a [`syn::Error`]. Not part of the API.
+#[doc(hidden)]
 pub fn try_same_context(input: TokenStream) -> Result<TokenStream> {
     let (krate, mut input) = (|input: ParseStream| -> Result<(Path, Input)> {
         let krate: Path = input.call(Path::parse_mod_style)?;
@@ -239,7 +241,7 @@ impl Call {
         // except the call itself: its first tokens are located at the start of the cause and its
         // last at the end, so the error underlines all of it. `located_at` keeps the caller's
         // hygiene, so names still resolve there.
-        let respan = crate::runner::respan;
+        let respan = crate::tokens::respan;
         let (first, last) = cause_extent(&error.cause.to_token_stream())
             .or_else(|| cause_extent(&self.path.to_token_stream()))
             .map_or((span, span), |(a, b)| {
@@ -676,6 +678,9 @@ mod tests {
             .to_string()
             .contains("compile_error"));
         assert!(error("::announce [sc!]").contains("expected `,`"));
+        // A call that parses is `Ok`.
+        let call = "::announce, [sc!, cb!] a::S! => [] { struct S; }";
+        assert!(try_same_context(tokens(call)).is_ok());
         // A table that cannot be read is an error, not a pass.
         let broken = "a::B! => [type_leak(id = 1u64)] { struct B; }";
         let err = error(&format!("::announce, [sc!, cb!] {}", broken));

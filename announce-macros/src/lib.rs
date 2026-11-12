@@ -41,7 +41,7 @@ pub fn finish(input: TokenStream) -> TokenStream {
 #[doc(hidden)]
 #[proc_macro]
 pub fn same_context_impl(input: TokenStream) -> TokenStream {
-    announce_core::helper::same_context(input.into()).into()
+    announce_core::same_context(input.into()).into()
 }
 
 #[doc(hidden)]

@@ -10,19 +10,20 @@
 //! to `cb!`. The definer writes a plain `#[announce]`.
 
 use crate::helper::{Entry, Input};
+use crate::tokens::contains_ident;
 use proc_macro2::TokenStream;
 use syn::{Error, Item, Result};
 use template_quote::quote;
 
 impl Input {
     /// The newest entry, the one a transformer rewrites.
-    pub fn newest(&self) -> Option<&Entry> {
+    pub(crate) fn newest(&self) -> Option<&Entry> {
         self.entries.first()
     }
 
     /// For a transformer: forwards to the next element with the newest entry
     /// replaced by `entry`. Errors if there is no entry or no next element.
-    pub fn forward_transformed(&self, entry: Entry) -> Result<TokenStream> {
+    pub(crate) fn forward_transformed(&self, entry: Entry) -> Result<TokenStream> {
         if self.entries.is_empty() {
             return Err(Error::new(
                 proc_macro2::Span::call_site(),
@@ -49,10 +50,10 @@ impl Input {
 /// - `f` is the transformer itself. It gets the newest [`Entry`] by value and returns
 ///   the rewritten one, or a `syn::Error`.
 ///
-/// The result forwards the rewritten entry to the next element of the list
-/// ([`Input::forward_transformed`]). A `syn::Error` (the input does not parse, there is
-/// no entry, the transformer is the last element of the list, or `f` fails) becomes a
-/// `compile_error!`, so the result can be returned from the proc macro as it is.
+/// The result forwards the input, with the newest entry replaced by the rewritten one, to the
+/// next element of the list ([`Input::forward`]). A `syn::Error` (the input does not parse,
+/// there is no entry, the transformer is the last element of the list, or `f` fails) becomes
+/// a `compile_error!`, so the result can be returned from the proc macro as it is.
 ///
 /// In a proc-macro crate this is a `#[proc_macro]` function. The example is run as a
 /// doctest, which cannot define a proc macro: it has no attribute, and `proc_macro`
@@ -113,10 +114,6 @@ impl Input {
 /// assert!(run(syn::parse_quote! { [t!, cb!] REST }).contains("compile_error"));
 /// assert!(run(syn::parse_quote! { [t!] a::S! => [] { struct S; } REST }).contains("compile_error"));
 /// ```
-///
-/// The macro `transformer!` (`announce::helper::transformer! { pub fn name(entry) { .. } }`)
-/// does the same and defines the `#[proc_macro]` function too. It is kept for
-/// compatibility; write the function above instead.
 pub fn transformer(input: TokenStream, f: impl FnOnce(Entry) -> Result<Entry>) -> TokenStream {
     let run = || -> Result<TokenStream> {
         let input: Input = syn::parse2(input)?;
@@ -131,69 +128,6 @@ pub fn transformer(input: TokenStream, f: impl FnOnce(Entry) -> Result<Entry>) -
     run().unwrap_or_else(|e| e.to_compile_error())
 }
 
-/// Defines a transformer: the same as the function [`transformer()`], in the form
-/// of a macro.
-///
-/// **Kept for compatibility; prefer the function [`transformer()`]**, called from a
-/// `#[proc_macro]` function you write yourself. This macro is a thin wrapper that
-/// defines that function: the body gets the newest entry as an [`Entry`] (as `entry`,
-/// by value, mutable) and returns `syn::Result<Entry>`.
-///
-/// ```ignore
-/// announce::helper::transformer! {
-///     /// Drops non-`pub` fields and lists the kept ones in META.
-///     pub fn public_fields(entry) {
-///         let mut item: syn::ItemStruct = syn::parse2(entry.item.clone())?;
-///         // ..
-///         entry.item = quote::quote!(#item);
-///         entry.meta.push(syn::parse_quote!(fields(a, c)));
-///         Ok(entry)
-///     }
-/// }
-/// ```
-///
-/// is the same as
-///
-/// ```
-/// # use announce_core as announce;
-/// # use proc_macro2 as proc_macro; // a doctest cannot define a `#[proc_macro]`
-/// # use template_quote as quote;
-/// /// Drops non-`pub` fields and lists the kept ones in META.
-/// pub fn public_fields(ts: proc_macro::TokenStream) -> proc_macro::TokenStream {
-///     announce::helper::transformer(ts.into(), |mut entry| {
-///         let mut item: syn::ItemStruct = syn::parse2(entry.item.clone())?;
-///         // ..
-///         entry.item = quote::quote!(#item);
-///         entry.meta.push(syn::parse_quote!(fields(a, c)));
-///         Ok(entry)
-///     })
-///     .into()
-/// }
-/// #
-/// # let out = public_fields(syn::parse_quote! { [t!, cb!] a::S! => [] { struct S; } REST });
-/// # let out = out.to_string();
-/// # assert!(out.starts_with("cb !") && out.contains("fields (a , c)"), "{}", out);
-/// ```
-#[doc(hidden)]
-#[macro_export]
-macro_rules! transformer {
-    ($(#[$m:meta])* $vis:vis fn $name:ident ($entry:ident) $body:block) => {
-        $(#[$m])*
-        #[proc_macro]
-        $vis fn $name(__announce_ts: ::proc_macro::TokenStream) -> ::proc_macro::TokenStream {
-            ::core::convert::Into::into($crate::helper::transformer(
-                ::core::convert::Into::into(__announce_ts),
-                |__announce_entry: $crate::helper::Entry|
-                 -> $crate::helper::__private::syn::Result<$crate::helper::Entry> {
-                    #[allow(unused_mut)]
-                    let mut $entry: $crate::helper::Entry = __announce_entry;
-                    $body
-                },
-            ))
-        }
-    };
-}
-
 /// Strips an item down to its signatures. This is what the
 /// [`signature_only!`] transformer does, and custom transformers can use it too.
 /// That macro lists the rules: function bodies are replaced with
@@ -203,16 +137,9 @@ macro_rules! transformer {
 /// [`signature_only!`]: https://docs.rs/announce/latest/announce/macro.signature_only.html
 pub fn signature_only(item: &mut Item) {
     fn returns_impl(sig: &syn::Signature) -> bool {
-        fn has_impl(ts: TokenStream) -> bool {
-            ts.into_iter().any(|tt| match tt {
-                proc_macro2::TokenTree::Ident(i) => i == "impl",
-                proc_macro2::TokenTree::Group(g) => has_impl(g.stream()),
-                _ => false,
-            })
-        }
         match &sig.output {
             syn::ReturnType::Default => false,
-            syn::ReturnType::Type(_, ty) => has_impl(quote!(#ty)),
+            syn::ReturnType::Type(_, ty) => contains_ident(quote!(#ty), "impl"),
         }
     }
     fn placeholder() -> syn::Block {
@@ -251,5 +178,49 @@ pub fn signature_only(item: &mut Item) {
             }
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn squash(ts: impl template_quote::ToTokens) -> String {
+        ts.to_token_stream()
+            .to_string()
+            .split_whitespace()
+            .collect()
+    }
+
+    #[test]
+    fn newest_is_the_first_entry_and_forward_transformed_replaces_it() {
+        let input: Input = syn::parse_quote! {
+            [t!, cb!] b::T! => [] { struct T; } a::S! => [] { struct S; } REST
+        };
+        assert_eq!(squash(&input.newest().unwrap().item), "structT;");
+        let mut entry = input.newest().unwrap().clone();
+        entry.meta.push(syn::parse_quote!(seen));
+        let out = squash(input.forward_transformed(entry).unwrap());
+        // The next element is called, with the newest entry rewritten and the others, and the
+        // rest, as they were.
+        assert!(out.starts_with("cb!{"), "{}", out);
+        assert!(out.contains("b::T!=>[seen]{structT;}"), "{}", out);
+        assert!(out.contains("a::S!=>[]{structS;}"), "{}", out);
+        assert!(out.ends_with("REST}"), "{}", out);
+    }
+
+    #[test]
+    fn forward_transformed_needs_an_entry_and_a_next_element() {
+        // The entry to put in, from an input that has one.
+        let last: Input = syn::parse_quote! { [t!] a::S! => [] { struct S; } REST };
+        let entry = last.newest().unwrap().clone();
+        // An input without an entry: nothing to transform.
+        let no_entry: Input = syn::parse_quote! { [t!, cb!] REST };
+        assert!(no_entry.newest().is_none());
+        let err = no_entry.forward_transformed(entry.clone()).unwrap_err();
+        assert!(err.to_string().contains("must come after"), "{}", err);
+        // The transformer is the last element of the list: nothing to forward to.
+        let err = last.forward_transformed(entry).unwrap_err();
+        assert!(err.to_string().contains("cannot be the last"), "{}", err);
     }
 }

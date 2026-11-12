@@ -13,6 +13,8 @@
 //! trampoline sends, and the functions [`helper::callback()`] and
 //! [`helper::transformer()`].
 
+#![warn(unreachable_pub)]
+
 mod cratepath;
 mod finish;
 mod generate;
@@ -20,25 +22,23 @@ pub mod helper;
 mod leak;
 mod options;
 mod runner;
+mod same_context;
 mod scan;
 mod timing;
+mod tokens;
 
 use crate::helper::OwnedAttrs;
 use proc_macro2::{Ident, Span, TokenStream};
-use std::sync::atomic::{AtomicU64, Ordering};
 use template_quote::{quote, ToTokens};
 
-pub use finish::{finish, try_finish};
-pub use generate::SINGLE_COPY_THRESHOLD;
 pub use options::{Check, Layout, Options};
 
-fn random_u64() -> u64 {
-    use std::hash::{BuildHasher, Hasher};
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-    h.write_u64(COUNTER.fetch_add(1, Ordering::Relaxed));
-    h.finish()
-}
+// The bodies of the hidden macros of announce-macros (`finish!`, `same_context_impl!`). A
+// proc-macro crate cannot export functions, so they live here; they are not part of the API.
+#[doc(hidden)]
+pub use finish::{finish, try_finish};
+#[doc(hidden)]
+pub use same_context::{same_context, try_same_context};
 
 /// Does what `#[announce(attr)]` does to `item`.
 ///
@@ -53,8 +53,8 @@ fn random_u64() -> u64 {
 /// With checks (`my_lib::check`) the result is not the item yet: it is the
 /// call of the first check, with the query that asks every check which
 /// attributes it owns. The last element of the query is the hidden macro
-/// `finish!` of the `announce` crate (`<crate path>::__private::finish!`, see
-/// [`finish()`]), which expands to what is described above. See [`helper::attrs`]
+/// `finish!` of the `announce` crate (`<crate path>::__private::finish!`), which expands to
+/// what is described above. See [`helper::attrs`]
 /// for the protocol.
 ///
 /// A returned error is a syntax or type-context error of the same kind as
@@ -94,7 +94,7 @@ pub fn try_announce(attr: TokenStream, item: TokenStream) -> syn::Result<TokenSt
     t.subject(|| format!("{:?} {}", head.kind, head.ident));
     t.step("scan");
     let attr = opts.to_token_stream();
-    let random = random_u64();
+    let random = tokens::random_u64();
     // The query of the checks, which ends with the announcement (`finish`), or the
     // announcement.
     let out = if opts.checks.is_empty() {
@@ -148,7 +148,7 @@ pub(crate) fn capture_output(
 ) -> TokenStream {
     let krate = opts.krate();
     let cap = Ident::new(
-        &format!("__AnnounceCap_{}", generate::hex(random)),
+        &format!("__AnnounceCap_{}", tokens::hex(random)),
         Span::call_site(),
     );
     let random_lit = syn::LitInt::new(&format!("{}u64", random), Span::call_site());

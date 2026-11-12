@@ -28,6 +28,7 @@
 //! The first group is written by `#[announce]` and is only read by `finish`. The
 //! `attrs(..)` groups are what the checks add.
 
+use crate::helper::attrs::META_NAME;
 use crate::helper::{OwnedAttrs, Query};
 use crate::options::{Check, Options};
 use proc_macro2::{Ident, Span, TokenStream};
@@ -103,7 +104,7 @@ impl Parse for State {
             let key: Ident = input
                 .parse()
                 .map_err(|e| syn::Error::new(e.span(), STATE_ERROR))?;
-            if key != "attrs" || !input.peek(syn::token::Paren) {
+            if key != META_NAME || !input.peek(syn::token::Paren) {
                 return Err(syn::Error::new(key.span(), STATE_ERROR));
             }
             let names;
@@ -132,16 +133,17 @@ impl Parse for State {
 /// or the item and the capture dummy. The item the compiler sees in the end has no
 /// attribute that a check owns; the payload and the checks do.
 ///
-/// A library does not call this: its query ends at the macro of the `announce`
-/// crate (`<crate path>::__private::finish!`, reached through the `crate = ..`
-/// option), which calls it. It is public with the rest of the machinery, to
-/// test or to wrap that macro. An error comes back as a `compile_error!`
+/// Not part of the API: it is the body of the hidden macro `finish!` of `announce-macros`. A
+/// library's query ends at that macro (`<crate path>::__private::finish!`, reached through the
+/// `crate = ..` option), which calls this. An error comes back as a `compile_error!`
 /// invocation; see [`try_finish`] for a [`syn::Error`].
+#[doc(hidden)]
 pub fn finish(input: TokenStream) -> TokenStream {
     try_finish(input).unwrap_or_else(|e| e.to_compile_error())
 }
 
-/// [`finish()`] with the error returned as a [`syn::Error`].
+/// [`finish()`] with the error returned as a [`syn::Error`]. Not part of the API.
+#[doc(hidden)]
 pub fn try_finish(input: TokenStream) -> Result<TokenStream> {
     let query: Query = syn::parse2(input).map_err(|e| {
         // A version that cannot be read has its own, clear error.

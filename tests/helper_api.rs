@@ -1,12 +1,9 @@
-//! Every public item of the former `announce-helper` crate is reachable as
-//! `announce::helper::*`, from a crate that does not depend on `announce-core`, which
-//! holds the code.
+//! The public items of `announce::helper` are reachable from a crate that does not depend on
+//! `announce-core`, which holds the code.
 //!
 //! The functions `callback` and `transformer` take and return `proc_macro2` streams, so
-//! they are called here directly. The macros `callback!` and `transformer!` of the same
-//! names (kept for compatibility) define `#[proc_macro]` functions, so they can only be
-//! expanded in a proc-macro crate. The subcrate `derive` (src/lib.rs) does that, also
-//! with `announce` as its only link to the code. Here their paths are resolved.
+//! they are called here directly. The subcrate `derive` (src/lib.rs) uses them to define
+//! `#[proc_macro]` functions, also with `announce` as its only link to the code.
 
 use announce::helper::{
     // Functions.
@@ -15,15 +12,10 @@ use announce::helper::{
     check_trait,
     check_type,
     format_prefix,
-    gensym,
     is_expression_position,
-    payload,
     redirect,
-    remove_attributes,
-    same_context,
     signature_only,
     transformer,
-    try_same_context,
     // Types.
     CheckCall,
     CheckInput,
@@ -40,16 +32,14 @@ use announce::helper::{
     ANNOUNCE_FORMAT,
 };
 // Modules.
-use announce::helper::{attrs, type_leak};
-// The names `callback` and `transformer` above are also the macros (defined with
-// `#[macro_export]` in `announce-core`, re-exported by `helper`): a function and a macro
-// of one name are in different namespaces, so one `use` imports both. The macros are not
-// expanded here (they emit `#[proc_macro]`); `callback!` and `transformer!` are tested in
-// the test files through the subcrate `derive`.
+use announce::helper::attrs;
+use announce::type_leak;
 
 use proc_macro2::TokenStream;
 use syn::parse::ParseStream;
+use syn::punctuated::Punctuated;
 use syn::visit_mut::VisitMut;
+use syn::Token;
 use template_quote::ToTokens;
 
 fn squash(ts: impl ToTokens) -> String {
@@ -71,7 +61,6 @@ fn input_entries_and_conts() {
     };
     assert!(is_expression_position(input.options.as_ref().unwrap()));
     assert!(input.has_option("other"));
-    assert_eq!(input.option_items().len(), 2);
     assert_eq!(squash(&input.rest), "RESTtokens");
     assert_eq!(
         input.rest_as::<TokenStream>().unwrap().to_string(),
@@ -79,12 +68,15 @@ fn input_entries_and_conts() {
     );
 
     let entry: &Entry = &input.entries[0];
-    assert!(entry.has_check("check"));
+    assert!(entry.find_meta("check").is_some());
     assert!(entry.mock().is_some());
     assert!(entry.owned_attrs().contains("my_lib"));
     assert!(entry.type_leak().unwrap().is_none());
     let meta: &Meta = entry.find_meta("info").unwrap();
-    assert_eq!(meta.name_values().unwrap().len(), 1);
+    let pairs = meta
+        .parse_args_with(Punctuated::<syn::MetaNameValue, Token![,]>::parse_terminated)
+        .unwrap();
+    assert_eq!(pairs.len(), 1);
     let args: TokenStream = meta
         .parse_args_with(|input: ParseStream| input.parse())
         .unwrap();
@@ -98,8 +90,7 @@ fn input_entries_and_conts() {
     assert_eq!(squash(a.to_token_stream()), "a::F!");
     let d = Cont::derive(syn::parse_quote!(a::D));
     assert_eq!(squash(d.path()), "a::D");
-    let mut list: ContList = [a.clone(), d].into_iter().collect();
-    list.name_dummies();
+    let list: ContList = [a.clone(), d].into_iter().collect();
     assert_eq!(list.0.len(), 2);
     assert!(input.entry_for(&a).is_some());
     let out = ContList(vec![a.clone()]).invoke(TokenStream::new());
@@ -120,11 +111,6 @@ fn input_entries_and_conts() {
     }
     assert!(!input.fetch(vec![missing]).is_empty());
     assert!(input.forward().is_some());
-    assert!(input.newest().is_some());
-    assert!(input.forward_transformed(input.entries[0].clone()).is_ok());
-
-    let id = gensym("__x_");
-    assert!(id.to_string().starts_with("__x_"));
 }
 
 #[test]
@@ -172,7 +158,6 @@ fn callback_and_transformer_run_closures() {
 fn derive_route() {
     let list = ContList(vec![Cont::derive(syn::parse_quote!(p::D))]);
     let invoked = list.invoke(TokenStream::new());
-    assert!(payload(invoked.clone()).is_some());
     assert!(redirect(invoked, &syn::parse_quote!(::x::Y)).is_some());
     assert!(redirect(TokenStream::new(), &syn::parse_quote!(::x::Y)).is_none());
 }
@@ -213,23 +198,16 @@ fn checks_and_attributes() {
         CheckCall::Run(i) => i,
         CheckCall::Query(_) => panic!("the check's own input"),
     };
-    let input = input.with_owned(OwnedAttrs::from_strs(&["x"]));
-    assert!(input.owned.contains("x"));
+    assert!(input.owned.is_empty());
 
     // The names, found and stripped, through both paths of the module.
-    let mut owned = OwnedAttrs::new();
-    assert!(owned.is_empty());
-    owned.extend(vec![syn::parse_quote!(my_lib)]);
+    let owned = attrs::OwnedAttrs::from_strs(&["my_lib"]);
+    assert!(!owned.is_empty());
     assert_eq!(owned.names().len(), 1);
-    owned.check_names().unwrap();
-    assert!(attrs::OwnedAttrs::parse_names(syn::parse_quote!(a, b)).is_ok());
     let mut item: syn::Item = syn::parse_quote! { struct S { #[my_lib(skip)] a: u8 } };
     assert_eq!(owned.find(&item).len(), 1);
     assert!(owned.owns(&owned.find(&item)[0]));
     assert!(owned.strip(&mut item).unwrap());
-    let mut item: syn::Item = syn::parse_quote! { #[a] struct S { #[b] x: u8 } };
-    assert!(attrs::remove_attributes(&mut item, |a| a.path().is_ident("b")).unwrap());
-    assert!(remove_attributes(&mut item, |a| a.path().is_ident("a")).unwrap());
 
     // The marker checks.
     let krate: syn::Path = syn::parse_quote!(::announce);
@@ -243,9 +221,6 @@ fn checks_and_attributes() {
 
 #[test]
 fn type_leak_and_transformers() {
-    // `helper::type_leak` is the crate that `announce::type_leak` is.
-    let _: announce::type_leak::Leaker = type_leak::Leaker::new();
-
     let item: syn::ItemStruct = syn::parse_quote! { pub struct S { a: Local, b: u8 } };
     let mut leaker = type_leak::Leaker::with_rule(type_leak::Rules::new().primitive());
     let context = leaker.intern_struct(&item);
@@ -284,49 +259,6 @@ fn type_leak_and_transformers() {
     let mut f: syn::Item = syn::parse_quote! { fn f() -> u8 { 1 } };
     signature_only(&mut f);
     assert!(!squash(&f).contains('1'));
-}
-
-#[test]
-fn same_context_checks_the_errors_of_a_table_and_accepts_them() {
-    // A table with an error of type-leak: the relative trait path `Base`.
-    let item: syn::ItemStruct = syn::parse_quote! { pub struct S<T: Base>(pub T); };
-    let mut leaker = type_leak::Leaker::new();
-    let context = leaker.intern_struct(&item);
-    let result = leaker.result();
-    assert_eq!(result.errors().len(), 1);
-    let projection = TypeLeak::projection_of(syn::parse_quote!(::my::R), 7);
-    let meta = TypeLeak::new(projection, context, result).meta();
-    let input = |next: &str| -> TokenStream {
-        let next: TokenStream = next.parse().unwrap();
-        syn::parse_quote! { ::announce, [sc!, #next] a::S! => [#meta] { #item } }
-    };
-
-    // The check, then the next element, which gets the table with the error accepted.
-    let out = same_context(input("cb!"));
-    let text = squash(&out);
-    assert!(text.starts_with("const_:()={"), "{}", text);
-    assert!(
-        text.contains("InModuleOf_S") && text.contains("cb!{"),
-        "{}",
-        text
-    );
-    let call = out.into_iter().last().unwrap();
-    let forwarded: Input = match call {
-        proc_macro2::TokenTree::Group(call) => syn::parse2(call.stream()).unwrap(),
-        other => panic!("the call of the next element, not {}", other),
-    };
-    let table = forwarded.entries[0].type_leak().unwrap().unwrap();
-    assert!(table.result.errors().is_empty());
-    assert_eq!(
-        squash(forwarded.entries[0].item_resolved().unwrap()),
-        squash(&item)
-    );
-
-    // `try_same_context` returns the error instead of a `compile_error!`.
-    assert!(try_same_context(input("cb!")).is_ok());
-    let err = try_same_context(syn::parse_quote! { ::announce [sc!] }).unwrap_err();
-    assert!(err.to_string().contains("expected `,`"), "{}", err);
-    assert!(squash(same_context(syn::parse_quote! { ::announce [sc!] })).contains("compile_error"));
 }
 
 #[test]

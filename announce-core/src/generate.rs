@@ -1,6 +1,8 @@
 use crate::helper::OwnedAttrs;
 use crate::options::{Layout, Options};
+use crate::scan::{MOD_FILE, UNSUPPORTED};
 use crate::timing::Timer;
+use crate::tokens::{contains_ident, hex};
 use proc_macro2::{Delimiter, Group, Ident, Literal, Punct, Spacing, Span, TokenStream, TokenTree};
 use syn::visit::Visit;
 use syn::visit_mut::VisitMut;
@@ -8,7 +10,7 @@ use syn::{Item, Result, Visibility};
 use template_quote::{quote, ToTokens};
 
 /// Name, visibility and kind check of a supported item.
-pub fn ident_vis(item: &Item) -> Result<(Ident, Visibility)> {
+pub(crate) fn ident_vis(item: &Item) -> Result<(Ident, Visibility)> {
     Ok(match item {
         Item::Struct(i) => (i.ident.clone(), i.vis.clone()),
         Item::Enum(i) => (i.ident.clone(), i.vis.clone()),
@@ -16,23 +18,9 @@ pub fn ident_vis(item: &Item) -> Result<(Ident, Visibility)> {
         Item::Trait(i) => (i.ident.clone(), i.vis.clone()),
         Item::Type(i) => (i.ident.clone(), i.vis.clone()),
         Item::Mod(i) if i.content.is_some() => (i.ident.clone(), i.vis.clone()),
-        Item::Mod(i) => {
-            return Err(syn::Error::new_spanned(
-                i,
-                "#[announce] supports only inline modules (`mod m { .. }`), not `mod m;`",
-            ))
-        }
-        other => {
-            return Err(syn::Error::new_spanned(
-                other,
-                "#[announce] supports struct, enum, union, trait, type alias and inline mod items",
-            ))
-        }
+        Item::Mod(i) => return Err(syn::Error::new_spanned(i, MOD_FILE)),
+        other => return Err(syn::Error::new_spanned(other, UNSUPPORTED)),
     })
-}
-
-pub fn hex(random: u64) -> String {
-    format!("{:016x}", random)
 }
 
 // ---------------------------------------------------------------------------
@@ -95,7 +83,7 @@ fn is_doc_string(a: &syn::Attribute) -> bool {
 ///
 /// `syn`'s `VisitMut` can change an attribute but not take it out of its list (the
 /// hook for that is recent), so an attribute is renamed here and dropped from
-/// the printed tokens later (see [`crate::helper::remove_attributes`], which does
+/// the printed tokens later (see [`crate::helper::attrs::remove_attributes`], which does
 /// the same and then parses the item again; this does not).
 struct Marker<'a> {
     keep_docs: bool,
@@ -136,7 +124,7 @@ impl VisitMut for Marker<'_> {
 
 /// The cfg-evaluated item, parsed once, with its attributes marked, and the
 /// tokens it prints.
-pub struct Prepared {
+pub(crate) struct Prepared {
     item: Item,
     /// The tokens of `item` (or the tokens it was parsed from, if nothing is
     /// marked), with the marks.
@@ -147,7 +135,7 @@ pub struct Prepared {
 /// Marks the attributes of `item` and prints it. `original` are the tokens
 /// that `item` was parsed from, used instead of the printed tree when nothing is
 /// marked.
-pub fn prepare(
+pub(crate) fn prepare(
     mut item: Item,
     original: Option<TokenStream>,
     opts: &Options,
@@ -394,21 +382,13 @@ struct Mentions {
     found: bool,
 }
 
-fn mentions_tokens(ts: TokenStream, word: &str) -> bool {
-    ts.into_iter().any(|tt| match tt {
-        TokenTree::Ident(i) => i == word,
-        TokenTree::Group(g) => mentions_tokens(g.stream(), word),
-        _ => false,
-    })
-}
-
 impl<'ast> Visit<'ast> for Mentions {
     fn visit_ident(&mut self, i: &'ast Ident) {
         self.found |= i == self.word;
     }
 
     fn visit_macro(&mut self, m: &'ast syn::Macro) {
-        self.found |= mentions_tokens(m.tokens.clone(), self.word);
+        self.found |= contains_ident(m.tokens.clone(), self.word);
         syn::visit::visit_macro(self, m);
     }
 
@@ -418,7 +398,7 @@ impl<'ast> Visit<'ast> for Mentions {
             return;
         }
         if let syn::Meta::List(l) = &a.meta {
-            self.found |= mentions_tokens(l.tokens.clone(), self.word);
+            self.found |= contains_ident(l.tokens.clone(), self.word);
         }
         syn::visit::visit_attribute(self, a);
     }
@@ -536,11 +516,11 @@ fn marker_impl(item: &Item, opts: &Options) -> TokenStream {
 }
 
 /// What the generated macro passes on: META and the (escaped) payload.
-pub struct Variant {
-    pub meta: TokenStream,
-    pub payload: TokenStream,
+pub(crate) struct Variant {
+    pub(crate) meta: TokenStream,
+    pub(crate) payload: TokenStream,
     /// The payload contains `$`, escaped as `$__dollar`.
-    pub needs_dollar: bool,
+    pub(crate) needs_dollar: bool,
 }
 
 /// Tokens (delimiters of a group counted) from which `layout = auto` holds the
@@ -552,7 +532,7 @@ pub struct Variant {
 /// once and takes three expansions (two through the derive route). The single
 /// copy has the smaller `.rmeta` from about 90 tokens; 300 weighs that against
 /// the expansions, which cost time and recursion depth on the calling side.
-pub const SINGLE_COPY_THRESHOLD: usize = 300;
+pub(crate) const SINGLE_COPY_THRESHOLD: usize = 300;
 
 /// Number of tokens in `ts`; a group counts its two delimiters and its contents.
 /// (The passes of [`run`] count the tokens they produce; this is the reference
@@ -821,7 +801,7 @@ fn arms(fallback: &Ident, plain: &Variant, single: bool) -> TokenStream {
 /// [`trampoline_with`]; this is its form for tokens that need no more than the
 /// escaping, which the tests use.)
 #[cfg(test)]
-pub fn trampoline(
+pub(crate) fn trampoline(
     ident: &Ident,
     vis: &Visibility,
     opts: &Options,
@@ -876,13 +856,7 @@ fn trampoline_with(
         .checks
         .iter()
         .chain(&opts.metas)
-        .map(|c| {
-            let p = &c.path;
-            match &c.args {
-                Some(a) => quote! { #p(#a) },
-                None => quote! { #p },
-            }
-        })
+        .map(|c| quote! { #c })
         .collect();
     if !owned.is_empty() {
         meta_items.push(quote! { #owned });
@@ -960,7 +934,7 @@ fn here_marker(opts: &Options, random: u64) -> TokenStream {
 /// (after its error), for the sentinel of the announcement (`runner::Sentinel`) to find: the
 /// impl, or a macro with the arm of the sentinel only. Without it the sentinel would report a
 /// second error, about what the first one has already said.
-pub fn sentinel_stub(
+pub(crate) fn sentinel_stub(
     sentinel: crate::runner::Sentinel,
     ident: &Ident,
     opts: &Options,
@@ -1000,7 +974,7 @@ fn emits_real_item(opts: &Options, owned: &OwnedAttrs) -> bool {
 /// would have emitted it. Without it the error would be followed by errors about
 /// the missing item.
 #[cfg(test)]
-pub fn real_item_on_error(item: Item, opts: &Options, owned: &OwnedAttrs) -> TokenStream {
+pub(crate) fn real_item_on_error(item: Item, opts: &Options, owned: &OwnedAttrs) -> TokenStream {
     if !emits_real_item(opts, owned) {
         return TokenStream::new();
     }
@@ -1008,7 +982,7 @@ pub fn real_item_on_error(item: Item, opts: &Options, owned: &OwnedAttrs) -> Tok
 }
 
 /// The real item, if `generate` emits it ([`emits_real_item`]).
-pub fn real_item(prep: &Prepared, opts: &Options, owned: &OwnedAttrs) -> TokenStream {
+pub(crate) fn real_item(prep: &Prepared, opts: &Options, owned: &OwnedAttrs) -> TokenStream {
     if emits_real_item(opts, owned) {
         compiled(prep)
     } else {
@@ -1028,7 +1002,7 @@ pub fn real_item(prep: &Prepared, opts: &Options, owned: &OwnedAttrs) -> TokenSt
 /// `opts.docs` is set; they get the same item. The copies that rustc compiles
 /// keep their docs, so rustdoc shows what the author wrote.
 #[cfg(test)]
-pub fn generate(
+pub(crate) fn generate(
     item: Item,
     opts: &Options,
     random: u64,
@@ -1191,13 +1165,6 @@ mod tests {
 
     fn dc(ts: TokenStream) -> String {
         squash(crate_to_dollar_crate(ts))
-    }
-
-    #[test]
-    fn hex_is_sixteen_lowercase_digits() {
-        assert_eq!(hex(0), "0000000000000000");
-        assert_eq!(hex(255), "00000000000000ff");
-        assert_eq!(hex(u64::MAX), "ffffffffffffffff");
     }
 
     #[test]

@@ -36,9 +36,9 @@
 //! without the prefix, as a check written by hand may forward it; another version
 //! (`@announce_format "2"`) is an error that names both versions.
 //!
-//! `finish!` reads the names, rejects a reserved one ([`OwnedAttrs::check_names`]),
-//! and expands to what `#[announce]` expands to without checks, except that the item
-//! it emits has no attribute of the owned names. The `META` of the trampoline lists
+//! `finish!` reads the names, rejects a reserved one (a name that rustc, a standard tool or
+//! announce uses), and expands to what `#[announce]` expands to without checks, except that
+//! the item it emits has no attribute of the owned names. The `META` of the trampoline lists
 //! the names in one element, `attrs(my_lib, other)`
 //! ([`Entry::owned_attrs`](crate::helper::Entry::owned_attrs)).
 //!
@@ -311,7 +311,7 @@ impl OwnedAttrs {
     }
 
     /// From identifiers; a repeated name is kept once, in the order of first use.
-    pub fn from_idents(names: impl IntoIterator<Item = Ident>) -> Self {
+    pub(crate) fn from_idents(names: impl IntoIterator<Item = Ident>) -> Self {
         let mut out = OwnedAttrs::new();
         out.extend(names);
         out
@@ -328,7 +328,7 @@ impl OwnedAttrs {
     }
 
     /// Adds names; a name that is already present is skipped.
-    pub fn extend(&mut self, names: impl IntoIterator<Item = Ident>) {
+    pub(crate) fn extend(&mut self, names: impl IntoIterator<Item = Ident>) {
         for n in names {
             if !self.contains(&n.unraw().to_string()) {
                 self.names.push(n);
@@ -391,7 +391,7 @@ impl OwnedAttrs {
     }
 
     /// An error at the first name that rustc, a standard tool or announce uses.
-    pub fn check_names(&self) -> Result<()> {
+    pub(crate) fn check_names(&self) -> Result<()> {
         for n in &self.names {
             if let Some(why) = reserved(&n.unraw().to_string()) {
                 return Err(syn::Error::new(
@@ -408,7 +408,7 @@ impl OwnedAttrs {
 
     /// Reads `attrs(a, b)` (the answer of a check and the META element): the
     /// tokens inside the parentheses are the names.
-    pub fn parse_names(tokens: TokenStream) -> Result<Self> {
+    pub(crate) fn parse_names(tokens: TokenStream) -> Result<Self> {
         let p: Punctuated<Ident, Token![,]> =
             syn::parse::Parser::parse2(Punctuated::parse_terminated, tokens)?;
         Ok(Self::from_idents(p))
@@ -436,16 +436,10 @@ const MARK: &str = "__announce_removed_attribute";
 /// `syn`'s `VisitMut` cannot take an attribute out of its list. So this renames
 /// each removed attribute to a mark, drops the marks from the printed tokens, and
 /// parses the item again.
-///
-/// ```
-/// # use announce_core as announce;
-/// let mut item: syn::Item = syn::parse_quote! { #[a] struct S { #[b] x: u8 } };
-/// let removed = announce::helper::remove_attributes(&mut item, |a| a.path().is_ident("b")).unwrap();
-/// assert!(removed);
-/// let out = template_quote::ToTokens::to_token_stream(&item).to_string();
-/// assert!(out.contains("# [a]") && !out.contains("# [b]"));
-/// ```
-pub fn remove_attributes(item: &mut Item, remove: impl FnMut(&Attribute) -> bool) -> Result<bool> {
+pub(crate) fn remove_attributes(
+    item: &mut Item,
+    remove: impl FnMut(&Attribute) -> bool,
+) -> Result<bool> {
     struct V<F>(F, bool);
     impl<F: FnMut(&Attribute) -> bool> VisitMut for V<F> {
         fn visit_attribute_mut(&mut self, a: &mut Attribute) {
@@ -755,6 +749,38 @@ mod tests {
         // Nothing to strip: the item is not touched.
         assert!(!owned.strip(&mut it).unwrap());
         assert!(!OwnedAttrs::new().strip(&mut it).unwrap());
+    }
+
+    #[test]
+    fn remove_attributes_removes_what_the_closure_picks_and_says_so() {
+        let mut item: syn::Item = syn::parse_quote! { #[a] struct S { #[b] x: u8 } };
+        assert!(remove_attributes(&mut item, |a| a.path().is_ident("b")).unwrap());
+        assert_eq!(s(&item), "#[a]structS{x:u8}");
+        // Nothing matches any more: the item is not touched, and the answer is `false`.
+        assert!(!remove_attributes(&mut item, |a| a.path().is_ident("b")).unwrap());
+        assert_eq!(s(&item), "#[a]structS{x:u8}");
+        // The outer attribute goes too, and the closure sees each attribute once.
+        let mut seen = 0;
+        assert!(remove_attributes(&mut item, |a| {
+            seen += 1;
+            a.path().is_ident("a")
+        })
+        .unwrap());
+        assert_eq!(seen, 1);
+        assert_eq!(s(&item), "structS{x:u8}");
+    }
+
+    #[test]
+    fn extend_adds_the_names_that_are_new() {
+        let mut o = OwnedAttrs::new();
+        assert!(o.is_empty());
+        o.extend(vec![syn::parse_quote!(my_lib), syn::parse_quote!(other)]);
+        // A repeated name, also a raw one, is skipped.
+        o.extend(vec![syn::parse_quote!(my_lib), syn::parse_quote!(r#other)]);
+        assert_eq!(o.names().len(), 2);
+        assert_eq!(s(&o), "attrs(my_lib,other)");
+        assert_eq!(OwnedAttrs::from_idents(o.names().iter().cloned()), o);
+        o.check_names().unwrap();
     }
 
     #[test]

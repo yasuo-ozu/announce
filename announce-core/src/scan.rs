@@ -26,16 +26,20 @@ pub(crate) enum Kind {
 /// What the scan of an item found.
 #[derive(Clone, Debug)]
 pub(crate) struct Head {
-    pub kind: Kind,
-    pub ident: Ident,
+    pub(crate) kind: Kind,
+    pub(crate) ident: Ident,
     /// A `<` follows the name: the item has generic parameters (lifetimes included).
-    pub generic: bool,
+    pub(crate) generic: bool,
 }
 
-const UNSUPPORTED: &str =
+/// The error for an item of another kind. `generate::ident_vis` reports it as well, for an item
+/// that has been parsed.
+pub(crate) const UNSUPPORTED: &str =
     "#[announce] supports struct, enum, union, trait, type alias and inline mod items";
 
-const MOD_FILE: &str = "#[announce] supports only inline modules (`mod m { .. }`), not `mod m;`";
+/// The error for `mod m;`. `generate::ident_vis` reports it as well.
+pub(crate) const MOD_FILE: &str =
+    "#[announce] supports only inline modules (`mod m { .. }`), not `mod m;`";
 
 /// The top-level tokens of a stream, with the contents of the groups that have
 /// no delimiter (`$item`, `$vis` fragments of a `macro_rules!` that calls
@@ -170,27 +174,27 @@ pub(crate) fn head(tokens: &TokenStream) -> syn::Result<Head> {
 #[derive(Clone, Debug)]
 pub(crate) struct OuterAttr {
     /// Index of the `#` in [`Outer::tts`]; the bracket group follows it.
-    pub at: usize,
+    pub(crate) at: usize,
     /// The path starts with `::`.
-    pub leading_colon: bool,
+    pub(crate) leading_colon: bool,
     /// The segments of the path (`x::y::announce`). Empty if the attribute does not
     /// have the form `path`, `path(..)`, `path[..]`, `path{..}` or `path = ..`.
-    pub segments: Vec<Ident>,
+    pub(crate) segments: Vec<Ident>,
     /// The tokens inside the brackets, and how many of them are the path.
     inner: Vec<TokenTree>,
     path_len: usize,
     /// The delimited group after the path, if there is one.
-    pub args: Option<Group>,
+    pub(crate) args: Option<Group>,
 }
 
 impl OuterAttr {
     /// The path is just `name`.
-    pub fn is_bare(&self, name: &str) -> bool {
+    pub(crate) fn is_bare(&self, name: &str) -> bool {
         !self.leading_colon && self.segments.len() == 1 && self.segments[0] == name
     }
 
     /// The first segment of the path is one of `owned` (see `OwnedAttrs::owns`).
-    pub fn is_owned_by(&self, owned: &crate::helper::OwnedAttrs) -> bool {
+    pub(crate) fn is_owned_by(&self, owned: &crate::helper::OwnedAttrs) -> bool {
         !self.leading_colon
             && self.segments.first().map_or(false, |s| {
                 owned.contains(s.to_string().trim_start_matches("r#"))
@@ -199,7 +203,7 @@ impl OuterAttr {
 
     /// The tokens inside the brackets with the arguments replaced: the path, then
     /// `(args)` if `args` is not empty.
-    pub fn with_args(&self, args: TokenStream) -> TokenStream {
+    pub(crate) fn with_args(&self, args: TokenStream) -> TokenStream {
         let mut out: TokenStream = self.inner[..self.path_len].iter().cloned().collect();
         if !args.is_empty() {
             out.extend([TokenTree::Group(Group::new(Delimiter::Parenthesis, args))]);
@@ -212,13 +216,13 @@ impl OuterAttr {
 pub(crate) struct Outer {
     /// All the top-level tokens of the item (a group without delimiters is read in
     /// place). The attributes come first: `#` and `[..]`, one after the other.
-    pub tts: Vec<TokenTree>,
-    pub attrs: Vec<OuterAttr>,
+    pub(crate) tts: Vec<TokenTree>,
+    pub(crate) attrs: Vec<OuterAttr>,
 }
 
 impl Outer {
     /// The index in `tts` where the attributes end.
-    pub fn attrs_end(&self) -> usize {
+    pub(crate) fn attrs_end(&self) -> usize {
         self.attrs.last().map_or(0, |a| a.at + 2)
     }
 }
