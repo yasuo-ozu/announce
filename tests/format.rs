@@ -2,7 +2,7 @@
 //! next element of a chain starts with it, so that a macro of yours can detect that
 //! announce called it. A call written by hand needs no prefix.
 //!
-//! The documented form is in `announce::helper::Input` (the wire format).
+//! The documented form is in `announce::format` (the wire format).
 
 use announce_tests::derive::{format_report, public_fields, start};
 

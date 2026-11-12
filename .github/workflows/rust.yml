@@ -47,7 +47,7 @@ jobs:
       run: cargo fmt --all --check
 
   msrv:
-    # 1.57: announce, announce-core (with announce::helper), announce-macros,
+    # 1.57: announce, announce-core (with announce::format), announce-macros,
     # announce-std, announce without its default feature; 1.59: the whole workspace
     # (a `repeater` needs 1.59), without the UI tests, whose texts are those of a
     # current rustc;

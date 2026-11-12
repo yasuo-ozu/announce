@@ -15,7 +15,7 @@
 //!
 //! An entry without a `type_leak(..)`, or without errors in it, passes through unchanged.
 
-use crate::helper::{is_expression_position, Entry, Input, TypeLeak};
+use crate::format::{is_expression_position, Entry, Input, TypeLeak};
 use proc_macro2::{Delimiter, Group, Ident, Literal, Span, TokenStream, TokenTree};
 use syn::ext::IdentExt;
 use syn::parse::{ParseStream, Parser};
@@ -38,8 +38,8 @@ use type_leak::{ErrorItem, LeakerResult, Reason};
 /// # let mut leaker = type_leak::Leaker::new();
 /// # let item: syn::ItemStruct = syn::parse_quote! { struct S<T: Base>(T); };
 /// # let context = leaker.intern_struct(&item);
-/// # let projection = announce::helper::TypeLeak::projection_of(syn::parse_quote!(crate::R), 7);
-/// # let meta = announce::helper::TypeLeak::new(projection, context, leaker.result()).meta();
+/// # let projection = announce::format::TypeLeak::projection_of(syn::parse_quote!(crate::R), 7);
+/// # let meta = announce::format::TypeLeak::new(projection, context, leaker.result()).meta();
 /// let input: proc_macro2::TokenStream = syn::parse_quote! {
 ///     ::announce, [sc!, cb!] a::S! => [#meta] { struct S<T: Base>(T); }
 /// };

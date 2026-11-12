@@ -1,11 +1,11 @@
 //! Small helpers on token streams and on the random ids of an announcement, shared by the
-//! generation side and by [`helper`](crate::helper).
+//! generation side and by [`format`](mod@crate::format).
 
-use proc_macro2::{Group, Span, TokenStream, TokenTree};
+use proc_macro2::{Group, Ident, Span, TokenStream, TokenTree};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// A random id, unique within the process: the `RANDOM` of an announcement, and what
-/// [`gensym`](crate::helper::gensym) makes its identifiers of. Write it with [`hex`].
+/// [`gensym`] makes its identifiers of. Write it with [`hex`].
 pub(crate) fn random_u64() -> u64 {
     use std::hash::{BuildHasher, Hasher};
     static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -17,6 +17,14 @@ pub(crate) fn random_u64() -> u64 {
 /// An id as 16 hex digits, the suffix of the generated names.
 pub(crate) fn hex(random: u64) -> String {
     format!("{:016x}", random)
+}
+
+/// A random identifier `<prefix><16 hex digits>`, unique within the process.
+pub(crate) fn gensym(prefix: &str) -> Ident {
+    Ident::new(
+        &format!("{}{}", prefix, hex(random_u64())),
+        Span::call_site(),
+    )
 }
 
 /// The tokens with this span, but for `$crate` (its span is what tells the crate it names).
@@ -76,5 +84,18 @@ mod tests {
         assert_eq!(hex(0), "0000000000000000");
         assert_eq!(hex(255), "00000000000000ff");
         assert_eq!(hex(u64::MAX), "ffffffffffffffff");
+    }
+
+    #[test]
+    fn gensym_makes_a_fresh_identifier_with_the_prefix() {
+        let (a, b) = (gensym("__x_"), gensym("__x_"));
+        for id in [&a, &b] {
+            // The prefix and 16 hex digits.
+            let text = id.to_string();
+            assert!(text.starts_with("__x_"), "{}", text);
+            assert!(text["__x_".len()..].chars().all(|c| c.is_ascii_hexdigit()));
+            assert_eq!(text.len(), "__x_".len() + 16, "{}", text);
+        }
+        assert_ne!(a, b);
     }
 }

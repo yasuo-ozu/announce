@@ -14,7 +14,7 @@
   the parts as written. Items without errors pass through unchanged. The check is a `const _` item:
   put it beside an `impl`, not in it. A definition with a `repeater` and errors in its table also
   gets a private marker next to it, which only its module sees.
-- `announce::helper::Entry::item_resolved()`, the item as a callback emits it: rewritten through
+- `announce::format::Entry::item_resolved()`, the item as a callback emits it: rewritten through
   the table of its `type_leak(..)` (an error for the errors of type-leak that remain), or as
   written where it has none.
 - `#[announce]` emits type-leak's check (`Leaker::assertions()`) that the primitive names a
@@ -75,7 +75,7 @@
   it had `ID: u64` and `NTH: usize`. The impls of `#[announce]` write it; a repeater from
   `define_repeater!` of 0.2 must be defined again, and a callback that wrote `Repeater<ARGS, ID,
   NTH>` by hand must use `type_leak::Projection::of` or `Referrer::visitor`.
-- Breaking: `announce::helper::TypeLeak` is the parsed `type_leak(..)` META. It has the fields
+- Breaking: `announce::format::TypeLeak` is the parsed `type_leak(..)` META. It has the fields
   `projection: Projection` (the repeater and the `id`, for the marker `()`; not an `Option`: a
   `type_leak(..)` element always has a `repeater` and an `id`), `context: ContextId` and
   `result: LeakerResult`, and `TypeLeak::new(projection, context, result)`,
@@ -122,17 +122,25 @@
   `type_leak(..)` META element instead (`Entry::type_leak()` is unchanged).
 - Breaking: `KvArgs` and `Meta::kv()` are removed. Parse `key = value` args with your own
   `syn::parse::Parse` impl, through `Meta::parse_args_with`.
-- Breaking: `announce::machinery::Check` is now another name for `announce::helper::Meta`: one
+- Breaking: `announce::machinery::Check` is now another name for `announce::format::Meta`: one
   type for a check or `meta = ..` entry of `#[announce(..)]` and for an element of `META`. It has
   the same fields (`path`, `args`) and the same `ToTokens` as before. As they are one type, a trait
   cannot be implemented for both.
+- Breaking: `announce::helper` is gone. `announce::format` has `ANNOUNCE_FORMAT`,
+  `format_prefix`, `Input`, `Gather`, `Entry`, `Meta`, `OwnedAttrs`, `Cont`, `ContList`,
+  `TypeLeak`, `callback`, `redirect` and `is_expression_position`, and the description of the
+  wire format, which was in the docs of `announce::helper::Input`. `announce::check` has `check`,
+  `CheckInput`, `Query`, `CheckCall`, `check_type` and `check_trait`, with the docs of the
+  attribute query (`announce::helper::attrs`, which is gone). `announce::transform` has
+  `transformer` and `signature_only`.
 
 ### Removed
 
 - `announce::helper::callback!` and `transformer!`, the macros that kept 0.1 working, and
-  `announce::helper::__private`, which only they used. Call the functions `callback` and
-  `transformer` from a `#[proc_macro]` function you write.
-- `announce::helper::Entry::has_check` (use `find_meta(name).is_some()`) and
+  `announce::helper::__private`, which only they used. Call the functions
+  `announce::format::callback` and `announce::transform::transformer` from a `#[proc_macro]`
+  function you write.
+- `announce::format::Entry::has_check` (use `find_meta(name).is_some()`) and
   `Meta::name_values` (use `parse_args_with` with your own parser).
 - `announce::helper::type_leak`. Use `announce::type_leak` (a crate that depends on
   `announce-core` alone adds `type-leak` itself).

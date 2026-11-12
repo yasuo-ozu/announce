@@ -66,7 +66,7 @@ assert_eq!(CALLER, "announce");
 ```
 
 The prefix is part of the
-[wire format](https://docs.rs/announce/latest/announce/helper/struct.Input.html#the-wire-format).
+[wire format](https://docs.rs/announce/latest/announce/format/index.html).
 An item and a macro built with different, incompatible versions of announce stop with
 one error that names both versions.
 
@@ -107,12 +107,18 @@ All options of `#[announce(..)]` are in the
 In `announce`:
 
 - `#[announce]` and the trait `Announce` define announced items.
-- [`announce::helper`](https://docs.rs/announce/latest/announce/helper/index.html)
-  writes callbacks and checks, starts chains and redirects derives.
+- [`announce::format`](https://docs.rs/announce/latest/announce/format/index.html)
+  describes the wire format, and has the types that parse it and the functions that write
+  callbacks, start chains and redirect derives.
+- [`announce::check`](https://docs.rs/announce/latest/announce/check/index.html)
+  writes checks, and
+  [`announce::transform`](https://docs.rs/announce/latest/announce/transform/index.html)
+  writes transformers.
 - [`announce::machinery`](https://docs.rs/announce/latest/announce/machinery/index.html)
   announces items that your own proc macro builds.
-- `helper`, `machinery` and `type_leak` need the feature `proc-macro-api`, on by default; a
-  `#![no_std]` crate that only defines items uses `default-features = false`.
+- `format`, `check`, `transform`, `machinery` and `type_leak` need the feature
+  `proc-macro-api`, on by default; a `#![no_std]` crate that only defines items uses
+  `default-features = false`.
 
 `announce-core` and `announce-macros` are internal; depend on `announce`.
 Minimum Rust version: 1.57.

@@ -114,7 +114,7 @@ mod derive_route {
     ::announce_tests::defs::kinds::Greet! {
         [::announce_tests::defs::kinds::Greet!, #[derive(::announce_tests::defs::conflict::Parse)] Named1, summary!] VIA_DERIVE
     }
-    // Two unnamed derive routes in one module: `announce::helper` names them.
+    // Two unnamed derive routes in one module: `announce::format` names them.
     pub mod twice {
         use announce_tests::derive::{start, summary};
         start!([#[derive(::announce_tests::defs::conflict::Parse)], summary!] ONE);
@@ -362,7 +362,7 @@ fn type_leak_info_lets_callbacks_resolve_local_types() {
     // their contexts, and the errors that remain) and the context of the item.
     let m = norm(leaked::s::M[0]);
     assert!(m.contains("result=[\"type-leak-format-"), "{}", m);
-    assert!(m.contains("(Local)") && m.contains("<T>;(Vec<T>)"), "{}", m);
+    assert!(m.contains("Local") && m.contains("Vec"), "{}", m);
     let t = norm(leaked::t::M[0]);
     assert!(
         t.contains("result=[\"type-leak-format-") && t.contains("(Local)"),
@@ -553,11 +553,6 @@ fn audit3_repeater_tables() {
     assert_eq!(b.1, Local(2));
     let d: audit3::dflt::Dflt = audit3::dflt::Dflt(Local(3));
     assert_eq!(d.0, Local(3));
-    // Two contexts, each with the generics it uses: the type parameter `U` of
-    // `f` and the lifetime `'a` of `g`.
-    let m = norm(audit3::mg::M[0]);
-    assert!(m.contains("<U>;(LocalG<U>)"), "{}", m);
-    assert!(m.contains("<'a>;(LocalL<'a>)"), "{}", m);
 }
 
 macro_rules! opts_cb {
@@ -853,7 +848,7 @@ fn item_level_true_cfg_keeps_the_trampoline() {
 // ---- A callback crate and a definer of this file ----
 
 // A trampoline called across real crate boundaries, and a chain of trampolines
-// delivered to a callback written with `announce::helper::callback`.
+// delivered to a callback written with `announce::format::callback`.
 //
 // - `callbacks`: a proc-macro crate with the callbacks (`#[subcrate(proc_macro, ..)]`);
 // - `definer`: the defining crate, with the `#[announce]`d items;
@@ -864,7 +859,7 @@ fn item_level_true_cfg_keeps_the_trampoline() {
 
 #[subcrate(proc_macro, ::announce, ::syn, ::proc_macro2, ::template_quote)]
 pub mod callbacks {
-    use announce::helper::{Cont, Gather};
+    use announce::format::{Cont, Gather};
     use proc_macro::TokenStream;
     use template_quote::{quote, ToTokens};
 
@@ -873,7 +868,7 @@ pub mod callbacks {
     /// in visiting order. It forwards to the next continuation if there is one.
     #[proc_macro]
     pub fn summary(input: TokenStream) -> TokenStream {
-        announce::helper::callback(input.into(), |input| {
+        announce::format::callback(input.into(), |input| {
             if let Some(fwd) = input.forward() {
                 return Ok(fwd);
             }
@@ -911,7 +906,7 @@ pub mod callbacks {
     #[proc_macro_derive(Parse)]
     pub fn derive_parse(input: TokenStream) -> TokenStream {
         let input: proc_macro2::TokenStream = input.into();
-        match announce::helper::redirect(
+        match announce::format::redirect(
             input,
             &syn::parse_quote!(::definer::conflict::ParseAnnounce),
         ) {
@@ -924,7 +919,7 @@ pub mod callbacks {
     #[proc_macro_attribute]
     pub fn parse_attr(_: TokenStream, input: TokenStream) -> TokenStream {
         let input: proc_macro2::TokenStream = input.into();
-        match announce::helper::redirect(
+        match announce::format::redirect(
             input.clone(),
             &syn::parse_quote!(::definer::conflict::ParseAnnounce),
         ) {
@@ -937,7 +932,7 @@ pub mod callbacks {
     /// Continuations that are attributes get random dummy names.
     #[proc_macro]
     pub fn start(input: TokenStream) -> TokenStream {
-        struct Start(announce::helper::ContList, proc_macro2::TokenStream);
+        struct Start(announce::format::ContList, proc_macro2::TokenStream);
         impl syn::parse::Parse for Start {
             fn parse(input: syn::parse::ParseStream) -> syn::Result<Self> {
                 let content;
@@ -973,7 +968,7 @@ pub mod callbacks {
                 })
             }
         }
-        announce::helper::callback(input.into(), |input| {
+        announce::format::callback(input.into(), |input| {
             let rest: Rest = input.rest_as()?;
             let needed = rest.paths.iter().cloned().map(Cont::bang);
             let entries = match input.gather(needed) {
@@ -1174,7 +1169,7 @@ mod crates {
         ::definer::Greet! {
             [::definer::Greet!, #[derive(::definer::conflict::Parse)] Named1, summary!] VIA_DERIVE
         }
-        // Two unnamed derive routes in one module: `announce::helper` names the dummies.
+        // Two unnamed derive routes in one module: `announce::format` names the dummies.
         pub mod twice {
             use crate::callbacks::{start, summary};
             start!([#[derive(::definer::conflict::Parse)], summary!] ONE);

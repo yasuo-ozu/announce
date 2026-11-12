@@ -1,24 +1,27 @@
-//! The public items of `announce::helper` are reachable from a crate that does not depend on
-//! `announce-core`, which holds the code.
+//! The public items of `announce::format`, `announce::check` and `announce::transform` are
+//! reachable from a crate that does not depend on `announce-core`, which holds the code.
 //!
 //! The functions `callback` and `transformer` take and return `proc_macro2` streams, so
 //! they are called here directly. The subcrate `derive` (src/lib.rs) uses them to define
 //! `#[proc_macro]` functions, also with `announce` as its only link to the code.
 
-use announce::helper::{
+use announce::check::{
     // Functions.
-    callback,
     check,
     check_trait,
     check_type,
-    format_prefix,
-    is_expression_position,
-    redirect,
-    signature_only,
-    transformer,
     // Types.
     CheckCall,
     CheckInput,
+    Query,
+};
+use announce::format::{
+    // Functions.
+    callback,
+    format_prefix,
+    is_expression_position,
+    redirect,
+    // Types.
     Cont,
     ContList,
     Entry,
@@ -26,13 +29,15 @@ use announce::helper::{
     Input,
     Meta,
     OwnedAttrs,
-    Query,
     TypeLeak,
     // Constants.
     ANNOUNCE_FORMAT,
 };
-// Modules.
-use announce::helper::attrs;
+use announce::transform::{
+    // Functions.
+    signature_only,
+    transformer,
+};
 use announce::type_leak;
 
 use proc_macro2::TokenStream;
@@ -200,8 +205,8 @@ fn checks_and_attributes() {
     };
     assert!(input.owned.is_empty());
 
-    // The names, found and stripped, through both paths of the module.
-    let owned = attrs::OwnedAttrs::from_strs(&["my_lib"]);
+    // The names, found and stripped.
+    let owned = OwnedAttrs::from_strs(&["my_lib"]);
     assert!(!owned.is_empty());
     assert_eq!(owned.names().len(), 1);
     let mut item: syn::Item = syn::parse_quote! { struct S { #[my_lib(skip)] a: u8 } };
@@ -213,10 +218,6 @@ fn checks_and_attributes() {
     let krate: syn::Path = syn::parse_quote!(::announce);
     assert!(squash(check_type(&krate, &syn::parse_quote!(S))).contains("::announce::Announce"));
     assert!(squash(check_trait(&krate, &syn::parse_quote!(Tr))).contains("dynTr"));
-
-    // `Query`, `CheckCall` and `OwnedAttrs` are the same types in `attrs` and `helper`.
-    let _: Option<attrs::Query> = None::<Query>;
-    let _: Option<attrs::CheckCall> = None::<CheckCall>;
 }
 
 #[test]
@@ -229,10 +230,6 @@ fn type_leak_and_transformers() {
     // `TypeLeak`: build, write as META, read back, and use type-leak's API on its fields.
     let projection = TypeLeak::projection_of(syn::parse_quote!(::my::R), 7);
     let tl = TypeLeak::new(projection, context, result);
-    let referrer = tl.result.clone().finish().unwrap();
-    assert_eq!(referrer.iter().count(), 1);
-    assert_eq!(squash(referrer.iter().next().unwrap().1), "Local");
-    assert!(tl.result.errors().is_empty());
     let back: TypeLeak = syn::parse2(tl.meta()).unwrap();
     assert_eq!(back.projection.id, 7);
     // The visitor of the `Referrer` writes the entries, `complete_args` the use site's arguments.

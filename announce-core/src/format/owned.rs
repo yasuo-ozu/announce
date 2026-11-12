@@ -1,146 +1,14 @@
-//! Attributes that a check owns, and the query that collects them.
-//!
-//! A check can own attribute names. An announced item may then carry attributes with
-//! these names (`#[my_lib(skip)]`). `#[announce]` removes them from the item it
-//! emits, so rustc never sees them, and keeps them in the payload that callbacks
-//! receive. What the definer writes and gets is described in
-//! [`#[announce]`][announce-checks]. This page has the protocol between `#[announce]`
-//! and the checks, called the *query*, and the types that find and remove owned
-//! attributes.
-//!
-//! # The query
-//!
-//! `#[announce(a::check, b::check)]` does not emit the item at once. It calls the
-//! first check with a list of the calls to make. The list is headed by the macro
-//! being called, like the continuation lists of trampolines. It holds the checks in
-//! the order written, and ends with a hidden macro of `announce`, `finish!`:
-//!
-//! ```text
-//! a::check! { @announce_format "1" @__announce_attrs [ a::check!, b::check!, ::announce::__private::finish! ] { STATE } }
-//! ```
-//!
-//! Like every call that announce makes, it starts with the format prefix
-//! `@announce_format "1"` ([the wire format](crate::helper::Input#the-wire-format)).
-//! `STATE` is opaque to the checks. A check *answers* by dropping its own element
-//! (the head) and calling the next element with the rest of the list, which is now
-//! headed by the macro that is called. `STATE` is unchanged, followed by one
-//! `attrs(name, ..)` group if the check owns names:
-//!
-//! ```text
-//! b::check! { @announce_format "1" @__announce_attrs [ b::check!, ::announce::__private::finish! ] { STATE attrs(my_lib) } }
-//! ::announce::__private::finish! { @announce_format "1" @__announce_attrs [ ::announce::__private::finish! ] { STATE attrs(my_lib) } }
-//! ```
-//!
-//! A check that forwards the query writes the prefix again, as above
-//! ([`Query::answer`] does). The parsers of announce, and `finish!`, also take a query
-//! without the prefix, as a check written by hand may forward it; another version
-//! (`@announce_format "2"`) is an error that names both versions.
-//!
-//! `finish!` reads the names, rejects a reserved one (a name that rustc, a standard tool or
-//! announce uses), and expands to what `#[announce]` expands to without checks, except that
-//! the item it emits has no attribute of the owned names. The `META` of the trampoline lists
-//! the names in one element, `attrs(my_lib, other)`
-//! ([`Entry::owned_attrs`](crate::helper::Entry::owned_attrs)).
-//!
-//! **Every check must answer**, also one that owns no attributes. A check that does
-//! not answer stops the chain: the item is not emitted, and rustc reports the call of
-//! that check. A `macro_rules!` check says "no rules expected the token `@`" (when it
-//! has no arm for the query, or no arm for the prefix `@announce_format "1"`). A
-//! proc-macro check that parses [`CheckInput`](crate::helper::CheckInput) by hand says that
-//! it did not answer.
-//!
-//! A list that does not fit is an error where it is noticed:
-//!
-//! * a check answers a list that is empty, or has nothing after its head (an earlier
-//!   check forwarded too little; `finish!` must end the list);
-//! * `finish!` receives anything but `[ finish! ]`: an empty list, or "elements left
-//!   in its list" (a check forwarded its head or more);
-//! * a check forwards its list without dropping its head, so it calls itself again
-//!   without end: rustc stops it at the recursion limit.
-//!
-//! Listing a check twice, `#[announce(a::check, a::check)]`, is not an error: the
-//! list is `[a!, a!, finish!]`.
-//!
-//! # Writing a check
-//!
-//! A proc-macro check calls [`check`](crate::helper::check) with its input. The function
-//! answers the query with the names the check owns. It parses the check's own input,
-//! `(ARGS), ITEM` ([`CheckInput`](crate::helper::CheckInput)), and runs a closure on it.
-//! (By hand, parse a [`CheckCall`] and answer its [`Query`] with [`Query::answer`].)
-//!
-//! In a proc-macro crate this is a `#[proc_macro]` function. The example is run as a
-//! doctest, which cannot define a proc macro: it has no attribute, and `proc_macro`
-//! stands for `proc_macro2`.
-//!
-//! ```
-//! # use announce_core as announce;
-//! # use proc_macro2 as proc_macro;
-//! pub fn my_check(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
-//!     announce::helper::check(input.into(), &["my_lib", "other"], |c| {
-//!         for attr in c.owned_attributes() { /* validate */ }
-//!         Ok(proc_macro2::TokenStream::new())
-//!     })
-//!     .into()
-//! }
-//! #
-//! # // The query is answered with the names, and the check itself runs on its input.
-//! # let out = my_check(syn::parse_quote! { @__announce_attrs [ me!, next! ] { st } });
-//! # assert!(out.to_string().contains("attrs (my_lib , other)"), "{}", out);
-//! # assert!(my_check(syn::parse_quote! { (), struct S; }).is_empty());
-//! ```
-//!
-//! A `macro_rules!` check has one more arm. It skips its own head, forwards `STATE`
-//! and adds the names (leave out `attrs(..)` when the check owns none). The paths of
-//! the head and of the next element are matched as in the arms of a trampoline, so
-//! `crate::`, `$crate::` and `::a::b` work in both:
-//!
-//! ```text
-//! macro_rules! my_check {
-//!     (@announce_format "1" @__announce_attrs [ $($hp:ident)? $(:: $hs:ident)* ! , $($np:ident)? $(:: $ns:ident)* ! $(, $($rest:tt)*)? ] { $($state:tt)* }) => {
-//!         $($np)? $(:: $ns)* ! { @announce_format "1" @__announce_attrs [ $($np)? $(:: $ns)* ! $(, $($rest)*)? ] { $($state)* attrs(my_lib, other) } }
-//!     };
-//!     (@announce_format "1" ($($args:tt)*), $($item:tt)*) => { /* the check itself */ };
-//! }
-//! ```
-//!
-//! Both arms start with the prefix, because announce writes it in every call to a
-//! check. (A check that should also be callable by hand writes `$(@announce_format "1")?`
-//! instead.)
-//!
-//! The arm matches the head only to skip it (`$hp` and `$hs` are not used). A check
-//! that wants to see its own path in the head can write that path in the pattern
-//! instead (`[ crate::my_check ! , ..`).
-//!
-//! The check itself runs as `my_check! { @announce_format "1" (ARGS), ITEM }`. `ITEM`
-//! has the owned attributes, with `#[cfg]` and `#[cfg_attr]` evaluated. The check
-//! validates them and returns a `compile_error!` at the offending attribute.
-//!
-//! # What is matched
-//!
-//! An owned name `my_lib` matches an attribute `#[my_lib]`, `#[my_lib(..)]`,
-//! `#[my_lib = ..]` and `#[my_lib::..]` (the first segment of its path, with no
-//! leading `::`: `#[::my_lib::x]` names a crate and is rustc's business). Both outer
-//! (`#[..]`) and inner (`#![..]`) attributes match, wherever syn parses attributes in
-//! the item: on the item, its fields, variants, generic parameters, trait and impl
-//! items, the function parameters and statements of the bodies, and on everything
-//! inside an inline `mod`. Attributes inside macro invocations and `macro_rules!`
-//! bodies are token trees, which are not looked at.
-//!
-//! [announce-checks]: https://docs.rs/announce/latest/announce/attr.announce.html#checks-and-attributes-of-your-own
+//! [`OwnedAttrs`]: the attribute names that checks own.
 
-use crate::helper::{format_prefix, parse_format, Cont, ContList};
+use crate::format::Meta;
 use proc_macro2::{Ident, Span, TokenStream};
 use std::collections::HashSet;
 use syn::ext::IdentExt;
-use syn::parse::{Parse, ParseStream};
 use syn::punctuated::Punctuated;
 use syn::visit::Visit;
 use syn::visit_mut::VisitMut;
 use syn::{Attribute, Item, Result, Token};
 use template_quote::{quote, ToTokens};
-
-/// The word after `@` in the query.
-pub(crate) const QUERY_TAG: &str = "__announce_attrs";
 
 /// The name of the META element and of the query answer: `attrs(a, b)`.
 pub(crate) const META_NAME: &str = "attrs";
@@ -274,14 +142,41 @@ fn reserved(name: &str) -> Option<&'static str> {
 
 /// A set of attribute names that a check owns: `my_lib`, `other`.
 ///
-/// A check answers the query with it ([`Query::answer`]), META lists it as
-/// `attrs(..)` ([`Entry::owned_attrs`](crate::helper::Entry::owned_attrs)), and it finds
-/// ([`find`](Self::find)) and removes ([`strip`](Self::strip)) the attributes in
-/// an item. The [module docs](self#what-is-matched) say what a name matches.
+/// An announced item may carry attributes with these names (`#[my_lib(skip)]`).
+/// `#[announce]` removes them from the item it emits, so rustc never sees them, and keeps
+/// them in the payload that callbacks receive. What the definer writes and gets is
+/// described in [`#[announce]`][announce-checks].
+///
+/// - A check owns names by answering the attribute query with them
+///   ([`Query::answer`](crate::check::Query::answer); [`check()`](crate::check::check)
+///   does it for a proc-macro check).
+/// - The `META` of an entry lists them as one element, `attrs(my_lib, other)` ([the wire
+///   format](crate::format)). [`Entry::owned_attrs`](crate::format::Entry::owned_attrs) reads
+///   it.
+/// - [`find`](Self::find) finds the owned attributes in an item, and
+///   [`strip`](Self::strip) removes them (as
+///   [`Entry::item_without_owned_attrs`](crate::format::Entry::item_without_owned_attrs)
+///   does for the payload of an entry).
+///
+/// A name must not be one that rustc, a standard tool or announce uses (`cfg`, `derive`,
+/// `doc`, `repr`, `clippy`, `announce`, any `rustc_*` and any `__announce*`): the item would
+/// lose an attribute that rustc needs. A reserved name is a `compile_error!` where a check
+/// answers the query with it, and where `finish!` reads it.
+///
+/// # What is matched
+///
+/// An owned name `my_lib` matches an attribute `#[my_lib]`, `#[my_lib(..)]`,
+/// `#[my_lib = ..]` and `#[my_lib::..]` (the first segment of its path, with no
+/// leading `::`: `#[::my_lib::x]` names a crate and is rustc's business). Both outer
+/// (`#[..]`) and inner (`#![..]`) attributes match, wherever syn parses attributes in
+/// the item: on the item, its fields, variants, generic parameters, trait and impl
+/// items, the function parameters and statements of the bodies, and on everything
+/// inside an inline `mod`. Attributes inside macro invocations and `macro_rules!`
+/// bodies are token trees, which are not looked at.
 ///
 /// ```
 /// # use announce_core as announce;
-/// use announce::helper::OwnedAttrs;
+/// use announce::format::OwnedAttrs;
 /// let owned = OwnedAttrs::from_strs(&["my_lib"]);
 /// let mut item: syn::Item = syn::parse_quote! {
 ///     #[derive(Debug)]
@@ -292,6 +187,8 @@ fn reserved(name: &str) -> Option<&'static str> {
 /// let out = template_quote::ToTokens::to_token_stream(&item).to_string();
 /// assert!(out.contains("derive (Debug)") && out.contains("doc") && !out.contains("my_lib"));
 /// ```
+///
+/// [announce-checks]: https://docs.rs/announce/latest/announce/attr.announce.html#checks-and-attributes-of-your-own
 #[derive(Clone, Debug, Default)]
 pub struct OwnedAttrs {
     names: Vec<Ident>,
@@ -367,7 +264,7 @@ impl OwnedAttrs {
     }
 
     /// The owned attributes of `item`, in source order, wherever syn parses them
-    /// (see [what is matched](self#what-is-matched)).
+    /// (see [what is matched](OwnedAttrs#what-is-matched)).
     pub fn find(&self, item: &Item) -> Vec<Attribute> {
         struct V<'a>(&'a OwnedAttrs, Vec<Attribute>);
         impl<'a, 'ast> Visit<'ast> for V<'a> {
@@ -502,110 +399,8 @@ fn drop_marked_attributes(ts: TokenStream) -> TokenStream {
     out.into_iter().collect()
 }
 
-/// The query a check receives:
-/// `@announce_format "1" @__announce_attrs [ THIS!, NEXT!, .. ] { STATE }`. The prefix is
-/// optional when parsing (a query written by hand), and always written by
-/// [`answer`](Self::answer).
-///
-/// Answer it with [`answer`](Self::answer). The [module docs](self#the-query) have
-/// the protocol. [`check`](crate::helper::check) does this for a proc-macro check.
-#[derive(Clone, Debug)]
-pub struct Query {
-    /// The macro being called (the head, the check itself), then the elements still
-    /// to be called, in order. The last one is `finish!`.
-    pub list: ContList,
-    /// The state that travels along. Opaque: pass it on unchanged.
-    pub state: TokenStream,
-}
-
-impl Parse for Query {
-    fn parse(input: ParseStream) -> Result<Self> {
-        // `@announce_format "1"` comes first, unless the query was written by hand.
-        parse_format(input)?;
-        input.parse::<Token![@]>()?;
-        let tag: Ident = input.parse()?;
-        if tag != QUERY_TAG {
-            return Err(syn::Error::new(
-                tag.span(),
-                format!("announce: expected `@{}`", QUERY_TAG),
-            ));
-        }
-        let list;
-        syn::bracketed!(list in input);
-        let state;
-        syn::braced!(state in input);
-        let q = Query {
-            list: list.parse()?,
-            state: state.parse()?,
-        };
-        if !input.is_empty() {
-            return Err(input.error("announce: unexpected tokens after the attribute query"));
-        }
-        Ok(q)
-    }
-}
-
-impl Query {
-    /// The call that answers the query for a check that owns `owned`. It calls the
-    /// element after the head, with the prefix `@announce_format "1"`, the list from
-    /// there on and the state plus `attrs(..)` (the state unchanged if `owned` is
-    /// empty). A reserved name gives
-    /// a `compile_error!`, and so does a list that is empty or has no element after
-    /// its head.
-    pub fn answer(&self, owned: &OwnedAttrs) -> TokenStream {
-        if let Err(e) = owned.check_names() {
-            return e.to_compile_error();
-        }
-        let mut it = self.list.0.iter();
-        match it.next() {
-            Some(Cont::Bang(_)) => {}
-            _ => {
-                return quote! {
-                    ::core::compile_error! { "announce: the list of the attribute query is empty or does not start with a macro: it must start with the macro that is called (this check) and end with `finish!`. A check before this one did not forward its list (without its own first element)" }
-                }
-            }
-        }
-        let next = match it.clone().next() {
-            Some(c @ Cont::Bang(_)) => c,
-            _ => {
-                return quote! {
-                    ::core::compile_error! { "announce: the attribute query has no macro to call after this check: the list ends with this check, and `finish!` must end it. A check before this one forwarded too little of its list" }
-                }
-            }
-        };
-        let rest: ContList = it.cloned().collect();
-        let (format, state) = (format_prefix(), &self.state);
-        quote! { #next { #format @__announce_attrs #rest { #state #owned } } }
-    }
-}
-
-/// What a proc-macro check receives: the attribute [`Query`], or its own input
-/// (`(ARGS), ITEM`). Both may start with the prefix `@announce_format "1"`.
-///
-/// [`check`](crate::helper::check) parses this and answers the query for you.
-#[allow(clippy::large_enum_variant)]
-pub enum CheckCall {
-    /// The query of `#[announce]`: answer it with [`Query::answer`].
-    Query(Query),
-    /// The check itself.
-    Run(crate::helper::CheckInput),
-}
-
-impl Parse for CheckCall {
-    fn parse(input: ParseStream) -> Result<Self> {
-        // Both forms may start with `@announce_format "1"`: look behind it.
-        let ahead = input.fork();
-        parse_format(&ahead)?;
-        if ahead.peek(Token![@]) {
-            Ok(CheckCall::Query(input.parse()?))
-        } else {
-            Ok(CheckCall::Run(input.parse()?))
-        }
-    }
-}
-
 /// The attribute names of a META `attrs(..)` element, if it is one.
-pub(crate) fn owned_from_meta(meta: &crate::helper::Meta) -> Option<OwnedAttrs> {
+pub(crate) fn owned_from_meta(meta: &Meta) -> Option<OwnedAttrs> {
     if !meta.path.is_ident(META_NAME) {
         return None;
     }
@@ -613,7 +408,7 @@ pub(crate) fn owned_from_meta(meta: &crate::helper::Meta) -> Option<OwnedAttrs> 
 }
 
 /// All the owned names that the META of an entry lists, merged.
-pub(crate) fn owned_from_metas(metas: &[crate::helper::Meta]) -> OwnedAttrs {
+pub(crate) fn owned_from_metas(metas: &[Meta]) -> OwnedAttrs {
     let mut out = OwnedAttrs::new();
     let mut seen = HashSet::new();
     for m in metas {
@@ -812,110 +607,6 @@ mod tests {
         }
         for ok in ["my_lib", "skip", "sumtype", "serde", "doc_hidden"] {
             OwnedAttrs::from_strs(&[ok]).check_names().unwrap();
-        }
-    }
-
-    #[test]
-    fn the_query_is_answered_by_calling_the_next_element() {
-        // The head is the check that is called; the answer drops it and calls the
-        // next element with the list from there.
-        let q: Query = syn::parse_quote! {
-            @__announce_attrs [ a::check!, b::check!, ::announce::__private::finish! ] { [1u64; attr (x) { struct S; }] }
-        };
-        assert_eq!(q.list.0.len(), 3);
-        let answered = q.answer(&OwnedAttrs::from_strs(&["a", "c"]));
-        assert_eq!(
-            s(&answered),
-            "b::check!{@announce_format\"1\"@__announce_attrs[b::check!,::announce::__private::finish!]{[1u64;attr(x){structS;}]attrs(a,c)}}"
-        );
-        // Owning nothing: the state is passed on as it is.
-        assert_eq!(
-            s(q.answer(&OwnedAttrs::new())),
-            "b::check!{@announce_format\"1\"@__announce_attrs[b::check!,::announce::__private::finish!]{[1u64;attr(x){structS;}]}}"
-        );
-        // The answer is a query again, headed by the macro it calls: the next check
-        // answers it in the same way, and the last call is `finish!` with `[finish!]`.
-        let q2: Query = syn::parse2(syn::parse2::<syn::Macro>(answered).unwrap().tokens).unwrap();
-        assert_eq!(s(&q2.list), "[b::check!,::announce::__private::finish!]");
-        assert_eq!(
-            s(q2.answer(&OwnedAttrs::from_strs(&["b"]))),
-            "::announce::__private::finish!{@announce_format\"1\"@__announce_attrs[::announce::__private::finish!]{[1u64;attr(x){structS;}]attrs(a,c)attrs(b)}}"
-        );
-        // Every path form of the head and of the next element is kept as written.
-        let q: Query = syn::parse_quote! {
-            @__announce_attrs [ crate::a!, ::x::b!, self::d!, e!, f::finish! ] { st }
-        };
-        assert_eq!(
-            s(q.answer(&OwnedAttrs::new())),
-            "::x::b!{@announce_format\"1\"@__announce_attrs[::x::b!,self::d!,e!,f::finish!]{st}}"
-        );
-        // The same check twice is a list like any other.
-        let q: Query = syn::parse_quote! { @__announce_attrs [ a!, a!, f::finish! ] { st } };
-        assert_eq!(
-            s(q.answer(&OwnedAttrs::new())),
-            "a!{@announce_format\"1\"@__announce_attrs[a!,f::finish!]{st}}"
-        );
-        // The check before `finish!`.
-        let q: Query = syn::parse_quote! { @__announce_attrs [ b!, f::finish! ] { st } };
-        assert_eq!(
-            s(q.answer(&OwnedAttrs::from_strs(&["a"]))),
-            "f::finish!{@announce_format\"1\"@__announce_attrs[f::finish!]{stattrs(a)}}"
-        );
-    }
-
-    #[test]
-    fn a_list_that_does_not_fit_is_an_error_not_a_panic() {
-        // Nothing at all: a check before this one dropped the whole list.
-        let q: Query = syn::parse_quote! { @__announce_attrs [] { st } };
-        let out = s(q.answer(&OwnedAttrs::new()));
-        assert!(
-            out.contains("compile_error") && out.contains("muststartwiththemacrothatiscalled"),
-            "{}",
-            out
-        );
-        // Only the head: nothing to call after the check.
-        let q: Query = syn::parse_quote! { @__announce_attrs [ b::check! ] { st } };
-        let out = s(q.answer(&OwnedAttrs::new()));
-        assert!(
-            out.contains("compile_error") && out.contains("nomacrotocallafterthischeck"),
-            "{}",
-            out
-        );
-        // An attribute continuation is not a macro that can be called.
-        let q: Query = syn::parse_quote! { @__announce_attrs [ #[derive(A)] ] { st } };
-        assert!(s(q.answer(&OwnedAttrs::new())).contains("compile_error"));
-        let q: Query = syn::parse_quote! { @__announce_attrs [ b!, #[derive(A)] ] { st } };
-        assert!(s(q.answer(&OwnedAttrs::new())).contains("compile_error"));
-        // A reserved name is reported where the check answers.
-        let q: Query = syn::parse_quote! { @__announce_attrs [ b!, f::finish! ] { st } };
-        let out = s(q.answer(&OwnedAttrs::from_strs(&["doc"])));
-        assert!(
-            out.contains("compile_error") && out.contains("cannotbeanownedattributename"),
-            "{}",
-            out
-        );
-    }
-
-    #[test]
-    fn malformed_queries_are_errors() {
-        for bad in [
-            quote! { @other [ f! ] { } },
-            quote! { @__announce_attrs { } },
-            quote! { @__announce_attrs [ f! ] { } extra },
-            quote! { (a), struct S; },
-        ] {
-            assert!(syn::parse2::<Query>(bad).is_err());
-        }
-    }
-
-    #[test]
-    fn a_check_call_is_a_query_or_its_input() {
-        let q: CheckCall = syn::parse_quote! { @__announce_attrs [ c!, f! ] { } };
-        assert!(matches!(q, CheckCall::Query(_)));
-        let r: CheckCall = syn::parse_quote! { (a, b), struct S; };
-        match r {
-            CheckCall::Run(i) => assert_eq!(s(i.args), "a,b"),
-            _ => panic!(),
         }
     }
 }

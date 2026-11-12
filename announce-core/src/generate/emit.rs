@@ -1,0 +1,832 @@
+//! What the capture derive emits for an item, [`emit`]: the trampoline, the `Announce`
+//! impl, the checks and the rest.
+
+use super::arms::trampoline_with;
+use super::{compiled, ident_vis, plain, Pass, Prepared, CFG, CUT_CFG, DOC};
+use crate::format::OwnedAttrs;
+use crate::options::Options;
+use crate::timing::Timer;
+use crate::tokens::{contains_ident, hex};
+use proc_macro2::{Ident, Literal, Span, TokenStream};
+use syn::visit::Visit;
+use syn::{Item, Result};
+use template_quote::{quote, ToTokens};
+
+/// A mention of an identifier, in the tokens that `syn` leaves unparsed (a macro
+/// invocation, the arguments of an attribute) and in the tree.
+struct Mentions {
+    word: &'static str,
+    found: bool,
+}
+
+impl<'ast> Visit<'ast> for Mentions {
+    fn visit_ident(&mut self, i: &'ast Ident) {
+        self.found |= i == self.word;
+    }
+
+    fn visit_macro(&mut self, m: &'ast syn::Macro) {
+        self.found |= contains_ident(m.tokens.clone(), self.word);
+        syn::visit::visit_macro(self, m);
+    }
+
+    fn visit_attribute(&mut self, a: &'ast syn::Attribute) {
+        // A `#[cfg]` is not part of the item that is announced (it is marked).
+        if a.path().is_ident(CUT_CFG) {
+            return;
+        }
+        if let syn::Meta::List(l) = &a.meta {
+            self.found |= contains_ident(l.tokens.clone(), self.word);
+        }
+        syn::visit::visit_attribute(self, a);
+    }
+
+    fn visit_type_impl_trait(&mut self, i: &'ast syn::TypeImplTrait) {
+        self.found |= self.word == "impl";
+        syn::visit::visit_type_impl_trait(self, i);
+    }
+}
+
+fn mentions<'a, T>(
+    word: &'static str,
+    visit: impl FnOnce(&mut Mentions, &'a T),
+    node: &'a T,
+) -> bool {
+    let mut m = Mentions { word, found: false };
+    visit(&mut m, node);
+    m.found
+}
+
+/// Conservative test for "`dyn Trait` is certainly a valid type", so that the
+/// marker impl can never break the definer's build.
+fn trait_is_simple_dyn(t: &syn::ItemTrait) -> bool {
+    // Any generic parameter, lifetimes included (`impl Announce for dyn L` does
+    // not compile for `trait L<'a>`).
+    if !t.generics.params.is_empty() || t.generics.where_clause.is_some() || t.auto_token.is_some()
+    {
+        return false;
+    }
+    let supers_ok = t.supertraits.iter().all(|b| match b {
+        syn::TypeParamBound::Lifetime(_) => true,
+        // Only the std auto traits by full path: a user trait that is merely
+        // *named* `Send` may have associated types.
+        syn::TypeParamBound::Trait(tb) => {
+            let p = tb.path.to_token_stream().to_string().replace(' ', "");
+            tb.lifetimes.is_none()
+                && matches!(
+                    p.trim_start_matches("::"),
+                    "core::marker::Send"
+                        | "core::marker::Sync"
+                        | "std::marker::Send"
+                        | "std::marker::Sync"
+                )
+        }
+        _ => false,
+    });
+    if !supers_ok {
+        return false;
+    }
+    t.items.iter().all(|ti| match ti {
+        syn::TraitItem::Fn(f) => {
+            let sig = &f.sig;
+            let receiver_ok = matches!(
+                sig.inputs.first(),
+                Some(syn::FnArg::Receiver(r)) if r.reference.is_some() && r.colon_token.is_none()
+            );
+            receiver_ok
+                && sig.asyncness.is_none()
+                && sig
+                    .generics
+                    .params
+                    .iter()
+                    .all(|p| matches!(p, syn::GenericParam::Lifetime(_)))
+                && sig.generics.where_clause.is_none()
+                && sig
+                    .inputs
+                    .iter()
+                    .skip(1)
+                    .all(|a| !mentions("Self", |m, a| m.visit_fn_arg(a), a))
+                && !mentions("Self", |m, o| m.visit_return_type(o), &sig.output)
+                && !mentions("impl", |m, s| m.visit_signature(s), sig)
+        }
+        _ => false,
+    })
+}
+
+/// The `Announce` impl, if `generate` writes one. Its generics are those of the
+/// item, without the attributes of the parameters.
+fn marker_impl(item: &Item, opts: &Options) -> TokenStream {
+    // `emit_item = false` means the item is emitted (and its `Announce` impl owned) by
+    // someone else, so a second announcement cannot conflict with it. A mock is a
+    // stand-in, not the real item.
+    if opts.mock.is_some() || !opts.emit_item {
+        return TokenStream::new();
+    }
+    match item {
+        Item::Struct(syn::ItemStruct {
+            ident, generics, ..
+        })
+        | Item::Enum(syn::ItemEnum {
+            ident, generics, ..
+        })
+        | Item::Union(syn::ItemUnion {
+            ident, generics, ..
+        }) => {
+            let krate = opts.krate();
+            let mut generics = generics.clone();
+            for p in generics.params.iter_mut() {
+                match p {
+                    syn::GenericParam::Type(t) => t.attrs.clear(),
+                    syn::GenericParam::Lifetime(l) => l.attrs.clear(),
+                    syn::GenericParam::Const(c) => c.attrs.clear(),
+                }
+            }
+            let (ig, tg, wc) = generics.split_for_impl();
+            quote! { impl #ig #krate::Announce for #ident #tg #wc {} }
+        }
+        Item::Trait(t) if trait_is_simple_dyn(t) => {
+            let krate = opts.krate();
+            let ident = &t.ident;
+            quote! { impl #krate::Announce for dyn #ident {} }
+        }
+        _ => TokenStream::new(),
+    }
+}
+
+/// The marker of the table `id`, next to the item: a private trait implemented for `Probe<id>`,
+/// in scope only in the item's module. The check of `announce::same_context!` calls its method on
+/// that probe, so it finds this one there and `ContextFallback` elsewhere. Emitted for an item
+/// whose table has errors of type-leak: parts that resolve in the item's module only.
+fn here_marker(opts: &Options, random: u64) -> TokenStream {
+    let krate = opts.krate();
+    let name = Ident::new(
+        &format!("__AnnounceHere_{}", hex(random)),
+        Span::call_site(),
+    );
+    let id = Literal::u64_suffixed(random);
+    quote! {
+        #[doc(hidden)]
+        #[allow(non_camel_case_types, dead_code)]
+        trait #name {
+            fn __announce_ctx(self) -> #krate::__private::ThisCallInTheModule;
+        }
+        impl #name for #krate::__private::Probe<#id> {
+            fn __announce_ctx(self) -> #krate::__private::ThisCallInTheModule {
+                #krate::__private::ThisCallInTheModule
+            }
+        }
+    }
+}
+
+/// Whether `generate` emits the real item itself: when something is removed from
+/// it, the capture derive emits it instead of `#[announce]`.
+fn emits_real_item(opts: &Options, owned: &OwnedAttrs) -> bool {
+    !owned.is_empty() && opts.emit_item && opts.mock.is_none()
+}
+
+/// The real item, if `generate` emits it ([`emits_real_item`]).
+pub(crate) fn real_item(prep: &Prepared, opts: &Options, owned: &OwnedAttrs) -> TokenStream {
+    if emits_real_item(opts, owned) {
+        compiled(prep)
+    } else {
+        TokenStream::new()
+    }
+}
+
+/// What `generate` of the tests does, for a [`Prepared`] item. The steps are timed by `t`
+/// (the caller has ended the step of `prepare`).
+pub(crate) fn emit(
+    prep: &Prepared,
+    opts: &Options,
+    random: u64,
+    owned: &OwnedAttrs,
+    t: &mut Timer,
+) -> Result<TokenStream> {
+    let item = &prep.item;
+    let (ident, vis) = ident_vis(item)?;
+    let h = hex(random);
+
+    // What the compiler sees: without the owned attributes, with the docs.
+    let real_item = real_item(prep, opts, owned);
+    // What callbacks and checks get: the same item, without its docs unless
+    // `docs = true` (a smaller trampoline). Made only for the checks; the
+    // trampoline makes its payload in its own pass.
+    let checks_item = (!opts.checks.is_empty()).then(|| plain(prep));
+    let format = crate::format::format_prefix();
+    let checks = opts.checks.iter().map(|c| {
+        let p = &c.path;
+        let a = c.args.clone().unwrap_or_default();
+        quote! { #p! { #format (#a), #checks_item } }
+    });
+    let mock_copy = opts.mock.as_ref().map(|_| {
+        let m = Ident::new(&format!("__announce_mock_{}", h), Span::call_site());
+        let compiled = compiled(prep);
+        quote! {
+            #[doc(hidden)]
+            #[allow(dead_code, non_camel_case_types, unused_imports, unused_variables)]
+            mod #m {
+                #[allow(unused_imports)]
+                use super::*;
+                #compiled
+            }
+        }
+    });
+    t.step("views");
+    let marker = marker_impl(item, opts);
+    t.step("marker");
+
+    // `repeater` is required when the item has types that do not resolve
+    // outside this crate. Without a `repeater` nothing is carried: a relative type, and every
+    // error of type-leak, is an error here, all at once. With one, a type that has no impl is an
+    // error here, and the errors of type-leak are in the table, for the consumer; a table that
+    // has some also gets the marker of `announce::same_context!`.
+    //
+    // Either way the definition gets the check that the primitive names that a callback copies
+    // as written are the primitives here (`Leaker::assertions()`), for every item that
+    // type-leak analyses.
+    let outcome = crate::leak::table(item, opts, random)?;
+    let assertions = outcome.assertions;
+    let (leak_impls, leak_meta) = (outcome.impls, outcome.meta);
+    let here = if outcome.has_errors {
+        here_marker(opts, random)
+    } else {
+        TokenStream::new()
+    };
+    t.step("analysis");
+    let payload = match &checks_item {
+        // The item of the checks has lost what the payload loses already.
+        Some(plain) => (
+            plain,
+            Pass {
+                cut: 0,
+                watch: false,
+                escape: true,
+                krate: true,
+            },
+        ),
+        None => (
+            &prep.printed,
+            Pass {
+                cut: CFG | DOC,
+                watch: prep.found.any(),
+                escape: true,
+                krate: true,
+            },
+        ),
+    };
+    let tramp = trampoline_with(&ident, &vis, opts, owned, random, payload, leak_meta, t);
+
+    Ok(quote! {
+        #real_item
+        #tramp
+        #leak_impls
+        #assertions
+        #here
+        #(#checks)*
+        #mock_copy
+        #marker
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::generate::prepare;
+    use crate::generate::tests::{prepared, squash, strip_true_cfgs};
+    use proc_macro2::TokenTree;
+
+    /// Everything the `__Capture` derive emits for one cfg-evaluated item.
+    ///
+    /// `owned` are the attribute names that the checks own. The payload and the
+    /// checks get the item with those attributes, since callbacks and checks read
+    /// them. The copies that rustc compiles lose them: the real item (which this
+    /// emits, instead of `#[announce]`, whenever there is anything to remove) and
+    /// the hidden copy of a `mock`.
+    ///
+    /// The payload and the checks also lose the string doc attributes, unless
+    /// `opts.docs` is set; they get the same item. The copies that rustc compiles
+    /// keep their docs, so rustdoc shows what the author wrote.
+    fn generate(
+        item: Item,
+        opts: &Options,
+        random: u64,
+        owned: &OwnedAttrs,
+    ) -> Result<TokenStream> {
+        let prep = prepare(item, None, opts, owned);
+        emit(&prep, opts, random, owned, &mut Timer::off())
+    }
+
+    /// What stands in for `generate` when it fails: the real item, if `generate`
+    /// would have emitted it. Without it the error would be followed by errors about
+    /// the missing item.
+    fn real_item_on_error(item: Item, opts: &Options, owned: &OwnedAttrs) -> TokenStream {
+        if !emits_real_item(opts, owned) {
+            return TokenStream::new();
+        }
+        real_item(&prepare(item, None, opts, owned), opts, owned)
+    }
+
+    fn generate_for(opts: &str, owned: &[&str], item: TokenStream) -> String {
+        let opts: Options = syn::parse2(opts.parse().unwrap()).unwrap();
+        let item: Item = syn::parse2(item).unwrap();
+        squash(generate(item, &opts, 3, &OwnedAttrs::from_strs(owned)).unwrap())
+    }
+
+    /// The check of one primitive name, as `Leaker::assertions()` writes it, as `squash` prints it.
+    fn check_of(name: &str) -> String {
+        format!(
+            "fn__type_leak_assert_{0}_is_primitive(x:&{0})->&::core::primitive::{0}{{x}}",
+            name
+        )
+    }
+
+    /// The names that the output of `generate_for` checks, in the order of the output.
+    fn checked_names(out: &str) -> Vec<&str> {
+        let mut names = Vec::new();
+        for part in out.split("fn__type_leak_assert_").skip(1) {
+            names.push(part.split("_is_primitive").next().unwrap());
+        }
+        names
+    }
+
+    #[test]
+    fn the_definition_checks_the_primitive_names_that_a_callback_copies_as_written() {
+        let head = "#[allow(dead_code,non_snake_case)]const_:()={";
+        let attr = "crate = ::l::announce";
+        let repeater = "crate = ::l::announce, repeater = crate::R";
+        // No relative path, so no table: each name once.
+        let out = generate_for(
+            attr,
+            &[],
+            quote! { pub struct S { pub a: u32, pub b: u8, pub c: [u32; 2], pub d: ::std::vec::Vec<u8> } },
+        );
+        assert_eq!(checked_names(&out), ["u32", "u8"], "{}", out);
+        let want = format!("{}{}{}}};", head, check_of("u32"), check_of("u8"));
+        assert!(out.contains(&want), "{}\n{}", out, want);
+        // The same item with a `repeater`, which has a table: the same names (the order may
+        // differ).
+        let out = generate_for(
+            repeater,
+            &[],
+            quote! { pub struct S { pub a: u32, pub b: u8, pub c: [u32; 2], pub d: ::std::vec::Vec<u8> } },
+        );
+        let mut names = checked_names(&out);
+        names.sort();
+        assert_eq!(names, ["u32", "u8"], "{}", out);
+        assert!(out.contains(&check_of("u8")) && out.contains(&check_of("u32")));
+        // A table and a relative type: the impls, the META and the check.
+        let out = generate_for(
+            repeater,
+            &[],
+            quote! { pub struct S { pub a: u8, pub b: Local } },
+        );
+        assert_eq!(checked_names(&out), ["u8"], "{}", out);
+        assert!(
+            out.contains("impl") && out.contains("type_leak(repeater"),
+            "{}",
+            out
+        );
+        // Without a table, after the analysis: the type of another crate is no entry.
+        let out = generate_for(
+            attr,
+            &[],
+            quote! { pub struct S { pub a: ::other::X<bool>, pub b: crate::Y } },
+        );
+        assert_eq!(checked_names(&out), ["bool"], "{}", out);
+        assert!(!out.contains("type_leak("), "{}", out);
+        // A relative type without a repeater is an error, and nothing is emitted.
+        let opts: Options = syn::parse_str(attr).unwrap();
+        let it: Item = syn::parse2(quote! { pub struct S { pub a: u8, pub b: Local } }).unwrap();
+        assert!(generate(it, &opts, 3, &OwnedAttrs::new()).is_err());
+        // No primitive name, no check: with no entry, with a table, and for a module.
+        for (opts, item) in [
+            (
+                attr,
+                quote! { pub struct S { pub a: crate::X, pub b: ::std::string::String } },
+            ),
+            (
+                attr,
+                quote! { pub struct S { pub a: ::other::X, pub b: crate::Y } },
+            ),
+            (repeater, quote! { pub struct S { pub a: Local } }),
+            (attr, quote! { pub struct S; }),
+            (attr, quote! { pub mod m { pub struct S(u8); } }),
+            // Not copied as written: `u8` is a relative type for `allow_primitive = false`, and the
+            // repeater carries it.
+            (
+                "crate = ::l::announce, allow_primitive = false, repeater = crate::R",
+                quote! { pub struct S { pub a: u8 } },
+            ),
+        ] {
+            let out = generate_for(opts, &[], item.clone());
+            assert!(!out.contains("__type_leak_assert"), "{}: {}", item, out);
+        }
+    }
+
+    #[test]
+    fn a_failure_is_an_error_at_the_definition() {
+        let attempt = |opts: &str, item: TokenStream| {
+            let opts: Options =
+                syn::parse_str(&format!("crate = ::l::announce, {}", opts)).unwrap();
+            generate(syn::parse2(item).unwrap(), &opts, 3, &OwnedAttrs::new())
+        };
+        let local = || quote! { pub struct S { pub a: Local } };
+        // One error for each thing, with what the definer can do.
+        let item = quote! { pub struct S { pub a: Local, pub b: Other } };
+        let errors: Vec<String> = attempt("", item)
+            .err()
+            .unwrap()
+            .into_iter()
+            .map(|e| e.to_string())
+            .collect();
+        assert_eq!(
+            errors,
+            [
+                "`Local` cannot be named outside its module: add `repeater = ..` to the `#[announce]`, \
+                 or write the path absolutely",
+                "`Other` cannot be named outside its module: add `repeater = ..` to the `#[announce]`, \
+                 or write the path absolutely"
+            ]
+        );
+        // The errors of type-leak are errors here too without a `repeater` (nothing is carried),
+        // together with announce's own causes: a relative trait path, and a relative type.
+        let item = quote! { pub struct S<T: Base> { pub a: Local, pub t: T } };
+        let errors: Vec<String> = attempt("", item.clone())
+            .err()
+            .unwrap()
+            .into_iter()
+            .map(|e| e.to_string())
+            .collect();
+        assert_eq!(errors.len(), 2, "{:?}", errors);
+        assert!(
+            errors[0].starts_with("`Local` cannot be named"),
+            "{:?}",
+            errors
+        );
+        assert!(
+            errors[1].starts_with("use absolute path: 'Base'"),
+            "{:?}",
+            errors
+        );
+        // With a `repeater` the item is emitted: the META carries the error of type-leak.
+        let out = squash(attempt("repeater = crate::R", item).unwrap());
+        assert!(out.contains("type_leak(repeater=$crate::R"), "{}", out);
+        assert!(out.contains("@[{trait(Base)"), "{}", out);
+        // A repeater carries the type: a table. Nothing to carry, no table.
+        for (opts, item, table) in [
+            ("repeater = crate::R", local(), true),
+            (
+                "repeater = crate::R",
+                quote! { pub struct S { pub a: u8 } },
+                true,
+            ),
+            (
+                "",
+                quote! { pub struct S { pub a: u8, pub b: ::std::vec::Vec<u8> } },
+                false,
+            ),
+        ] {
+            let out = squash(attempt(opts, item.clone()).unwrap());
+            assert_eq!(
+                out.contains("type_leak(repeater=$crate::R"),
+                table,
+                "{}",
+                out
+            );
+        }
+        // A repeater on a type alias stays an error.
+        assert!(attempt("repeater = crate::R", quote! { pub type A = u8; }).is_err());
+    }
+
+    #[test]
+    fn a_table_with_errors_gets_the_marker_of_its_id() {
+        let attempt = |opts: &str, item: TokenStream| {
+            let opts: Options =
+                syn::parse_str(&format!("crate = ::l::announce, {}", opts)).unwrap();
+            squash(generate(syn::parse2(item).unwrap(), &opts, 3, &OwnedAttrs::new()).unwrap())
+        };
+        // An error of type-leak in the table (a relative trait path): the private trait that
+        // `Probe<id>` implements, the `id` being the one of the `type_leak(..)` element.
+        let out = attempt(
+            "repeater = crate::R",
+            quote! { pub struct S<T: Base>(pub T); },
+        );
+        for needle in [
+            "type_leak(repeater=$crate::R,id=3u64,",
+            "#[doc(hidden)]#[allow(non_camel_case_types,dead_code)]\
+             trait__AnnounceHere_0000000000000003{\
+             fn__announce_ctx(self)->::l::announce::__private::ThisCallInTheModule;}\
+             impl__AnnounceHere_0000000000000003for::l::announce::__private::Probe<3u64>{\
+             fn__announce_ctx(self)->::l::announce::__private::ThisCallInTheModule{\
+             ::l::announce::__private::ThisCallInTheModule}}",
+        ] {
+            assert!(out.contains(needle), "{} in {}", needle, out);
+        }
+        // No marker for a table without errors, or for an item without a table.
+        for (opts, item) in [
+            (
+                "repeater = crate::R",
+                quote! { pub struct S { pub a: Local } },
+            ),
+            ("repeater = crate::R", quote! { pub struct S { pub a: u8 } }),
+            ("", quote! { pub struct S<T: ::l::Base>(pub T); }),
+            ("", quote! { pub struct S<T>(pub ::std::vec::Vec<T>); }),
+        ] {
+            let out = attempt(opts, item);
+            assert!(!out.contains("__AnnounceHere_"), "{}", out);
+        }
+    }
+
+    #[test]
+    fn owned_attributes_stay_in_the_payload_and_the_checks_only() {
+        let item = quote! {
+            #[my_lib(item)]
+            pub struct S { #[my_lib(skip)] #[doc = "kept"] pub a: u8, #[other] pub b: u8 }
+        };
+        let out = generate_for(
+            "crate = ::l::announce, c::check(x)",
+            &["my_lib"],
+            item.clone(),
+        );
+        // The compiler sees the item without them (the dummy is not emitted by `announce`).
+        assert!(
+            out.starts_with("pubstructS{#[doc=\"kept\"]puba:u8,#[other]pubb:u8}"),
+            "{}",
+            out
+        );
+        // The payload and the check have them (once each: the macro holds one copy per
+        // arm of the layout, so count the check's), but not the doc: both lose it.
+        assert!(
+            out.contains("c::check!{@announce_format\"1\"(x),#[my_lib(item)]pubstructS{#[my_lib(skip)]puba:u8,#[other]"),
+            "{}",
+            out
+        );
+        assert!(
+            out.contains(
+                "=>[c::check(x),attrs(my_lib)]{#[my_lib(item)]pubstructS{#[my_lib(skip)]puba:u8"
+            ),
+            "{}",
+            out
+        );
+        assert_eq!(out.matches("#[doc=\"kept\"]").count(), 1, "{}", out);
+        // `docs = true` keeps it in the payload and the check as well.
+        let out = generate_for(
+            "crate = ::l::announce, docs = true, c::check(x)",
+            &["my_lib"],
+            item.clone(),
+        );
+        assert!(
+            out.contains(
+                "c::check!{@announce_format\"1\"(x),#[my_lib(item)]pubstructS{#[my_lib(skip)]#[doc=\"kept\"]puba:u8"
+            ),
+            "{}",
+            out
+        );
+        assert!(
+            out.contains("=>[c::check(x),attrs(my_lib)]{#[my_lib(item)]pubstructS{#[my_lib(skip)]#[doc=\"kept\"]"),
+            "{}",
+            out
+        );
+        // No owned name: the item is the caller's to emit, and nothing is stripped.
+        let out = generate_for("crate = ::l::announce", &[], item);
+        assert!(out.starts_with("#[doc(hidden)]"), "{}", out);
+        assert!(out.contains("=>[]{#[my_lib(item)]pubstructS"), "{}", out);
+    }
+
+    #[test]
+    fn owned_attributes_are_not_in_the_copies_that_rustc_compiles() {
+        let item = quote! { pub trait T { #[my_lib(m)] fn f(&self); } };
+        // A mock: its hidden copy is compiled, so it has none; the payload does.
+        let out = generate_for(
+            "crate = ::l::announce, mock = a::T",
+            &["my_lib"],
+            item.clone(),
+        );
+        let hidden = out.split("modsuper").next().unwrap().to_string();
+        assert!(
+            out.contains("mod__announce_mock_0000000000000003{"),
+            "{}",
+            out
+        );
+        assert!(!out.starts_with("pubtrait"), "{}", out);
+        let copy = out.split("usesuper::*;").nth(1).unwrap();
+        assert!(copy.starts_with("pubtraitT{fnf(&self);}}"), "{}", copy);
+        assert!(out.contains("mock(a::T)"), "{}", hidden);
+        assert!(
+            out.contains("=>[attrs(my_lib),mock(a::T)]{pubtraitT{#[my_lib(m)]fnf(&self);}}"),
+            "{}",
+            out
+        );
+        // `emit_item = false`: nothing is emitted for rustc at all.
+        let out = generate_for("emit_item = false", &["my_lib"], item.clone());
+        assert!(out.starts_with("#[doc(hidden)]"), "{}", out);
+    }
+
+    #[test]
+    fn a_failed_generate_still_gives_the_real_item() {
+        let owned = OwnedAttrs::from_strs(&["my_lib"]);
+        let opts = Options::default();
+        // With owned names the capture derive emits the item.
+        let item2: Item =
+            syn::parse2(quote! { pub struct S { #[my_lib] #[cfg(a)] pub a: u8 } }).unwrap();
+        let out = squash(real_item_on_error(item2.clone(), &opts, &owned));
+        assert_eq!(out, "pubstructS{puba:u8}");
+        // Otherwise `#[announce]` emitted it already, or nobody does.
+        assert!(real_item_on_error(item2.clone(), &opts, &OwnedAttrs::new()).is_empty());
+        let no_emit = Options {
+            emit_item: false,
+            ..Options::default()
+        };
+        assert!(real_item_on_error(item2, &no_emit, &owned).is_empty());
+    }
+
+    #[test]
+    fn docs_are_stripped_from_the_payload_and_the_checks_not_from_the_compiled_copy() {
+        let item = quote! {
+            /// the item
+            #[my_lib(item)]
+            pub struct S {
+                /// a field
+                pub a: u8,
+            }
+        };
+        // A mock: the hidden copy that rustc compiles keeps its docs, the
+        // payload and the check do not.
+        let out = generate_for(
+            "crate = ::l::announce, mock = a::S, c::check",
+            &[],
+            item.clone(),
+        );
+        let copy = out.split("usesuper::*;").nth(1).unwrap();
+        assert!(
+            copy.starts_with(
+                "#[doc=\"theitem\"]#[my_lib(item)]pubstructS{#[doc=\"afield\"]puba:u8,}}"
+            ),
+            "{}",
+            copy
+        );
+        assert!(
+            out.contains("c::check!{@announce_format\"1\"(),#[my_lib(item)]pubstructS{puba:u8,}}"),
+            "{}",
+            out
+        );
+        assert!(
+            out.contains("=>[c::check,mock(a::S)]{#[my_lib(item)]pubstructS{puba:u8,}}"),
+            "{}",
+            out
+        );
+        assert_eq!(out.matches("theitem").count(), 1, "{}", out);
+        // `docs = true`: the payload has them too.
+        let out = generate_for("crate = ::l::announce, mock = a::S, docs = true", &[], item);
+        assert!(
+            out.contains("=>[mock(a::S)]{#[doc=\"theitem\"]#[my_lib(item)]pubstructS{#[doc=\"afield\"]puba:u8,}}"),
+            "{}",
+            out
+        );
+    }
+
+    #[test]
+    fn the_announce_impl_leaves_out_the_attributes_of_the_parameters() {
+        let opts = Options::default();
+        let (prep, _, _) = prepared(
+            quote! { pub struct S<#[cfg(a)] #[doc = "t"] #[my_lib] T, 'a, #[cfg(b)] const N: usize>(T); },
+            "",
+            &["my_lib"],
+        );
+        let out = squash(marker_impl(&prep.item, &opts));
+        assert!(out.ends_with("forS<'a,T,N>{}"), "{}", out);
+        assert!(!out.contains('#'), "{}", out);
+    }
+
+    /// The test of the version before the item was parsed once: tokens of the
+    /// pieces of the signature (`mentions`), which `trait_is_simple_dyn` replaces
+    /// by a walk of the tree.
+    fn reference_simple_dyn(t: &syn::ItemTrait) -> bool {
+        fn mentions(ts: TokenStream, word: &str) -> bool {
+            ts.into_iter().any(|tt| match tt {
+                TokenTree::Ident(i) => i == word,
+                TokenTree::Group(g) => mentions(g.stream(), word),
+                _ => false,
+            })
+        }
+        let mentions_self = |ts: TokenStream| mentions(ts, "Self");
+        if !t.generics.params.is_empty()
+            || t.generics.where_clause.is_some()
+            || t.auto_token.is_some()
+        {
+            return false;
+        }
+        let supers_ok = t.supertraits.iter().all(|b| match b {
+            syn::TypeParamBound::Lifetime(_) => true,
+            syn::TypeParamBound::Trait(tb) => {
+                let p = tb.path.to_token_stream().to_string().replace(' ', "");
+                tb.lifetimes.is_none()
+                    && matches!(
+                        p.trim_start_matches("::"),
+                        "core::marker::Send"
+                            | "core::marker::Sync"
+                            | "std::marker::Send"
+                            | "std::marker::Sync"
+                    )
+            }
+            _ => false,
+        });
+        if !supers_ok {
+            return false;
+        }
+        t.items.iter().all(|ti| match ti {
+            syn::TraitItem::Fn(f) => {
+                let sig = &f.sig;
+                let receiver_ok = matches!(
+                    sig.inputs.first(),
+                    Some(syn::FnArg::Receiver(r)) if r.reference.is_some() && r.colon_token.is_none()
+                );
+                receiver_ok
+                    && sig.asyncness.is_none()
+                    && sig
+                        .generics
+                        .params
+                        .iter()
+                        .all(|p| matches!(p, syn::GenericParam::Lifetime(_)))
+                    && sig.generics.where_clause.is_none()
+                    && sig
+                        .inputs
+                        .iter()
+                        .skip(1)
+                        .all(|a| !mentions_self(a.to_token_stream()))
+                    && !mentions_self(sig.output.to_token_stream())
+                    && !mentions(sig.to_token_stream(), "impl")
+            }
+            _ => false,
+        })
+    }
+
+    #[test]
+    fn simple_dyn_is_what_it_was() {
+        let traits = [
+            "pub trait T { fn f(&self); }",
+            "pub trait T { fn f(&self) -> u8; fn g(&mut self, x: &u8) -> &u8; }",
+            "/// doc\n pub trait T { /// m\n #[inline] fn f(&self, #[a] x: u8); }",
+            "trait T { fn f(&'static self); fn g<'a>(&'a self, x: &'a u8) -> &'a u8; }",
+            "trait T: ::core::marker::Send + ::std::marker::Sync + 'static { fn f(&self); }",
+            "trait T: Send { fn f(&self); }",
+            "trait T: Base { fn f(&self); }",
+            "trait T<'a> { fn f(&self); }",
+            "trait T<X> { fn f(&self); }",
+            "trait T where u8: Copy { fn f(&self); }",
+            "unsafe trait T { fn f(&self); }",
+            "trait T { fn f(&self, x: Self); }",
+            "trait T { fn f(&self) -> Self; }",
+            "trait T { fn f(&self) -> Option<Self>; }",
+            "trait T { fn f(&self, x: m!(Self)); }",
+            "trait T { fn f(&self, x: m!(y)); }",
+            "trait T { fn f(&self, #[a(Self)] x: u8); }",
+            "trait T { fn f(&self, #[a(impl)] x: u8); }",
+            "trait T { fn f(&self, #[cfg(Self)] x: u8); }",
+            "trait T { fn f(&self, #[cfg(impl)] x: u8); }",
+            "trait T { fn f(&self, x: impl Debug); }",
+            "trait T { fn f(&self) -> impl Debug; }",
+            "trait T { fn f(&self, x: Box<impl Debug>); }",
+            "trait T { fn f(&self, x: fn(Self)); }",
+            "trait T { fn f(self); }",
+            "trait T { fn f(self: Box<Self>); }",
+            "trait T { fn f(); }",
+            "trait T { fn f(&self) { let _: Self = x(); } }",
+            "trait T { async fn f(&self); }",
+            "trait T { fn f<U>(&self, u: U); }",
+            "trait T { fn f(&self) where u8: Copy; }",
+            "trait T { type A; fn f(&self); }",
+            "trait T { const C: u8; }",
+            "trait T { m!(); }",
+            "trait T {}",
+            "trait T { fn f(&self, x: [u8; 3], y: (u8, bool), z: &[u8]); }",
+            "trait T { fn f(&self, Self_: u8); }",
+        ];
+        for src in traits {
+            let item: Item = syn::parse_str(src).unwrap_or_else(|e| panic!("{}: {}", e, src));
+            // The reference saw the item without its `#[cfg]`s; the code sees
+            // the marked tree.
+            let (stripped, _) = strip_true_cfgs(item.clone()).unwrap();
+            let (stripped, marked) = match (stripped, item) {
+                (Item::Trait(a), Item::Trait(b)) => (a, b),
+                _ => unreachable!(),
+            };
+            let marked = match prepare(
+                Item::Trait(marked),
+                None,
+                &Options::default(),
+                &OwnedAttrs::new(),
+            )
+            .item
+            {
+                Item::Trait(t) => t,
+                _ => unreachable!(),
+            };
+            assert_eq!(
+                trait_is_simple_dyn(&marked),
+                reference_simple_dyn(&stripped),
+                "{}",
+                src
+            );
+        }
+    }
+}

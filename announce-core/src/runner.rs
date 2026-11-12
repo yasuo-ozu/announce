@@ -49,11 +49,11 @@
 //! - `__announce_format_version = "1"` ([`RUNNER_FORMAT`]) is an *entry of the arguments of
 //!   the runner*, an attribute macro. It versions the encoding of those arguments, and is
 //!   read by the runners of two versions of `announce` that meet on one item.
-//! - `@announce_format "1"` ([`crate::helper::ANNOUNCE_FORMAT`]) is the *first tokens of a
+//! - `@announce_format "1"` ([`crate::format::ANNOUNCE_FORMAT`]) is the *first tokens of a
 //!   chain call*: every macro call that announce makes to the next element of a chain (a
 //!   trampoline, a transformer, a callback, a check, the query of the checks, the sentinel
 //!   below). It versions the wire format of those calls, and is read by the macros that
-//!   receive them, also those of the users (see [`crate::helper::Input`]).
+//!   receive them, also those of the users (see [`crate::format::Input`]).
 //!
 //! The runner attribute is not a chain call, so it has no `@announce_format`; the chain
 //! calls are not attributes, so they have no `__announce_format_version`. A version error of
@@ -63,7 +63,7 @@
 //! # `#[announce(ARGS)]`
 //!
 //! 1. If it has checks, it asks them which attributes they own (the query; it runs once
-//!    for an announcement). See [`crate::finish`].
+//!    for an announcement). See [`crate::check::finish`].
 //! 2. An item that has no other outer attribute that could expand has nothing to wait for:
 //!    the trampoline is generated at once, and no runner is put on the item. Documentation
 //!    (`///` is the attribute `doc`), `#[repr(..)]` and the like cannot expand (see
@@ -132,7 +132,7 @@
 //! kept with its runner, so nothing else follows.
 //!
 //! If generation fails (the capture derive reports a type error, say) it emits a stand-in for
-//! what the sentinel needs next to its error (`generate::sentinel_stub`: an impl, or a macro
+//! what the sentinel needs next to its error (`sentinel::sentinel_stub`: an impl, or a macro
 //! with the arm of the sentinel), so that the sentinel does not add an error about the same
 //! item; the dummy of the capture derive tells it the kind. The same is done by the runner
 //! when it reports a version error. Errors where the runner and the trampoline go away
@@ -167,7 +167,7 @@
 //!    or of another), and nor is a renamed import (`#[ann]`): a late one of those makes a
 //!    second trampoline (E0252);
 //! 3. generates the trampoline and the `Announce` impl, with the merged options
-//!    ([`crate::capture_output`]): the item without the attributes that the checks own
+//!    ([`crate::capture::capture_output`]): the item without the attributes that the checks own
 //!    (they stay in the payload; without the item at all, with `mock` or
 //!    `emit_item = false`) and the hidden capture derive, which sees the item with every
 //!    nested `#[cfg]` evaluated.
@@ -183,10 +183,11 @@
 //! others can still add announcements (each of them is one more `#[announce]`); they do
 //! so by their own expansions, which the argument does not cover.
 
-use crate::helper::OwnedAttrs;
+use crate::format::OwnedAttrs;
 use crate::options::{MergeConflict, Options};
 use crate::scan::{self, Outer, OuterAttr};
-use crate::tokens::{contains_ident, error_with_item, respan, split_commas};
+use crate::sentinel::Sentinel;
+use crate::tokens::{contains_ident, error_with_item, split_commas};
 use proc_macro2::{Delimiter, Group, Ident, Span, TokenStream, TokenTree};
 use template_quote::{quote, ToTokens};
 
@@ -208,114 +209,6 @@ const OWNED_KEY: &str = "__announce_owned";
 /// The entry of the arguments that holds the kind of the sentinel (`"impl"` or `"macro"`),
 /// if the announcement that put the runner on the item emitted one.
 const SENTINEL_KEY: &str = "__announce_sentinel";
-
-/// What the announcement that puts the runner on an item emits next to the item, to fail
-/// at the definition if the runner never runs (a macro below `#[announce]` that returns
-/// the item without its attributes drops the runner, and then nothing is announced).
-///
-/// - [`Sentinel::Impl`]: `const _: () = { trait __AnnounceSentinel {}
-///   impl __AnnounceSentinel for S where S: KRATE::Announce {} };`. It needs the runner to
-///   implement `Announce` for a type that can be named without reading generics: a struct,
-///   enum or union without generic parameters, announced without `mock` and
-///   `emit_item = false`. The bound is in a `where` clause so that the sentinel is not a use
-///   of `S` for the dead-code lint.
-/// - [`Sentinel::Macro`]: `NAME! { @announce_format "1" @__announce_exists }`, a call of the
-///   trampoline, which has an arm for it. Everything else.
-///
-/// Both are items (or statements) that expand right after the item, and the first one that
-/// cannot be resolved is the error: `Announce` is not implemented for `S`, or "cannot find
-/// macro `NAME`", at the name of the item.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Sentinel {
-    Impl,
-    Macro,
-}
-
-impl Sentinel {
-    fn word(self) -> &'static str {
-        match self {
-            Sentinel::Impl => "impl",
-            Sentinel::Macro => "macro",
-        }
-    }
-
-    /// The sentinel of two runners that are merged: `Impl` wins, as it is the one that
-    /// the options can break.
-    fn merge(target: Option<Sentinel>, folder: Option<Sentinel>) -> Option<Sentinel> {
-        match (target, folder) {
-            (Some(Sentinel::Impl), _) | (_, Some(Sentinel::Impl)) => Some(Sentinel::Impl),
-            (a, b) => a.or(b),
-        }
-    }
-
-    /// The word that tells the `Capture` derive, in its `#[__announce(..)]`, which
-    /// stand-in to emit if it fails.
-    pub(crate) fn capture_word(self) -> &'static str {
-        match self {
-            Sentinel::Impl => "sentinel_impl",
-            Sentinel::Macro => "sentinel_macro",
-        }
-    }
-
-    pub(crate) fn from_capture_word(word: &str) -> Option<Sentinel> {
-        match word {
-            "sentinel_impl" => Some(Sentinel::Impl),
-            "sentinel_macro" => Some(Sentinel::Macro),
-            _ => None,
-        }
-    }
-
-    fn from_word(word: &str) -> Option<Sentinel> {
-        match word {
-            "impl" => Some(Sentinel::Impl),
-            "macro" => Some(Sentinel::Macro),
-            _ => None,
-        }
-    }
-
-    /// The sentinel that an announcement with these options makes for this item.
-    pub(crate) fn of(head: &scan::Head, opts: &Options) -> Sentinel {
-        let adt = matches!(
-            head.kind,
-            scan::Kind::Struct | scan::Kind::Enum | scan::Kind::Union
-        );
-        if adt && !head.generic && opts.mock.is_none() && opts.emit_item {
-            Sentinel::Impl
-        } else {
-            Sentinel::Macro
-        }
-    }
-
-    /// The sentinel itself. `cfgs` are the `#[cfg(..)]` attributes of the item, which the
-    /// sentinel has to have too (an item that is `cfg`'d out is not announced).
-    fn tokens(self, head: &scan::Head, opts: &Options, cfgs: &TokenStream) -> TokenStream {
-        match self {
-            Sentinel::Impl => {
-                let krate = opts.krate();
-                let ident = &head.ident;
-                // The bound has the span of the name of the item, so that its error is
-                // reported there, not at the attribute.
-                let bound = respan(quote! { #krate::Announce }, ident.span());
-                quote! {
-                    #cfgs
-                    #[allow(deprecated)]
-                    const _: () = {
-                        trait __AnnounceSentinel {}
-                        impl __AnnounceSentinel for #ident where #ident: #bound {}
-                    };
-                }
-            }
-            Sentinel::Macro => {
-                let name = opts
-                    .macro_name
-                    .clone()
-                    .unwrap_or_else(|| head.ident.clone());
-                let format = crate::helper::format_prefix();
-                quote! { #cfgs #name! { #format @__announce_exists } }
-            }
-        }
-    }
-}
 
 fn conflict(c: &MergeConflict, item: &TokenStream) -> TokenStream {
     error_with_item(c.message(), item)
@@ -888,7 +781,7 @@ pub(crate) fn run(args: TokenStream, item: TokenStream) -> TokenStream {
         );
         if let (Ok(mine), Ok(head)) = (RunnerArgs::read(args), scan::head(&item)) {
             if let Some(sentinel) = mine.sentinel {
-                out.extend(crate::generate::sentinel_stub(
+                out.extend(crate::sentinel::sentinel_stub(
                     sentinel,
                     &head.ident,
                     &mine.opts,
@@ -942,7 +835,7 @@ pub(crate) fn run(args: TokenStream, item: TokenStream) -> TokenStream {
     };
     let random = crate::tokens::random_u64();
     let attr = mine.opts.to_token_stream();
-    errors.extend(crate::capture_output(
+    errors.extend(crate::capture::capture_output(
         &mine.opts,
         &attr,
         item,

@@ -194,7 +194,7 @@ impl OuterAttr {
     }
 
     /// The first segment of the path is one of `owned` (see `OwnedAttrs::owns`).
-    pub(crate) fn is_owned_by(&self, owned: &crate::helper::OwnedAttrs) -> bool {
+    pub(crate) fn is_owned_by(&self, owned: &crate::format::OwnedAttrs) -> bool {
         !self.leading_colon
             && self.segments.first().map_or(false, |s| {
                 owned.contains(s.to_string().trim_start_matches("r#"))

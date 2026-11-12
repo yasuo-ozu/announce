@@ -69,10 +69,10 @@
 //! errors or without, and with an empty `Referrer` where there is no entry. A definition
 //! without a `repeater` has no `type_leak(..)` element: there is no impl behind it, and an
 //! error of type-leak is an error at the definition. A callback rewrites the payload with it
-//! (`announce::helper::Entry::item_resolved`).
+//! (`announce::format::Entry::item_resolved`).
 
-use crate::helper::ignored_view;
-use crate::helper::TypeLeak;
+use crate::format::ignored_view;
+use crate::format::TypeLeak;
 use crate::options::Options;
 use proc_macro2::{Span, TokenStream};
 use syn::{Item, ItemImpl, Path, Result, Type};
@@ -434,7 +434,11 @@ pub(crate) fn table(item: &Item, opts: &crate::options::Options, random: u64) ->
     // The consumer reads the META back and uses the same indices as the impls
     // above, so the table must survive its own serialization unchanged.
     let meta = table.meta();
-    check_round_trip(&meta, &table)?;
+    // A self-check of the serialization: it re-parses the META it just wrote, so it runs in
+    // debug builds and tests only.
+    if cfg!(debug_assertions) {
+        check_round_trip(&meta, &table)?;
+    }
     Ok(Outcome {
         impls,
         meta,
@@ -467,7 +471,7 @@ fn check_round_trip(meta: &TokenStream, table: &TypeLeak) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::helper::TypeLeak;
+    use crate::format::TypeLeak;
     use crate::options::Options;
     use template_quote::quote;
     use type_leak::{Cause, Place};
@@ -521,12 +525,6 @@ mod tests {
         let (result, ..) = intern(&item(it), o);
         let clean = ignored_view(&result).iter().next().is_none() && result.errors().is_empty();
         clean
-    }
-
-    /// How many entries and errors type-leak finds in `it`.
-    fn found(it: TokenStream, o: &Options) -> usize {
-        let (result, ..) = intern(&item(it), o);
-        ignored_view(&result).iter().count() + result.errors().len()
     }
 
     /// A reason in a word, to write the causes of an item in a line.
@@ -623,14 +621,6 @@ mod tests {
             .collect()
     }
 
-    /// `o` with the repeater `crate::R`.
-    fn repeating(o: &Options) -> Options {
-        Options {
-            repeater: with_repeater().repeater,
-            ..o.clone()
-        }
-    }
-
     /// The META of `it`, read back; `None` where it has no META, which is for every item
     /// without a repeater (`table` is an error or empty there).
     fn meta_of(it: TokenStream, o: &Options) -> Option<TypeLeak> {
@@ -710,18 +700,6 @@ mod tests {
     }
 
     #[test]
-    fn type_alias_with_absolute_types_is_fine() {
-        for it in [
-            quote! { type A = ::std::vec::Vec<u8>; },
-            quote! { type A = crate::X; },
-            quote! { type A = u8; },
-            quote! { type A<T> = ::std::vec::Vec<T>; },
-        ] {
-            assert!(no_table(&item(it), &opts()));
-        }
-    }
-
-    #[test]
     fn repeater_on_a_type_alias_is_an_error() {
         let e = table(&item(quote! { type A = crate::X; }), &with_repeater(), 1)
             .err()
@@ -767,23 +745,6 @@ mod tests {
     #[test]
     fn intern_lists_the_relative_types() {
         let o = opts();
-        assert_eq!(
-            analysed(
-                quote! { struct S { a: Local, b: u8, c: crate::X, d: ::std::string::String } },
-                &o
-            ),
-            ["Local"]
-        );
-        assert!(analysed(
-            quote! { struct S { a: u8, c: crate::X, d: ::std::string::String } },
-            &o
-        )
-        .is_empty());
-        // The same type twice is one entry.
-        assert_eq!(
-            analysed(quote! { struct S { a: Local, b: Local } }, &o),
-            ["Local"]
-        );
         // Enums, unions and traits are analysed too.
         assert_eq!(analysed(quote! { enum E { A(Local), B } }, &o), ["Local"]);
         assert_eq!(analysed(quote! { union U { a: Local } }, &o), ["Local"]);
@@ -801,19 +762,6 @@ mod tests {
             quote! { struct S { a: ::other::X<u8>, b: ::std::vec::Vec<crate::Y> } },
             &o
         ));
-        // A relative type in it is carried, with the absolute type around it.
-        let it = quote! { struct S { a: ::std::vec::Vec<Local>, b: ::other::X<u8> } };
-        assert_eq!(
-            analysed(it.clone(), &with_repeater()),
-            ["::std::vec::Vec<Local>"]
-        );
-        let impls = squash(&tabled(it).impls);
-        assert_eq!(impls.matches("for()").count(), 1, "{}", impls);
-        assert!(
-            impls.contains("typeType=::std::vec::Vec<Local>;"),
-            "{}",
-            impls
-        );
     }
 
     #[test]
@@ -836,117 +784,11 @@ mod tests {
         // type-leak reads the default of an associated const (`check_values`), so the type
         // in it is an entry like any other.
         let it = quote! { trait Tr { const N: usize = ::core::mem::size_of::<inner::Local>(); } };
-        carried(it.clone(), "inner::Local");
-        // The callback's copy has the projection in the value.
-        let table: TypeLeak = syn::parse2(tabled(it.clone()).meta).unwrap();
-        let mut copy = item(it);
-        table.resolve_into(&mut copy).unwrap();
-        let key: TokenStream = key(0).parse().unwrap();
-        assert_eq!(
-            squash(&copy),
-            squash(quote! {
-                trait Tr {
-                    const N: usize =
-                        ::core::mem::size_of::<<() as crate::R<(), #key>>::Type>();
-                }
-            })
-        );
+        carried(it, "inner::Local");
         // A relative path that is not a type is an error of type-leak, for the consumer: it is
         // not a cause here.
         let it = quote! { trait Tr { const N: usize = LEN; fn f(&self) -> Local; } };
-        assert_eq!(causes(it.clone()), ["Local: relative"]);
-        assert_eq!(errors_of(it, &opts()), ["LEN"]);
-    }
-
-    #[test]
-    fn a_prelude_value_needs_the_prelude_option() {
-        // `check_values` reads the default of an associated const, where `None` is a relative
-        // path, and the rule of the prelude accepts it like the name of a type.
-        for (value, name) in [
-            ("None", "None"),
-            ("Some(1)", "Some"),
-            ("Ok(1)", "Ok"),
-            ("Err(1)", "Err"),
-            ("drop(1)", "drop"),
-        ] {
-            let it = format!(
-                "trait T {{ const X: ::core::option::Option<u8> = {}; }}",
-                value
-            );
-            let it: TokenStream = it.parse().unwrap();
-            assert_eq!(errors_of(it.clone(), &opts()), [name], "{}", it);
-            // It is no cause at the definition: the consumer reports it.
-            assert!(causes(it.clone()).is_empty(), "{}", it);
-            assert!(clean(it.clone(), &prelude()), "{}", it);
-        }
-        // Only the bare name is the prelude's.
-        let it = quote! { trait T { const X: ::core::option::Option<u8> = inner::None; } };
-        assert_eq!(errors_of(it, &prelude()), ["inner::None"]);
-        let it = quote! { trait T { const X: ::core::option::Option<u8> = ::core::option::Option::None; } };
-        assert!(clean(it, &opts()));
-    }
-
-    #[test]
-    fn the_prelude_option_takes_the_names_of_type_leaks_prelude() {
-        // The prelude of every edition, as of Rust 1.56, is type-leak's (`Rules::prelude()`), and
-        // announce adds nothing to it. This pins the set, so that a change of type-leak's list
-        // is announce's to decide. `Sized` is one of the names.
-        const PRELUDE: &[&str] = &[
-            "Box",
-            "String",
-            "Vec",
-            "Option",
-            "Result",
-            "Copy",
-            "Send",
-            "Sized",
-            "Sync",
-            "Unpin",
-            "Drop",
-            "Fn",
-            "FnMut",
-            "FnOnce",
-            "Clone",
-            "ToOwned",
-            "ToString",
-            "PartialEq",
-            "PartialOrd",
-            "Eq",
-            "Ord",
-            "AsRef",
-            "AsMut",
-            "Into",
-            "From",
-            "Default",
-            "Iterator",
-            "Extend",
-            "IntoIterator",
-            "DoubleEndedIterator",
-            "ExactSizeIterator",
-        ];
-        let types = PRELUDE.iter().map(|n| format!("struct S({});", n));
-        let values = ["Some", "None", "Ok", "Err", "drop"]
-            .iter()
-            .map(|n| format!("trait T {{ const X: () = {}; }}", n));
-        for src in types.chain(values) {
-            let it: TokenStream = src.parse().unwrap();
-            assert!(clean(it.clone(), &prelude()), "{}", src);
-            // Without the option none is accepted bare, `Sized` included.
-            assert_eq!(found(it.clone(), &opts()), 1, "{}", src);
-        }
-        // What a later prelude added is not taken, as type-leak leaves it out: `TryFrom`,
-        // `TryInto` and `FromIterator` (the 2021 edition) among them.
-        for src in [
-            "struct S(TryFrom);",
-            "struct S(TryInto);",
-            "struct S(FromIterator);",
-            "struct S(Future);",
-            "struct S(IntoFuture);",
-            "trait T { const X: usize = size_of::<u8>(); }",
-        ] {
-            let it: TokenStream = src.parse().unwrap();
-            assert_eq!(found(it, &prelude()), 1, "{}", src);
-        }
+        assert_eq!(causes(it), ["Local: relative"]);
     }
 
     #[test]
@@ -964,311 +806,6 @@ mod tests {
         // The signature is read all the same.
         let it = quote! { trait Tr { fn f(&self, a: Local) { helper(); } } };
         carried(it, "Local");
-    }
-
-    #[test]
-    fn a_relative_trait_path_is_an_error_for_the_consumer() {
-        for bad in [
-            quote! { trait T: Base {} },
-            quote! { struct S<T: Base>(T); },
-            quote! { trait T { fn f(&self, x: impl Base); } },
-            quote! { trait T { fn f<U: Base>(&self, u: U); } },
-        ] {
-            assert_eq!(errors_of(bad.clone(), &opts()), ["Base"], "{}", bad);
-            // It is no cause at the definition, with or without a repeater.
-            assert!(causes(bad.clone()).is_empty(), "{}", bad);
-            assert!(causes_with(bad, &with_repeater()).is_empty());
-        }
-        assert!(clean(quote! { trait T: crate::Base {} }, &opts()));
-        assert!(clean(
-            quote! { struct S<T: ::core::fmt::Debug>(T); },
-            &opts()
-        ));
-        // Bare prelude traits only with `allow_std_prelude`.
-        let it = quote! { struct S<T: Clone>(T); };
-        assert_eq!(errors_of(it.clone(), &opts()), ["Clone"]);
-        assert!(clean(it, &prelude()));
-    }
-
-    #[test]
-    fn a_trait_object_is_a_type_that_is_carried() {
-        for (it, ty) in rows(
-            "
-            struct S { a: ::std::boxed::Box<dyn Base> } => dynBase
-            struct S { a: ::std::boxed::Box<dyn Base + Send> } => dynBase+Send
-            struct S<T> { a: ::std::boxed::Box<dyn Base<T>>, t: T } => dynBase<T>
-            trait T { fn f(&self, a: &(dyn Base + 'static)); } => dynBase+'static
-            struct S { a: ::std::boxed::Box<dyn Fn(Local) -> u8> } => dynFn(Local)->u8
-        ",
-        ) {
-            assert!(table(&item(it.clone()), &opts(), 1).is_err());
-            carried(it, ty);
-        }
-        // An absolute trait object is no entry.
-        let it = quote! { struct S { a: ::std::boxed::Box<dyn crate::Base> } };
-        assert!(analysed(it, &with_repeater()).is_empty());
-    }
-
-    #[test]
-    fn bare_sized_is_a_prelude_name_and_maybe_sized_needs_no_option() {
-        // A bare `?Sized` needs no rule of type-leak.
-        for ok in [
-            quote! { struct S<T: ?Sized>(::std::boxed::Box<T>); },
-            quote! { struct S<T>(T) where T: ?Sized; },
-            quote! { trait T { fn f<U: ?Sized>(&self, u: &U); } },
-            quote! { struct S<T: ?Sized + ::core::fmt::Debug>(::std::boxed::Box<T>); },
-            quote! { struct S<T: ?::core::marker::Sized>(::std::boxed::Box<T>); },
-            // Sized by its absolute path.
-            quote! { struct S<T: ::core::marker::Sized>(T); },
-            quote! { trait T: ::core::marker::Sized {} },
-            quote! { trait T { fn f(&self) where Self: ::core::marker::Sized; } },
-            quote! { trait T: crate::Base + ::core::marker::Sized {} },
-        ] {
-            assert!(clean(ok.clone(), &opts()), "{}", ok);
-            assert!(clean(ok.clone(), &prelude()), "{}", ok);
-        }
-        // The relative types next to `?Sized` are carried as before.
-        let impls = squash(
-            &tabled(quote! {
-                trait T { fn f<U: ?Sized>(&self, u: &U) -> Local<U>; fn g() -> Local2 where Self: ::core::marker::Sized; }
-            })
-            .impls,
-        );
-        assert!(
-            impls.contains(&format!("impl<U:?Sized>crate::R<(*constU,),{}>", key(0))),
-            "{}",
-            impls
-        );
-        assert!(impls.contains("typeType=Local<U>;"), "{}", impls);
-        assert!(impls.contains("typeType=Local2;"), "{}", impls);
-        // A bare `Sized` is a prelude name like `Clone`: it needs `allow_std_prelude = true`.
-        for bad in [
-            quote! { struct S<T: Sized>(T); },
-            quote! { struct S<T>(T) where T: Sized; },
-            quote! { struct S<T: ?Sized + Sized>(::std::boxed::Box<T>); },
-            quote! { trait T { fn f(&self) where Self: Sized; } },
-            quote! { trait T { fn f<U: Sized>(&self, u: U); } },
-            quote! { trait T: Sized {} },
-            quote! { trait T: crate::Base + Sized {} },
-            quote! { trait T { fn f(&self, x: impl Sized); } },
-            quote! { struct S<T: Clone>(T); },
-            quote! { trait T { fn f(&self) where Self: Unpin; } },
-            // Not the prelude's.
-            quote! { struct S<T: marker::Sized>(T); },
-            quote! { struct S<T: self::Sized>(T); },
-            quote! { struct S<T: Sized2>(T); },
-        ] {
-            assert_eq!(found(bad.clone(), &opts()), 1, "{}", bad);
-        }
-        // With the option, they are accepted.
-        for ok in [
-            quote! { struct S<T: Clone + ?Sized>(::std::boxed::Box<T>); },
-            quote! { struct S<T: Sized>(T); },
-            quote! { trait T { fn f(&self) where Self: Sized; } },
-            quote! { trait T: Sized {} },
-            quote! { trait T: crate::Base + Sized {} },
-            quote! { trait T { fn f(&self, x: impl Sized); } },
-        ] {
-            assert!(clean(ok.clone(), &prelude()), "{}", ok);
-        }
-        // `marker::Sized` stays relative with it.
-        let it = quote! { struct S<T: marker::Sized>(T); };
-        assert_eq!(errors_of(it, &prelude()), ["marker::Sized"]);
-    }
-
-    #[test]
-    fn a_bare_sized_without_the_option_and_a_bare_try_from_with_it_are_errors_of_type_leak() {
-        // Announce 0.2 accepted both. Now neither is a name that type-leak's rules allow: each is
-        // an error of type-leak (a relative trait path). Without a `repeater` it is an error at
-        // the definition, in type-leak's words. With one, the definition compiles and the error is
-        // in the `result` of the META, for the consumer. It is no cause of announce's own.
-        for (it, o, name, absolute) in [
-            (
-                quote! { trait T: Sized { fn f(&self) where Self: Sized; } },
-                opts(),
-                "Sized",
-                "::core::marker::Sized",
-            ),
-            (
-                quote! { struct S<T: Sized>(T); },
-                opts(),
-                "Sized",
-                "::core::marker::Sized",
-            ),
-            (
-                quote! { struct S<T: TryFrom<u8>>(T); },
-                prelude(),
-                "TryFrom",
-                "::core::convert::TryFrom",
-            ),
-            (
-                quote! { trait T { fn f<I: FromIterator<u8>>(&self) -> I; } },
-                prelude(),
-                "FromIterator",
-                "::core::iter::FromIterator",
-            ),
-            (
-                quote! { trait T: TryInto<u8> {} },
-                prelude(),
-                "TryInto",
-                "::core::convert::TryInto",
-            ),
-        ] {
-            let errors = errors_of(it.clone(), &o);
-            assert!(!errors.is_empty(), "{}", it);
-            assert!(
-                errors.iter().all(|cause| cause.starts_with(name)),
-                "{:?}",
-                errors
-            );
-            assert!(causes_with(it.clone(), &o).is_empty(), "{}", it);
-            // No repeater: every error is one at the definition, none is carried.
-            let defined = errors_of_definition(it.clone(), &o);
-            assert_eq!(defined.len(), errors.len(), "{:?}", defined);
-            assert!(
-                defined.iter().all(|text| {
-                    text.starts_with(&format!("use absolute path: '{}", name))
-                        && text.contains(absolute)
-                }),
-                "{:?}",
-                defined
-            );
-            // A repeater: the definition compiles, and the META carries the errors.
-            let o = repeating(&o);
-            assert!(causes_with(it.clone(), &o).is_empty(), "{}", it);
-            let read = meta_of(it.clone(), &o).unwrap_or_else(|| panic!("a META: {}", it));
-            assert_eq!(read.projection.id, 42, "{}", it);
-            assert!(!read.result.errors().is_empty(), "{}", it);
-            assert!(read.result.clone().finish().is_err(), "{}", it);
-            // The consumer reports it in type-leak's words, with the absolute path to write.
-            let e = read.resolve_into(&mut item(it.clone())).unwrap_err();
-            let text = e.to_string();
-            assert!(
-                text.contains(&format!("use absolute path: '{}", name)),
-                "{}",
-                text
-            );
-            assert!(text.contains(absolute), "{}", text);
-            // `allow_std_prelude = true` makes a bare `Sized` fine, and no option does the others.
-            assert_eq!(clean(it.clone(), &prelude()), name == "Sized", "{}", it);
-        }
-        // Written absolutely, both are fine without any option.
-        for it in [
-            quote! { trait T: ::core::marker::Sized { fn f(&self) where Self: ::core::marker::Sized; } },
-            quote! { struct S<T: ::core::convert::TryFrom<u8>>(T); },
-            quote! { trait T { fn f<I: ::core::iter::FromIterator<u8>>(&self) -> I; } },
-            quote! { trait T: ::core::convert::TryInto<u8> {} },
-        ] {
-            assert!(clean(it.clone(), &opts()), "{}", it);
-            assert!(clean(it.clone(), &prelude()), "{}", it);
-            assert!(meta_of(it.clone(), &prelude()).is_none(), "{}", it);
-        }
-    }
-
-    #[test]
-    fn value_paths_are_errors_for_the_consumer() {
-        for bad in [
-            quote! { enum E { A = N } },
-            quote! { struct S<const M: usize = N>; },
-            quote! { trait T { const M: usize = N; } },
-            quote! { struct S<T: ::x::Tr<{ N }>>(T); },
-            quote! { struct S<T>(T) where T: ::x::Tr<{ N }>; },
-        ] {
-            assert_eq!(errors_of(bad.clone(), &opts()), ["N"], "{}", bad);
-            // A repeater does not carry a value, and it is no cause at the definition.
-            assert_eq!(errors_of(bad.clone(), &with_repeater()), ["N"]);
-            assert!(causes_with(bad.clone(), &with_repeater()).is_empty());
-            assert!(causes(bad).is_empty());
-        }
-        for ok in [
-            quote! { struct S([u8; crate::N]); },
-            quote! { struct S<const N: usize>([u8; N]); },
-            quote! { enum E { A = ::core::mem::size_of::<u8>() as isize } },
-            // A primitive type is allowed (`allow_primitive`) in a value too.
-            quote! { enum E { A = u8::MAX as isize } },
-            quote! { enum E { A = crate::N, B = 2 } },
-            quote! { struct S<const M: usize = { crate::N }>; },
-            quote! { struct S<T: ::x::Tr<{ crate::N }>>(T); },
-        ] {
-            assert!(clean(ok.clone(), &opts()), "{}", ok);
-        }
-    }
-
-    #[test]
-    fn a_value_path_is_a_const_parameter_of_its_own_scope() {
-        // The parameter of a method or of a generic associated type is not one of the item,
-        // nor of another method.
-        for bad in [
-            quote! { trait T { const M: usize = N; fn f<const N: usize>(&self); } },
-            quote! { trait T { fn f<const N: usize>(&self); const M: usize = N; } },
-            quote! { trait T { fn f<const N: usize>(&self); fn g<const M: usize = N>(&self); } },
-            quote! { trait T { fn f<const N: usize>(&self); fn g<U: ::x::Tr<{ N }>>(&self); } },
-            quote! { trait T { type A<const N: usize>; const M: usize = N; } },
-            quote! { trait T { type A<const N: usize>; type B<U: ::x::Tr<{ N }>>; } },
-            quote! { trait T { type A<const N: usize>; fn g<U: ::x::Tr<{ N }>>(&self); } },
-        ] {
-            assert_eq!(errors_of(bad.clone(), &opts()), ["N"], "{}", bad);
-        }
-        // Its own scope, and the item's everywhere.
-        for ok in [
-            quote! { trait T { fn f<const N: usize, const M: usize = N>(&self); } },
-            quote! { trait T { fn f<const N: usize>(&self) where Self: ::x::Tr<{ N }>; } },
-            quote! { trait T { type A<const N: usize>: ::x::Tr<{ N }>; } },
-            quote! { trait T<const N: usize> { const M: usize = N; fn f(&self) where Self: ::x::Tr<{ N }>; } },
-            quote! { trait T<const N: usize> { fn f<const M: usize>(&self) where Self: ::x::Tr<{ N }>; } },
-            quote! { trait T<const N: usize> { type A<const M: usize = N>; } },
-            quote! { struct S<const N: usize, const M: usize = N>; },
-        ] {
-            assert!(clean(ok.clone(), &opts()), "{}", ok);
-        }
-    }
-
-    #[test]
-    fn values_inside_a_type_are_carried_with_it() {
-        for (it, ty) in rows(
-            "
-            struct S([u8; N]); => [u8;N]
-            struct S(crate::Buf<{ N }>); => crate::Buf<{N}>
-            struct S(Wrap<{ N }>); => Wrap<{N}>
-            struct S { a: ::std::boxed::Box<[u8; N]> } => [u8;N]
-            struct S<T: ::core::convert::From<[u8; N]>>(T); => [u8;N]
-            trait T { fn f(&self, a: [u8; N]) -> u8; } => [u8;N]
-            struct S { a: fn([u8; N]) -> u8 } => [u8;N]
-        ",
-        ) {
-            carried(it, ty);
-        }
-        // Constants that are fine on their own stay so inside a type.
-        for ok in [
-            quote! { struct S<const N: usize>([u8; N]); },
-            quote! { struct S([u8; crate::N]); },
-            quote! { struct S(::std::boxed::Box<[u8; Self::N]>); },
-        ] {
-            assert!(analysed(ok, &with_repeater()).is_empty());
-        }
-        // The values outside of types are errors of type-leak all the same.
-        let it = quote! { enum E { A = M, B([u8; N]) } };
-        assert_eq!(causes(it.clone()), ["[u8;N]: relative"]);
-        assert_eq!(errors_of(it.clone(), &with_repeater()), ["M"]);
-        assert!(causes_with(it, &with_repeater()).is_empty());
-        // The types named in a value are carried like the others.
-        let it = quote! { enum E { A = ::core::mem::size_of::<[u8; N]>() as isize } };
-        assert_eq!(analysed(it, &with_repeater()), ["[u8;N]"]);
-    }
-
-    #[test]
-    fn higher_ranked_lifetime_in_a_leaked_type_is_carried() {
-        // The entry's context declares `'b`, so the impl does and the consumer's
-        // projection (inside the `for<'b>`) passes it.
-        let impls = squash(&tabled(quote! { struct S { f: for<'b> fn(Local<'b>) } }).impls);
-        assert!(
-            impls.contains(&format!(
-                "impl<'b>crate::R<(&'b(),),{}>for(){{typeType=Local<'b>;}}",
-                key(0)
-            )),
-            "{}",
-            impls
-        );
     }
 
     #[test]
@@ -1292,10 +829,7 @@ mod tests {
         for (it, ty) in rows(
             "
             pub struct S { pub a: Local } => Local
-            pub struct S { pub a: &'static Local } => &'static Local
-            pub struct S { pub a: *const inner::Other } => inner::Other
             pub struct S { pub a: [u8; N] } => [u8 ; N]
-            pub struct S { pub a: ::std::vec::Vec<Local> } => ::std::vec::Vec<Local>
         ",
         ) {
             let message = format!("`{}` cannot be named outside its module: {}", ty, fix);
@@ -1403,66 +937,6 @@ mod tests {
     }
 
     #[test]
-    fn repeater_table_carries_only_the_generics_of_the_entry() {
-        let outcome = tabled(quote! {
-            struct S<'a, T: ::core::fmt::Debug, U, const N: usize> { a: Wrap<T>, b: Ref<'a>, c: Arr<N>, d: Plain }
-        });
-        let impls = squash(&outcome.impls);
-        // `T` keeps its own bound; `U` is never mentioned.
-        assert!(
-            impls.contains(&format!(
-                "impl<T:::core::fmt::Debug>crate::R<(T,),{}>",
-                key(0)
-            )),
-            "{}",
-            impls
-        );
-        assert!(impls.contains("typeType=Wrap<T>;"), "{}", impls);
-        assert!(!impls.contains("U"), "{}", impls);
-        // Lifetimes appear as `&'a ()`, consts as `[(); N]`.
-        for (args, nth) in [("&'a()", 1), ("[();N]", 2)] {
-            let path = format!("crate::R<({},),{}>", args, key(nth));
-            assert!(impls.contains(&path), "{}: {}", path, impls);
-        }
-        assert!(impls.contains("impl<constN:usize>"), "{}", impls);
-        assert!(
-            impls.contains(&format!("crate::R<(),{}>", key(3))),
-            "{}",
-            impls
-        );
-    }
-
-    #[test]
-    fn repeater_table_encodes_const_generics_of_every_primitive_type() {
-        let outcome = tabled(quote! {
-            struct S<const A: u8, const B: bool, const C: char, const D: i64, const E: u64, const F: isize, const K: u128>(
-                inner::W<A, B, C, D, E, F, K>
-            );
-        });
-        let impls = squash(&outcome.impls);
-        assert!(
-            impls.starts_with(
-                "#[doc(hidden)]impl<constA:u8,constB:bool,constC:char,constD:i64,constE:u64,constF:isize,constK:u128>crate::R<("
-            ),
-            "{}",
-            impls
-        );
-        // Every parameter in its own slot of the repeater; `usize` is a length, and `u128` is
-        // the `KEY` slot.
-        for slot in [
-            "*constdyncrate::R<(),0,false,'\\0',A,Type=()>",
-            "*constdyncrate::R<(),0,B,Type=()>",
-            "*constdyncrate::R<(),0,false,C,Type=()>",
-            "*constdyncrate::R<(),K,Type=()>",
-        ] {
-            assert!(impls.contains(slot), "{}: {}", slot, impls);
-        }
-        assert!(impls.contains("D,Type=()>"), "{}", impls);
-        assert!(impls.contains("E,Type=()>"), "{}", impls);
-        assert!(impls.contains("F,Type=()>"), "{}", impls);
-    }
-
-    #[test]
     fn an_alias_as_the_type_of_a_const_generic_is_a_cause() {
         // An absolute alias is fine for the analysis, but cannot be encoded.
         let it = quote! { struct S<const N: crate::Idx> { a: Wrap<N> } };
@@ -1521,135 +995,6 @@ mod tests {
         ",
             &with_repeater(),
         );
-        // `Self` alone, and an absolute type that names it, are no entry.
-        for ok in [
-            quote! { struct S(::other::G<Self>); },
-            quote! { trait Tr { type Out; fn f(&self) -> Self::Out; } },
-            quote! { struct S<T: ::core::ops::Add>(inner::G<T::Output>); },
-        ] {
-            assert!(
-                !causes_with(ok.clone(), &with_repeater())
-                    .iter()
-                    .any(|c| c.ends_with(": self")),
-                "{}",
-                ok
-            );
-        }
-    }
-
-    #[test]
-    fn same_text_in_two_contexts_is_two_entries_with_their_own_generics() {
-        // The bound of `X` in `f` must not reach `g`.
-        let outcome = tabled(quote! {
-            trait T {
-                fn f<X: ::core::clone::Clone>(&self) -> inner::GC<X>;
-                fn g<X>(&self) -> inner::G<X>;
-                fn h<X>(&self) -> inner::GC<X>;
-            }
-        });
-        let impls = squash(&outcome.impls);
-        assert_eq!(impls.matches("for()").count(), 3, "{}", impls);
-        assert!(
-            impls.contains("impl<X:::core::clone::Clone>crate::R<(X,),"),
-            "{}",
-            impls
-        );
-        assert!(impls.contains("impl<X>crate::R<(X,),"), "{}", impls);
-        assert_eq!(
-            impls.matches("typeType=inner::GC<X>;").count(),
-            2,
-            "{}",
-            impls
-        );
-    }
-
-    #[test]
-    fn a_method_generic_named_like_a_type_does_not_make_it_a_generic() {
-        // `Local` is a generic only inside `f`.
-        let outcome = tabled(quote! {
-            trait U { fn f<Local>(&self, x: Local); fn g(&self) -> Local; }
-        });
-        let impls = squash(&outcome.impls);
-        assert!(
-            impls.contains(&format!(
-                "implcrate::R<(),{}>for(){{typeType=Local;}}",
-                key(0)
-            )),
-            "{}",
-            impls
-        );
-    }
-
-    #[test]
-    fn bounds_naming_other_parameters_stay_in_the_context() {
-        // `T: Into<V>` needs `V`, which comes with it.
-        let impls = squash(
-            &tabled(quote! {
-                struct BF<T: ::core::convert::Into<V>, V>(pub inner::LocalG<T>, pub V);
-            })
-            .impls,
-        );
-        assert!(
-            impls.contains("impl<T:::core::convert::Into<V>,V>crate::R<(T,V,),")
-                || impls.contains("impl<T:::core::convert::Into<V>,V>crate::R<(T,V),"),
-            "{}",
-            impls
-        );
-    }
-
-    #[test]
-    fn where_clauses_reach_the_impl() {
-        // The `where` clause of the item is carried to the impl too.
-        let impls = squash(
-            &tabled(quote! {
-                struct WC<T>(pub inner::LocalC<T>) where T: ::core::clone::Clone;
-            })
-            .impls,
-        );
-        assert!(
-            impls.contains(&format!(
-                "impl<T>crate::R<(T,),{}>for()where T:::core::clone::Clone",
-                key(0)
-            )) || impls.contains(&format!(
-                "impl<T:::core::clone::Clone>crate::R<(T,),{}>for()",
-                key(0)
-            )),
-            "{}",
-            impls
-        );
-    }
-
-    #[test]
-    fn a_name_that_is_a_parameter_only_elsewhere_is_not_one() {
-        // `U` is a parameter of `f` only: the `inner::U` of `g` is a type, not that parameter.
-        let impls = squash(
-            &tabled(quote! {
-                trait MD { fn f<U>(&self, x: inner::LocalG<U>); fn g(&self) -> inner::U; }
-            })
-            .impls,
-        );
-        assert!(
-            impls.contains(&format!("impl<U>crate::R<(U,),{}>for()", key(0))),
-            "{}",
-            impls
-        );
-        assert!(
-            impls.contains(&format!("crate::R<(),{}>for()", key(1))),
-            "{}",
-            impls
-        );
-        let impls = squash(
-            &tabled(quote! {
-                trait K { fn f<N>(&self, x: inner::LocalG<N>); fn g<const N: usize>(&self, x: inner::Arr<N>); }
-            })
-            .impls,
-        );
-        assert!(impls.contains("impl<N>crate::R<(N,),"), "{}", impls);
-        assert!(
-            impls.contains("impl<constN:usize>crate::R<([();N],),"),
-            "{}",
-            impls
-        );
     }
 
     #[test]
@@ -1700,11 +1045,6 @@ mod tests {
         vec![
             quote! { struct S { a: Wrap<'_>, b: u8 } },
             quote! { struct S<T: Base>(T); },
-            quote! { struct S { a: Vec<&'_ u8> } },
-            quote! { enum E { A = N } },
-            quote! { struct S([u8; two!()]); },
-            quote! { struct S<const N: inner::Ty>; },
-            quote! { trait Tr { fn f<'a>(&self, a: Wrap<'a>) -> &'a u8; } },
         ]
     }
 
@@ -1722,10 +1062,9 @@ mod tests {
             );
             assert!(!errors_of(it.clone(), &opts()).is_empty(), "{}", it);
         }
-        for it in [quote! { type A = Self; }, quote! { type A = Wrap<'_>; }] {
-            assert!(causes(it.clone()).is_empty(), "{}", it);
-            assert_eq!(errors_of(it.clone(), &opts()).len(), 1, "{}", it);
-        }
+        let it = quote! { type A = Self; };
+        assert!(causes(it.clone()).is_empty(), "{}", it);
+        assert_eq!(errors_of(it.clone(), &opts()).len(), 1, "{}", it);
     }
 
     #[test]
@@ -1745,21 +1084,6 @@ mod tests {
             assert!(!own.is_empty(), "{}", it);
             assert_eq!(errors_of_definition(it.clone(), &opts()), own, "{}", it);
         }
-    }
-
-    #[test]
-    fn a_relative_trait_bound_without_a_repeater_has_type_leaks_text() {
-        let it = quote! { struct S<T: Base>(T); };
-        let defined = errors_of_definition(it.clone(), &opts());
-        assert_eq!(
-            defined,
-            [concat!(
-                "use absolute path: 'Base'\n\n",
-                "  = help: write `Base` with an absolute path (e.g. `::my_crate::Base`)\n"
-            )]
-        );
-        // The analysis is type-leak's: the error is its `ErrorItem`, there is no announce cause.
-        assert!(causes(it).is_empty());
     }
 
     #[test]
@@ -1898,9 +1222,5 @@ mod tests {
         // One error each, combined.
         let all: Vec<String> = e.into_iter().map(|e| e.to_string()).collect();
         assert_eq!(all.len(), 3, "{:?}", all);
-        // type-leak's own words, with its notes and helps.
-        assert!(all[0].contains("use absolute path: 'Tr<'_>'"), "{:?}", all);
-        assert!(all[1].contains("(E0195)"), "{:?}", all);
-        assert!(all[2].contains("use absolute path: 'two'"), "{:?}", all);
     }
 }

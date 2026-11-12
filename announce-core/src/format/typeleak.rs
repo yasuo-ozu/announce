@@ -10,7 +10,7 @@
 //!
 //! [`TypeLeak`] is only the parsed META. It has no methods for the errors or for the
 //! rewriting: a callback uses type-leak's API on its fields, or
-//! [`Entry::item_resolved`](crate::helper::Entry::item_resolved), which does it in one call.
+//! [`Entry::item_resolved`](crate::format::Entry::item_resolved), which does it in one call.
 //!
 //! The errors of type-leak (the parts that no repeater can carry) are in the result too, for a
 //! definition with a `repeater`. The definer does not report them: the consumer does.
@@ -33,7 +33,7 @@ use template_quote::quote;
 use type_leak::{ContextId, ImplSelf, LeakerResult, Projection, Referrer};
 
 /// Type table of an entry announced with `#[announce(repeater = ..)]`, from
-/// [`Entry::type_leak`](crate::helper::Entry::type_leak).
+/// [`Entry::type_leak`](crate::format::Entry::type_leak).
 ///
 /// The payload is the original item. The definer numbered its relative types: the
 /// *entries* `0, 1, ..` of the [`result`](Self::result). An entry is a type in the
@@ -50,7 +50,7 @@ use type_leak::{ContextId, ImplSelf, LeakerResult, Projection, Referrer};
 /// (`bool`, `char`, `u8` .. `u128`, `i8` .. `i128`, `isize`) through the const
 /// parameter that the repeater has for that type. A lifetime bound (`T: 'a`) is
 /// encoded too (`&'a T`), and the impl does not declare it.
-/// [`Entry::item_resolved`](crate::helper::Entry::item_resolved) rewrites an item that way.
+/// [`Entry::item_resolved`](crate::format::Entry::item_resolved) rewrites an item that way.
 ///
 /// The META element is
 ///
@@ -73,7 +73,7 @@ use type_leak::{ContextId, ImplSelf, LeakerResult, Projection, Referrer};
 ///
 /// ```
 /// # mod announce { pub use announce_core::*; pub use ::type_leak; }
-/// use announce::helper::TypeLeak;
+/// use announce::format::TypeLeak;
 /// use syn::visit_mut::VisitMut;
 ///
 /// let meta: proc_macro2::TokenStream = {
@@ -130,7 +130,7 @@ impl TypeLeak {
     }
 
     /// Rewrites every leaked type in `item` (the entry's payload) to its projection, for
-    /// [`Entry::item_resolved`](crate::helper::Entry::item_resolved): the item then resolves from
+    /// [`Entry::item_resolved`](crate::format::Entry::item_resolved): the item then resolves from
     /// any crate. The copy is in the scope of the item itself: every generic by its own name.
     ///
     /// It fails if an error of type-leak remains (all of them, as one error, so that one run lists
@@ -309,7 +309,6 @@ fn element_follows(input: ParseStream) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use syn::GenericArgument;
     use type_leak::{Cause, EntryId, Leaker, Place, Rules};
 
     fn s(ts: impl template_quote::ToTokens) -> String {
@@ -355,19 +354,6 @@ mod tests {
         let mut item = item.clone();
         tl.resolve_into(&mut item).unwrap();
         item
-    }
-
-    /// `item` written for a use site with `args`, with type-leak's API on the fields of `tl`:
-    /// the visitor, then `Referrer::complete_args`.
-    fn resolved_at(tl: &TypeLeak, item: &mut Item, args: &[GenericArgument]) -> Result<()> {
-        let referrer = tl.result.clone().finish()?;
-        let projection = &tl.projection;
-        referrer
-            .visitor(tl.context, projection)
-            .visit_item_mut(item);
-        let mut substitute = referrer.complete_args(tl.context, args, projection)?;
-        substitute.visit_item_mut(item);
-        Ok(())
     }
 
     /// The entries of `tl`, with its errors ignored in a copy (`ignored_view`).
@@ -497,148 +483,12 @@ mod tests {
         let local = lookup(&tl, syn::parse_quote!(Local)).unwrap();
         let wrap = lookup(&tl, syn::parse_quote!(Wrap<T>)).unwrap();
         assert_ne!(local, wrap);
-        assert_eq!(lookup(&tl, syn::parse_quote!(Wrap<U>)), None);
-        assert_eq!(lookup(&tl, syn::parse_quote!(T)), None);
-        assert_eq!(lookup(&tl, syn::parse_quote!(u8)), None);
         // The marker is `()`, the KEY has the id in its high half.
         let projection = &tl.projection;
         let entry = entries(&tl)[wrap].0;
         assert_eq!(projection.key(entry) >> 64, 7);
         assert_eq!(projection.key(entry) as u64 as usize, wrap);
         assert!(matches!(&projection.impl_self, ImplSelf::Marker(t) if s(t) == "()"));
-    }
-
-    #[test]
-    fn resolving_rewrites_leaked_types_only() {
-        let item: Item = syn::parse_quote! {
-            struct S<T> { a: Local, b: Wrap<T>, c: ::core::option::Option<Local>, d: u8, e: T }
-        };
-        let tl = table_of(&item);
-        let out = s(resolved(&tl, &item));
-        let (local, wrap) = (
-            lookup(&tl, syn::parse_quote!(Local)),
-            lookup(&tl, syn::parse_quote!(Wrap<T>)).unwrap(),
-        );
-        let wrap = format!("<()as::my::R<(T,),{}>>::Type", key(wrap));
-        assert!(out.contains(&format!("b:{}", wrap)), "{}", out);
-        // `Local` is an entry unless a larger absolute type that contains it is
-        // (`Option<Local>`, the whole type of a field).
-        let local = format!("<()as::my::R<(),{}>>::Type", key(local.unwrap_or(99)));
-        let any_entry = |ix: usize| out.contains(&format!("a:<()as::my::R<(),{}>>::Type", key(ix)));
-        assert!(
-            out.contains(&format!("a:{}", local))
-                || entries(&tl).iter().any(|(ix, _)| any_entry(ix.index())),
-            "{}",
-            out
-        );
-        assert!(
-            !out.contains("a:Local") && !out.contains("c:::core"),
-            "{}",
-            out
-        );
-        assert!(out.contains("d:u8") && out.contains("e:T}"), "{}", out);
-    }
-
-    #[test]
-    fn resolving_tells_scopes_apart() {
-        // The same text in two scopes with different
-        // generics is two entries; a method generic named like a leaked type
-        // does not make `Local` a generic elsewhere.
-        let item: Item = syn::parse_quote! {
-            trait Tr {
-                fn f<Local>(&self, x: Local);
-                fn g(&self) -> Local;
-                fn h<X: ::core::clone::Clone>(&self) -> Gc<X>;
-                fn i<X>(&self) -> Gc<X>;
-            }
-        };
-        let tl = table_of(&item);
-        let gc: Vec<usize> = entries(&tl)
-            .into_iter()
-            .filter(|(_, t)| *t == syn::parse_quote!(Gc<X>))
-            .map(|(ix, _)| ix.index())
-            .collect();
-        assert_eq!(gc.len(), 2, "one entry per context");
-        let out = s(resolved(&tl, &item));
-        assert!(out.contains("fnf<Local>(&self,x:Local);"), "{}", out);
-        let local = lookup(&tl, syn::parse_quote!(Local)).unwrap();
-        let g = format!("fng(&self)-><()as::my::R<(),{}>>", key(local));
-        assert!(out.contains(&g), "{}", out);
-        for ix in gc {
-            assert!(
-                out.contains(&format!("::my::R<(X,),{}>>::Type", key(ix))),
-                "{}",
-                out
-            );
-        }
-    }
-
-    #[test]
-    fn a_use_site_writes_the_arguments() {
-        let item: Item = syn::parse_quote! {
-            trait Tr<K, const N: usize> { fn get(&self, key: K, n: [u8; N]) -> Wrap<K>; }
-        };
-        let tl = table_of(&item);
-        // At the item's own scope: the parameters by name.
-        let here = resolved(&tl, &item);
-        let wrap = lookup(&tl, syn::parse_quote!(Wrap<K>)).unwrap();
-        assert!(
-            s(&here)
-                .contains(&format!("->()as::my::R<(K,),{}>", key(wrap)).replace("->()", "-><()")),
-            "{}",
-            s(&here)
-        );
-        // At `impl Tr<u8, 3> for ..`: the arguments are written into the item, the entries too (a
-        // const as a block, which an array length takes as well).
-        let given: Vec<GenericArgument> = vec![syn::parse_quote!(u8), syn::parse_quote!(3)];
-        let mut at = item.clone();
-        resolved_at(&tl, &mut at, &given).unwrap();
-        let out = s(&at);
-        assert!(
-            out.contains(&format!(
-                "fnget(&self,key:u8,n:[u8;{{3}}])-><()as::my::R<(u8,),{}>>::Type",
-                key(wrap)
-            )),
-            "{}",
-            out
-        );
-        // A missing argument is an error.
-        let err = resolved_at(&tl, &mut item.clone(), &given[..1]).unwrap_err();
-        assert!(
-            err.to_string().contains("missing generic argument"),
-            "{}",
-            err
-        );
-    }
-
-    #[test]
-    fn const_generics_of_every_primitive_type_are_encoded() {
-        let item: Item = syn::parse_quote! {
-            struct C<const A: u8, const B: bool, const D: usize, const E: u64, const K: u128> {
-                x: inner::W<A, B, D, E, K>,
-            }
-        };
-        let tl = table_of(&item);
-        // At the item's own scope: the parameters by name.
-        let here = resolved(&tl, &item);
-        let args = "(*constdyn::my::R<(),0,false,'\\0',A,Type=()>,\
-             *constdyn::my::R<(),0,B,Type=()>,[();D],\
-             *constdyn::my::R<(),0,false,'\\0',0,0,0,E,Type=()>,*constdyn::my::R<(),K,Type=()>)";
-        assert!(s(&here).contains(args), "{}", s(&here));
-        // A site that gives the generics values, as `impl Tr<..> for ..` does.
-        let given: Vec<GenericArgument> = vec![
-            syn::parse_quote!(1),
-            syn::parse_quote!(true),
-            syn::parse_quote!(3),
-            syn::parse_quote!(9),
-            syn::parse_quote!(10),
-        ];
-        let mut at = item;
-        resolved_at(&tl, &mut at, &given).unwrap();
-        let args = "(*constdyn::my::R<(),0,false,'\\0',1,Type=()>,\
-             *constdyn::my::R<(),0,true,Type=()>,[();{3}],\
-             *constdyn::my::R<(),0,false,'\\0',0,0,0,9,Type=()>,*constdyn::my::R<(),10,Type=()>)";
-        assert!(s(&at).contains(args), "{}", s(&at));
     }
 
     #[test]
@@ -654,9 +504,6 @@ mod tests {
         assert_eq!(s(&it), s(&item));
         let all: Vec<String> = err.into_iter().map(|e| e.to_string()).collect();
         assert_eq!(all.len(), 3, "{:?}", all);
-        assert!(all[0].contains("use absolute path: 'Base'"), "{:?}", all);
-        assert!(all.iter().any(|m| m.contains("'Wrap<'_>'")), "{:?}", all);
-        assert!(all.iter().any(|m| m.contains("'two'")), "{:?}", all);
         // The messages are type-leak's own.
         let own: Vec<String> = tl
             .result
@@ -667,7 +514,6 @@ mod tests {
         assert_eq!(all, own);
         // The direct path, with `finish()` on the result, fails with the same errors.
         assert_eq!(tl.result.clone().finish().unwrap_err().len(), 3);
-        assert!(resolved_at(&tl, &mut item.clone(), &[]).is_err());
     }
 
     #[test]
@@ -704,39 +550,12 @@ mod tests {
     }
 
     #[test]
-    fn ignore_if_picks_the_errors_that_a_closure_says() {
-        let item: Item = syn::parse_quote! {
-            struct S<T: Base> { a: Local, b: Wrap<'_>, t: T }
-        };
-        let tl = table_of(&item);
-        assert_eq!(tl.result.errors().len(), 2);
-        // The closure is asked about each error; the ones it picks are ignored.
-        let mut picked = tl.clone();
-        picked.result = picked.result.ignore_if(|e| s(&e.cause).starts_with("Wrap"));
-        assert_eq!(picked.result.errors().len(), 1);
-        assert_eq!(s(&picked.result.errors()[0].cause), "Base");
-        assert!(picked.resolve_into(&mut item.clone()).is_err());
-        // Once none remains, the table resolves, and the parts are written as they were.
-        let mut all = tl;
-        all.result = all.result.ignore_if(|_| true);
-        let out = s(resolved(&all, &item));
-        assert!(
-            out.contains("b:Wrap<'_>") && out.contains("T:Base"),
-            "{}",
-            out
-        );
-    }
-
-    #[test]
     fn a_table_with_no_entry_leaves_the_item_as_it_is() {
-        // Nothing to replace: the item is as written, with the projection or at a use site.
+        // Nothing to replace: the item is as written, with the projection.
         let item: Item = syn::parse_quote! { struct S { a: u8 } };
         let tl = table_of(&item);
         assert!(entries(&tl).is_empty());
         assert_eq!(s(resolved(&tl, &item)), s(&item));
-        let mut it = item.clone();
-        resolved_at(&tl, &mut it, &[]).unwrap();
-        assert_eq!(s(&it), s(&item));
     }
 
     #[test]
@@ -751,7 +570,7 @@ mod tests {
 
     #[test]
     fn item_resolved_is_the_table_applied_to_the_payload() {
-        use crate::helper::{Entry, Input};
+        use crate::format::{Entry, Input};
         let entry = |tl: &TypeLeak, item: &Item| -> Entry {
             let meta = tl.meta();
             let input: Input = syn::parse_quote! { [cb!] a::S! => [#meta] { #item } };

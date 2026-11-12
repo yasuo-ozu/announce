@@ -2,7 +2,7 @@
 //! definition and add to its META before the callback sees it.
 //!
 //! - `transformers`: a proc-macro crate with transformers written with
-//!   `announce::helper::transformer`;
+//!   `announce::transform::transformer`;
 //! - `definer`: the defining crate, with plain `#[announce]`s: the definition does not know
 //!   which transformer a caller will choose;
 //! - this file is the calling crate, which puts the transformers in the list.
@@ -18,7 +18,7 @@ pub mod transformers {
     /// in its META as `fields(..)`.
     #[proc_macro]
     pub fn public_fields(input: TokenStream) -> TokenStream {
-        announce::helper::transformer(input.into(), |mut entry| {
+        announce::transform::transformer(input.into(), |mut entry| {
             let mut s: syn::ItemStruct = syn::parse2(entry.item.clone())?;
             let mut names = Vec::new();
             if let syn::Fields::Named(f) = &mut s.fields {
@@ -40,7 +40,7 @@ pub mod transformers {
     /// Adds `tagged` to the META of the newest entry, if it has a META at all.
     #[proc_macro]
     pub fn tag(input: TokenStream) -> TokenStream {
-        announce::helper::transformer(input.into(), |mut entry| {
+        announce::transform::transformer(input.into(), |mut entry| {
             if !entry.meta.is_empty() {
                 entry.meta.push(syn::parse_quote!(tagged));
             }

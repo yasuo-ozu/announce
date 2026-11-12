@@ -12,6 +12,4 @@ repository = "https://github.com/yasuo-ozu/announce"
 proc-macro = true
 
 [dependencies]
-syn = { version = "2.0.25", features = ["full", "extra-traits"] }
-template-quote = "0.4"
 announce-core = { path = "../announce-core", version = "0.2.0" }

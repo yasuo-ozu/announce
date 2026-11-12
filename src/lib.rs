@@ -39,7 +39,7 @@
 /// `#[cfg]` is already evaluated in the defining crate, `crate::` reads `$crate::`, and doc
 /// attributes are gone (see [Docs](#docs)).
 ///
-/// Write callbacks with [`announce::helper`]. To announce items that your own proc macro
+/// Write callbacks with [`announce::format`]. To announce items that your own proc macro
 /// builds, use [`announce::machinery`].
 ///
 /// # Options
@@ -49,7 +49,7 @@
 ///
 /// - `macro_name = Ident`: the name of the trampoline. Default: the item's name. Set it
 ///   when a derive or attribute macro owns that name. The derive can then call the
-///   trampoline with `announce::helper::redirect`.
+///   trampoline with `announce::format::redirect`.
 /// - `crate = path`: the path to the `announce` crate in generated code. Default: read
 ///   from the `Cargo.toml` of the crate being compiled, so a renamed dependency works.
 ///   A proc-macro library whose users do not depend on `announce` must set it.
@@ -132,7 +132,7 @@
 /// - A *transformer* is a list element right after the definition. It rewrites the entry,
 ///   as in `[Item!, ::announce::signature_only!, cb!]`. See
 ///   [`signature_only!`](macro@signature_only), or write your own with
-///   `announce::helper::transformer`. The caller chooses transformers, never the
+///   `announce::transform::transformer`. The caller chooses transformers, never the
 ///   definition.
 /// - The call works in every position: item, statement, expression, type and pattern. A
 ///   long chain can reach `recursion_limit` (see [Size and recursion](#size-and-recursion)).
@@ -151,7 +151,7 @@
 ///   sees them.
 /// - The item that callbacks receive **keeps** them. `META` lists the names as
 ///   `attrs(my_lib, other)`. A callback that emits the item itself must remove them
-///   first, with `announce::helper::Entry::item_without_owned_attrs`.
+///   first, with `announce::format::Entry::item_without_owned_attrs`.
 /// - The check gets the item **with** them. It can validate them, and its `compile_error!`
 ///   points at the attribute.
 ///
@@ -164,9 +164,9 @@
 /// other macros on the item see the owned attributes, and must leave them alone.
 ///
 /// With checks, `#[announce]` first asks each check which attribute names it owns.
-/// **Every check must answer**, even one that owns none. `announce::helper::check` answers
+/// **Every check must answer**, even one that owns none. `announce::check::check` answers
 /// for a proc-macro check. A `macro_rules!` check needs one more arm. The exact rules and
-/// the protocol are in [`announce::helper::attrs`].
+/// the protocol are in [`announce::check`].
 ///
 /// # Docs
 ///
@@ -248,8 +248,8 @@
 /// For each relative type, `#[announce]` emits an impl of the repeater for `()` next to
 /// the item. With a `repeater`, `META` always has one more element, `type_leak(..)`, with
 /// errors in it or without. Without a `repeater` it has none. A
-/// callback reads it with `announce::helper::Entry::type_leak`. Its format is in
-/// [`announce::helper::TypeLeak`]. `Entry::item_resolved` rewrites each relative type in the
+/// callback reads it with `announce::format::Entry::type_leak`. Its format is in
+/// [`announce::format::TypeLeak`]. `Entry::item_resolved` rewrites each relative type in the
 /// item to `<() as $crate::Repeater<ARGS, KEY>>::Type`. That resolves in any crate, because
 /// `$crate` is the defining crate.
 ///
@@ -339,10 +339,10 @@
 /// `emit_item = false` or `mock` there is no impl.
 ///
 /// [`announce::same_context!`]: macro@crate::same_context
-/// [wire format]: helper::Input#the-wire-format
-/// [`announce::helper::attrs`]: helper::attrs
-/// [`announce::helper::TypeLeak`]: helper::TypeLeak
-/// [`announce::helper`]: helper
+/// [wire format]: mod@format
+/// [`announce::check`]: check
+/// [`announce::format::TypeLeak`]: format::TypeLeak
+/// [`announce::format`]: mod@format
 /// [`announce::machinery`]: machinery
 pub use announce_macros::announce;
 
@@ -429,11 +429,11 @@ pub use announce_macros::define_repeater;
 ///   placeholder would not compile there if the callback emits the item.
 /// - Structs, enums, unions and type aliases are unchanged.
 ///
-/// To write your own transformer, use [`announce::helper::transformer`]. The function
-/// [`announce::helper::signature_only`] does this rewrite on a `syn::Item`.
+/// To write your own transformer, use [`announce::transform::transformer`]. The function
+/// [`announce::transform::signature_only`] does this rewrite on a `syn::Item`.
 ///
-/// [`announce::helper::transformer`]: fn@helper::transformer
-/// [`announce::helper::signature_only`]: fn@helper::signature_only
+/// [`announce::transform::transformer`]: fn@transform::transformer
+/// [`announce::transform::signature_only`]: fn@transform::signature_only
 pub use announce_macros::signature_only;
 
 /// Marks an announced item.
@@ -445,7 +445,7 @@ pub use announce_macros::signature_only;
 ///
 /// A consumer can require `T: Announce` next to a trampoline call. That gives a
 /// clear error when the callee was not announced.
-/// [`helper::check_type`] and [`helper::check_trait`] write that bound.
+/// [`check::check_type`] and [`check::check_trait`] write that bound.
 #[cfg_attr(
     announce_diagnostic,
     diagnostic::on_unimplemented(
@@ -457,11 +457,11 @@ pub use announce_macros::signature_only;
 pub trait Announce {}
 
 /// Re-export of [`type-leak`](https://docs.rs/type-leak), the library that the
-/// `repeater` option and [`helper::TypeLeak`] are built on.
+/// `repeater` option and [`format::TypeLeak`] are built on.
 ///
-/// It is the version that `announce-macros` and `announce::helper` use. A macro
+/// It is the version that `announce-macros` and `announce::format` use. A macro
 /// crate that works with the types announce leaks (for example through
-/// [`helper::TypeLeak`]) can name it through `announce`, and so
+/// [`format::TypeLeak`]) can name it through `announce`, and so
 /// cannot end up with a second, incompatible copy.
 ///
 /// Needs the feature `proc-macro-api`, which is on by default.
@@ -472,10 +472,11 @@ pub trait Announce {}
 #[cfg(feature = "proc-macro-api")]
 pub use type_leak;
 
-// The docs of the module are those of `announce_core::helper`, inlined here.
+// The docs of the modules are those of `announce_core::check`, `announce_core::format` and
+// `announce_core::transform`, inlined here.
 #[cfg(feature = "proc-macro-api")]
 #[doc(inline)]
-pub use announce_core::helper;
+pub use announce_core::{check, format, transform};
 
 #[cfg(feature = "proc-macro-api")]
 pub mod machinery;

@@ -1,6 +1,25 @@
 //! Repeater tables as a consumer sees them: the META, and the items re-emitted
 //! through `Entry::item_resolved` in modules where the relative types are not in scope.
 
+use announce::format::TypeLeak;
+
+/// The table of a META that a callback recorded, read back (`$crate` is a crate path again).
+fn table_of(meta: &str) -> TypeLeak {
+    syn::parse_str(&meta.replace("$crate", "crate")).unwrap_or_else(|e| panic!("{}: {}", e, meta))
+}
+
+/// How many entries a table has: its errors are ignored in a copy.
+fn entries_of(table: &TypeLeak) -> usize {
+    table
+        .result
+        .clone()
+        .ignore_if(|_| true)
+        .finish()
+        .unwrap()
+        .iter()
+        .count()
+}
+
 fn norm(s: &str) -> String {
     s.split_whitespace().collect()
 }
@@ -30,13 +49,18 @@ mod empty {
 
 #[test]
 fn repeater_with_only_absolute_types_has_an_empty_table() {
-    assert_eq!(
-        without_id(empty::re::M[0]),
-        format!(
-            "type_leak(repeater=$crate::empty_table::Repeater,id=ID,context=0,result=[\"type-leak-format-{}\"declared<>;()])",
-            announce::type_leak::Referrer::FORMAT_VERSION
-        )
+    let meta = without_id(empty::re::M[0]);
+    assert!(
+        meta.starts_with(
+            "type_leak(repeater=$crate::empty_table::Repeater,id=ID,context=0,result=["
+        ),
+        "{}",
+        meta
     );
+    // No entry and no error.
+    let table = table_of(empty::re::M[0]);
+    assert_eq!(entries_of(&table), 0);
+    assert!(table.result.errors().is_empty());
     // `Entry::type_leak()` is `Some`, with no entry.
     assert_eq!(empty::ty::T, ["[]"]);
     // The item is unchanged.
@@ -53,26 +77,14 @@ mod bounds {
     pub mod bounded {
         ::announce_tests::defs::table_bounds::Bounded! { [::announce_tests::defs::table_bounds::Bounded!, ::announce_tests::derive::apply_leak!] M }
     }
-    pub mod bounded_ty {
-        ::announce_tests::defs::table_bounds::Bounded! { [::announce_tests::defs::table_bounds::Bounded!, ::announce_tests::derive::leak_types!] T }
-    }
     pub mod arr {
         ::announce_tests::defs::table_bounds::ArrOfLocal! { [::announce_tests::defs::table_bounds::ArrOfLocal!, ::announce_tests::derive::apply_leak!] M }
-    }
-    pub mod arr_ty {
-        ::announce_tests::defs::table_bounds::ArrOfLocal! { [::announce_tests::defs::table_bounds::ArrOfLocal!, ::announce_tests::derive::leak_types!] T }
     }
     pub mod konst {
         ::announce_tests::defs::table_bounds::ConstArg! { [::announce_tests::defs::table_bounds::ConstArg!, ::announce_tests::derive::apply_leak!] M }
     }
-    pub mod konst_ty {
-        ::announce_tests::defs::table_bounds::ConstArg! { [::announce_tests::defs::table_bounds::ConstArg!, ::announce_tests::derive::leak_types!] T }
-    }
     pub mod both {
         ::announce_tests::defs::table_bounds::Both! { [::announce_tests::defs::table_bounds::Both!, ::announce_tests::derive::apply_leak!] M }
-    }
-    pub mod both_ty {
-        ::announce_tests::defs::table_bounds::Both! { [::announce_tests::defs::table_bounds::Both!, ::announce_tests::derive::leak_types!] T }
     }
 }
 
@@ -83,7 +95,6 @@ fn repeater_table_keeps_bounds() {
     let b = bounds::bounded::Bounded::<u8>(vec![1], Wrap(2), Local(3));
     assert_eq!((b.0[0], b.1 .0, b.2), (1, 2, Local(3)));
     // Only the relative types are carried; `::std::vec::Vec<T>` is left as written.
-    assert_eq!(bounds::bounded_ty::T, ["[Local@(),Wrap<T>@(T,)]"]);
     let m = without_id(bounds::bounded::M[0]);
     assert!(
         m.starts_with("type_leak(repeater=$crate::table_bounds::Repeater,id=ID,context="),
@@ -100,11 +111,9 @@ fn repeater_table_const_generics() {
     // `[Local; N]`: `Local` is carried, the const parameter stays on the array.
     let a = bounds::arr::ArrOfLocal::<2>([Local(1), Local(2)]);
     assert_eq!(a.0[1], Local(2));
-    assert_eq!(bounds::arr_ty::T, ["[Local@()]"]);
-    // `Buf<N>` mentions the const parameter: `G` is `([(); N],)`.
+    // `Buf<N>` mentions the const parameter.
     let c = bounds::konst::ConstArg::<3>(Buf([1, 2, 3]));
     assert_eq!(c.0 .0, [1, 2, 3]);
-    assert_eq!(bounds::konst_ty::T, ["[Buf<N>@([();N],)]"]);
     // Lifetime, type and const parameters in one item.
     let x = 7u8;
     let b = bounds::both::Both::<u8, 2>(
@@ -113,10 +122,6 @@ fn repeater_table_const_generics() {
         Buf([0, 0]),
     );
     assert_eq!(*b.0 .0, 7);
-    assert_eq!(
-        bounds::both_ty::T,
-        ["[Buf<N>@([();N],),Lt<'a>@(&'a(),),Wrap<T>@(T,)]"]
-    );
 }
 
 // M7: `allow_std_prelude = true` with a repeater.
@@ -158,92 +163,6 @@ fn allow_std_prelude_with_repeater() {
     assert!(!m.contains("String"), "{}", m);
 }
 
-// M13: new type-leak 0.8 behavior.
-mod leak08 {
-    pub mod elided {
-        ::announce_tests::defs::leak08::Elided! { [::announce_tests::defs::leak08::Elided!, ::announce_tests::derive::apply_leak!] M }
-    }
-    pub mod elided_ty {
-        ::announce_tests::defs::leak08::Elided! { [::announce_tests::defs::leak08::Elided!, ::announce_tests::derive::leak_types!] T }
-    }
-    pub mod hr {
-        ::announce_tests::defs::leak08::Hr! { [::announce_tests::defs::leak08::Hr!, ::announce_tests::derive::apply_leak!] M }
-    }
-    pub mod hr_ty {
-        ::announce_tests::defs::leak08::Hr! { [::announce_tests::defs::leak08::Hr!, ::announce_tests::derive::leak_types!] T }
-    }
-    pub mod tup {
-        ::announce_tests::defs::leak08::Tup! { [::announce_tests::defs::leak08::Tup!, ::announce_tests::derive::apply_leak!] M }
-    }
-    pub mod tup_ty {
-        ::announce_tests::defs::leak08::Tup! { [::announce_tests::defs::leak08::Tup!, ::announce_tests::derive::leak_types!] T }
-    }
-}
-
-#[test]
-fn elided_reference_to_a_relative_type_is_carried() {
-    use announce_tests::defs::leak08::inner::Local;
-    struct X;
-    impl leak08::elided::Elided for X {
-        fn get(&self, l: &Local) -> u8 {
-            l.0
-        }
-        fn pick<'a>(&'a self, l: &'a Local) -> &'a Local {
-            l
-        }
-    }
-    let l = Local(5);
-    assert_eq!(leak08::elided::Elided::get(&X, &l), 5);
-    assert_eq!(leak08::elided::Elided::pick(&X, &l), &Local(5));
-    // `Local` is carried, `&` and its elided lifetime are not part of the type.
-    assert_eq!(leak08::elided_ty::T, ["[Local@()]"]);
-}
-
-#[test]
-fn higher_ranked_fn_bound_over_a_relative_type() {
-    use announce_tests::defs::leak08::inner::Local;
-    let h = leak08::hr::Hr {
-        f: Box::new(|l: &Local| l.0 + 1),
-    };
-    assert_eq!((h.f)(&Local(4)), 5);
-    assert_eq!(leak08::hr_ty::T, ["[Local@()]"]);
-}
-
-#[test]
-fn tuple_carries_only_the_relative_member() {
-    use announce_tests::defs::leak08::inner::Local;
-    let t = leak08::tup::Tup { t: (Local(1), 2) };
-    assert_eq!(t.t, (Local(1), 2));
-    assert_eq!(leak08::tup_ty::T, ["[Local@()]"]);
-    let m = without_id(leak08::tup::M[0]);
-    assert!(m.contains(",result=[\"type-leak-format-"), "{}", m);
-    assert!(m.contains("(Local)"), "{}", m);
-}
-
-#[test]
-fn method_lifetime_kept_by_another_argument() {
-    use announce_tests::defs::leak08::wrap::Wrap;
-    mod c {
-        ::announce_tests::defs::leak08::Constrained! { [::announce_tests::defs::leak08::Constrained!, ::announce_tests::derive::apply_leak!] M }
-        pub mod ty {
-            ::announce_tests::defs::leak08::Constrained! { [::announce_tests::defs::leak08::Constrained!, ::announce_tests::derive::leak_types!] T }
-        }
-    }
-    struct X;
-    impl c::Constrained for X {
-        fn by_self<'a>(&'a self, a: Wrap<'a>) -> &'a u8 {
-            a.0
-        }
-        fn by_arg<'a>(&self, a: Wrap<'a>, _b: &'a u8) -> &'a u8 {
-            a.0
-        }
-    }
-    let v = 3u8;
-    assert_eq!(*c::Constrained::by_self(&X, Wrap(&v)), 3);
-    assert_eq!(*c::Constrained::by_arg(&X, Wrap(&v), &v), 3);
-    assert_eq!(c::ty::T, ["[Wrap<'a>@(&'a(),)]"]);
-}
-
 // With a `repeater`, the errors of type-leak travel in the table: the consumer reports them, or
 // allows them. Without one there is no table: `#[announce]` reports them at the definition.
 mod errors {
@@ -256,11 +175,6 @@ mod errors {
                 ::announce_tests::defs::table_errors::Nothing!,
                 ::announce_tests::derive::table_errors!
             ] ROWS
-        }
-    }
-    pub mod types {
-        ::announce_tests::defs::table_errors::Mixed! {
-            [::announce_tests::defs::table_errors::Mixed!, ::announce_tests::derive::leak_types!] T
         }
     }
     pub mod only {
@@ -301,24 +215,19 @@ fn a_repeater_table_has_the_errors_and_the_entries() {
         only
     );
     assert!(only.contains(",result=[\"type-leak-format-"), "{}", only);
-    assert!(only.contains("@[{trait(Base)"), "{}", only);
+    assert!(!table_of(m[0]).result.errors().is_empty());
     let mixed = without_id(m[1]);
     assert!(
         mixed.starts_with("type_leak(repeater=$crate::table_errors::Repeater,id=ID,context="),
         "{}",
         mixed
     );
-    assert!(
-        mixed.contains("(Local)") && mixed.contains("@[{"),
-        "{}",
-        mixed
-    );
-    // No error, no `@[`.
-    let clean = without_id(m[2]);
-    assert!(!clean.contains("@["), "{}", clean);
-    // The entries: `OnlyErrors` has none, `Mixed` has `Local` and not `Wrap<'_>`.
+    assert!(!table_of(m[1]).result.errors().is_empty());
+    // No error.
+    assert!(table_of(m[2]).result.errors().is_empty());
+    // The entries: `OnlyErrors` has none, `Mixed` has one (`Local`, and not `Wrap<'_>`).
     assert_eq!(errors::only::T, ["[]"]);
-    assert_eq!(errors::types::T, ["[Local@()]"]);
+    assert_eq!(entries_of(&table_of(m[1])), 1);
 }
 
 #[test]

@@ -1,4 +1,10 @@
-//! Transformers: list elements that rewrite the newest entry and forward.
+//! Transformers: list elements that rewrite the newest entry and forward:
+//! `announce::transform`.
+//!
+//! - [`transformer()`] runs a transformer: the body of a `#[proc_macro]` that rewrites the
+//!   newest [`Entry`].
+//! - [`signature_only()`] strips an item down to its signatures, for a transformer that does
+//!   what `announce::signature_only!` does.
 //!
 //! The caller places a transformer right after the definition it rewrites:
 //!
@@ -9,7 +15,7 @@
 //! `public_fields!` rewrites the newest entry (item and/or META) and forwards
 //! to `cb!`. The definer writes a plain `#[announce]`.
 
-use crate::helper::{Entry, Input};
+use crate::format::{Entry, Input};
 use crate::tokens::contains_ident;
 use proc_macro2::TokenStream;
 use syn::{Error, Item, Result};
@@ -65,8 +71,8 @@ impl Input {
 /// # use template_quote as quote;
 /// /// Drops non-`pub` fields and lists the kept ones in META.
 /// pub fn public_fields(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
-///     announce::helper::transformer(input.into(), |mut entry| {
-///         // `entry` is an `announce::helper::Entry`.
+///     announce::transform::transformer(input.into(), |mut entry| {
+///         // `entry` is an `announce::format::Entry`.
 ///         let mut item: syn::ItemStruct = syn::parse2(entry.item.clone())?;
 ///         if let syn::Fields::Named(fields) = &mut item.fields {
 ///             let all = std::mem::take(&mut fields.named);
@@ -97,7 +103,7 @@ impl Input {
 ///
 /// ```
 /// # use announce_core as announce;
-/// use announce::helper::transformer;
+/// use announce::transform::transformer;
 /// use proc_macro2::TokenStream;
 ///
 /// let run = |input: TokenStream| {
@@ -178,6 +184,29 @@ pub fn signature_only(item: &mut Item) {
             }
         }
         _ => {}
+    }
+}
+
+/// The entry point of the hidden macro `signature_only!`, in a module of its own: it is
+/// reachable at the crate root only, not as `transform::..`, which `announce::transform`
+/// re-exports.
+pub(crate) mod macro_entry {
+    use super::{signature_only, transformer};
+    use proc_macro2::TokenStream;
+    use syn::Item;
+
+    /// The body of `announce::signature_only!`, the transformer that strips the newest entry
+    /// down to its signatures ([`signature_only()`](super::signature_only)). Not part of the
+    /// API: the `#[proc_macro]` of `announce-macros` calls it. An error comes back as a
+    /// `compile_error!` invocation.
+    #[doc(hidden)]
+    pub fn signature_only_macro(input: TokenStream) -> TokenStream {
+        transformer(input, |mut entry| {
+            let mut item: Item = syn::parse2(entry.item.clone())?;
+            signature_only(&mut item);
+            entry.item = template_quote::ToTokens::to_token_stream(&item);
+            Ok(entry)
+        })
     }
 }
 

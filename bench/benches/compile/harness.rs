@@ -260,9 +260,12 @@ impl Harness {
         } else {
             repo.to_path_buf()
         };
-        // A checkout from before `announce-helper` was merged into `announce-core`
-        // (`announce::helper`) still has it as a crate of its own.
+        // The parser of the callback's input is `announce::format::Input`. A checkout
+        // from before `announce::helper` was merged into `announce::format` has it as
+        // `announce::helper::Input`, and one from before `announce-helper` was merged
+        // into `announce-core` has it in a crate of its own.
         let old_helper = repo.join("announce-helper/Cargo.toml").exists();
+        let format_mod = repo.join("announce-core/src/format/input.rs").exists();
         let (helper_dep, helper_path) = if old_helper {
             (
                 format!(
@@ -274,7 +277,11 @@ impl Harness {
         } else {
             (
                 format!("announce = {{ path = \"{}\" }}\n", announce.display()),
-                "announce::helper",
+                if format_mod {
+                    "announce::format"
+                } else {
+                    "announce::helper"
+                },
             )
         };
         let mut members = vec!["bench_cb".to_string(), "baseline".to_string()];

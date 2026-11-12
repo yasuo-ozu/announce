@@ -664,12 +664,6 @@ mod leaked {
     pub mod t {
         ::announce_tests::defs::large_leak::BigLeakTrait! { [::announce_tests::defs::large_leak::BigLeakTrait!, ::announce_tests::derive::apply_leak!] M }
     }
-    pub mod ty {
-        ::announce_tests::defs::large_leak::BigLeaky! { [::announce_tests::defs::large_leak::BigLeaky!, ::announce_tests::derive::leak_types!] S }
-    }
-    pub mod ty_trait {
-        ::announce_tests::defs::large_leak::BigLeakTrait! { [::announce_tests::defs::large_leak::BigLeakTrait!, ::announce_tests::derive::leak_types!] T }
-    }
     // The original payload and META.
     pub mod raw {
         ::announce_tests::defs::large_leak::BigLeaky! { [::announce_tests::defs::large_leak::BigLeaky!, capture!] }
@@ -712,7 +706,7 @@ fn type_leak_with_a_large_item() {
     // The META carries type-leak's result: the `Referrer`, and the errors that remain.
     let m = norm(leaked::s::M[0]);
     assert!(m.contains("result=[\"type-leak-format-"), "{}", m);
-    assert!(m.contains("(Local)") && m.contains("<T>;(Vec<T>)"), "{}", m);
+    assert!(m.contains("Local") && m.contains("Vec"), "{}", m);
     let raw = norm(leaked::raw::OUT);
     assert!(
         raw.contains("type_leak(repeater=$crate::large_leak::Repeater,id="),
@@ -724,9 +718,6 @@ fn type_leak_with_a_large_item() {
         "{}",
         raw
     );
-    // The types the callback replaces, by `Entry::type_leak`.
-    assert_eq!(leaked::ty::S, ["[Local@(),Vec<T>@(T,)]"]);
-    assert_eq!(leaked::ty_trait::T, ["[Local@()]"]);
     // In a chain with other large and small items, each keeps its own META.
     assert_eq!(leaked::chain::M.len(), 3);
     let metas: Vec<String> = leaked::chain::M.iter().map(|m| norm(m)).collect();

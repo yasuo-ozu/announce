@@ -51,12 +51,6 @@ struct Active {
 pub(crate) struct Timer(Option<Box<Active>>);
 
 impl Timer {
-    /// A timer that records nothing.
-    #[cfg(test)]
-    pub(crate) fn off() -> Timer {
-        Timer(None)
-    }
-
     /// Starts the clock of `phase` (`attribute`, `capture`, `finish`).
     pub(crate) fn new(phase: &'static str) -> Timer {
         if !enabled() {
@@ -111,6 +105,13 @@ impl Drop for Timer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    impl Timer {
+        /// A timer that records nothing. The tests of `generate` use it too.
+        pub(crate) fn off() -> Timer {
+            Timer(None)
+        }
+    }
 
     #[test]
     fn a_timer_that_is_off_records_nothing() {

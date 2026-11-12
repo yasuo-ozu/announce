@@ -16,8 +16,8 @@ include = ["src/**/*", "build.rs", "README.md", "CHANGELOG.md", "LICENSE", "Carg
 autotests = false
 
 [features]
-# On by default. It gives `announce::helper`, `announce::machinery` and
-# `announce::type_leak`, which are built on proc-macro2 and syn and so need the
+# On by default. It gives `announce::format`, `announce::check`, `announce::transform`,
+# `announce::machinery` and `announce::type_leak`, which are built on proc-macro2 and syn and so need the
 # standard library. A `#![no_std]` crate (or one built for a target without std)
 # that only defines items with `#[announce]` turns it off
 # with `default-features = false`: the generated code needs only `announce::Announce`
@@ -30,7 +30,8 @@ proc-macro-api = ["announce-core", "type-leak"]
 announce-macros = { path = "announce-macros", version = "0.2.0" }
 # Re-exported as `announce::machinery` (the generation code behind `#[announce]`
 # callable from other proc-macro crates) and as
-# `announce::helper` (the helpers for callbacks and checks). Optional:
+# `announce::format`, `announce::check` and `announce::transform` (the helpers
+# for callbacks, checks and transformers, and the wire format). Optional:
 # `announce-macros` depends on it anyway, but only for the host.
 announce-core = { path = "announce-core", version = "0.2.0", optional = true }
 # Re-exported as `announce::type_leak`. Optional, like announce-core. The same

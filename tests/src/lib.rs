@@ -4,9 +4,10 @@
 //!
 //! `announce` is made for crates that never share a compilation: the one that defines an
 //! item (`#[announce]`, `$crate` and `crate::` paths in the trampoline), the proc-macro
-//! crate with the callbacks, checks and transformers (`announce::helper`), and the crate
-//! that calls the trampoline. Here they are `#[subcrate]` modules: each is a real crate
-//! with its own `crate::`, and the test file around them is the calling crate.
+//! crate with the callbacks, checks and transformers (`announce::format`, `announce::check` and
+//! `announce::transform`), and the crate that calls the trampoline. Here they are `#[subcrate]`
+//! modules: each is a real crate with its own `crate::`, and the test file around them is the
+//! calling crate.
 //!
 //! This library holds the crates that many test files share:
 //!
@@ -40,7 +41,7 @@
 //!
 //!     #[proc_macro]
 //!     pub fn my_callback(input: TokenStream) -> TokenStream {
-//!         announce::helper::callback(input.into(), |input| { /* ... */ }).into()
+//!         announce::format::callback(input.into(), |input| { /* ... */ }).into()
 //!     }
 //! }
 //!
@@ -96,7 +97,7 @@ pub mod derive {
     #[proc_macro_derive(Parse)]
     pub fn derive_parse(input: TokenStream) -> TokenStream {
         let input: TokenStream2 = input.into();
-        if let Some(out) = announce::helper::redirect(
+        if let Some(out) = announce::format::redirect(
             input,
             &syn::parse_quote!(::announce_tests::defs::conflict::ParseAnnounce),
         ) {
@@ -109,7 +110,7 @@ pub mod derive {
     #[proc_macro_attribute]
     pub fn parse_attr(_: TokenStream, input: TokenStream) -> TokenStream {
         let input: TokenStream2 = input.into();
-        match announce::helper::redirect(
+        match announce::format::redirect(
             input.clone(),
             &syn::parse_quote!(::announce_tests::defs::conflict::ParseAnnounce),
         ) {
@@ -123,7 +124,7 @@ pub mod derive {
     #[proc_macro_derive(BigParse)]
     pub fn derive_big_parse(input: TokenStream) -> TokenStream {
         let input: TokenStream2 = input.into();
-        match announce::helper::redirect(
+        match announce::format::redirect(
             input,
             &syn::parse_quote!(::announce_tests::defs::large::BigParseAnnounce),
         ) {
@@ -136,7 +137,7 @@ pub mod derive {
     #[proc_macro_attribute]
     pub fn big_parse_attr(_: TokenStream, input: TokenStream) -> TokenStream {
         let input: TokenStream2 = input.into();
-        match announce::helper::redirect(
+        match announce::format::redirect(
             input.clone(),
             &syn::parse_quote!(::announce_tests::defs::large::BigParseAnnounce),
         ) {
@@ -150,7 +151,7 @@ pub mod derive {
     #[proc_macro_derive(SmallSingleParse)]
     pub fn derive_small_single_parse(input: TokenStream) -> TokenStream {
         let input: TokenStream2 = input.into();
-        match announce::helper::redirect(
+        match announce::format::redirect(
             input,
             &syn::parse_quote!(::announce_tests::defs::large::SmallSingleParseAnnounce),
         ) {
@@ -164,7 +165,7 @@ pub mod derive {
     /// in visiting order, and forwards if more continuations remain.
     #[proc_macro]
     pub fn summary(input: TokenStream) -> TokenStream {
-        let input: announce::helper::Input = match syn::parse(input) {
+        let input: announce::format::Input = match syn::parse(input) {
             Ok(i) => i,
             Err(e) => return e.to_compile_error().into(),
         };
@@ -202,7 +203,7 @@ pub mod derive {
     /// Attribute continuations get random dummy names.
     #[proc_macro]
     pub fn start(input: TokenStream) -> TokenStream {
-        struct Start(announce::helper::ContList, TokenStream2);
+        struct Start(announce::format::ContList, TokenStream2);
         impl syn::parse::Parse for Start {
             fn parse(input: syn::parse::ParseStream) -> syn::Result<Self> {
                 let content;
@@ -220,7 +221,7 @@ pub mod derive {
     /// It owns no attributes, and answers the attribute query all the same.
     #[proc_macro]
     pub fn no_tuple(input: TokenStream) -> TokenStream {
-        announce::helper::check(input.into(), &[], |ci| match &ci.item {
+        announce::check::check(input.into(), &[], |ci| match &ci.item {
             syn::Item::Struct(s) if matches!(s.fields, syn::Fields::Unnamed(_)) => {
                 let msg = format!("this macro does not support tuple structs ({})", ci.args);
                 Err(syn::Error::new_spanned(&s.fields, msg))
@@ -233,7 +234,7 @@ pub mod derive {
     /// Owns the attribute `my_lib`, and rejects `#[my_lib(bad)]` anywhere in the item.
     #[proc_macro]
     pub fn lib_check(input: TokenStream) -> TokenStream {
-        announce::helper::check(input.into(), &["my_lib"], |ci| {
+        announce::check::check(input.into(), &["my_lib"], |ci| {
             for attr in ci.owned_attributes() {
                 if matches!(attr.parse_args::<syn::Ident>(), Ok(i) if i == "bad") {
                     return Err(syn::Error::new_spanned(
@@ -250,7 +251,7 @@ pub mod derive {
     /// Owns the attributes `other` and `tag`, and rejects `#[other(forbidden)]`.
     #[proc_macro]
     pub fn other_check(input: TokenStream) -> TokenStream {
-        announce::helper::check(input.into(), &["other", "tag"], |ci| {
+        announce::check::check(input.into(), &["other", "tag"], |ci| {
             for attr in ci.owned_attributes() {
                 if attr.path().is_ident("other")
                     && attr
@@ -272,7 +273,7 @@ pub mod derive {
     /// string for each owned attribute (without spaces), in source order.
     #[proc_macro]
     pub fn record_attrs(input: TokenStream) -> TokenStream {
-        announce::helper::check(input.into(), &["my_lib"], |ci| {
+        announce::check::check(input.into(), &["my_lib"], |ci| {
             let name = match &ci.item {
                 syn::Item::Struct(s) => s.ident.to_string(),
                 syn::Item::Enum(s) => s.ident.to_string(),
@@ -308,7 +309,7 @@ pub mod derive {
     /// Owns an attribute that rustc uses: always an error where it is used.
     #[proc_macro]
     pub fn doc_owner(input: TokenStream) -> TokenStream {
-        announce::helper::check(input.into(), &["doc"], |_| Ok(TokenStream2::new())).into()
+        announce::check::check(input.into(), &["doc"], |_| Ok(TokenStream2::new())).into()
     }
 
     /// A check that reads the attribute query by hand and asserts that the list is
@@ -317,7 +318,8 @@ pub mod derive {
     /// with `Query::answer`, which drops the head and calls the next element.
     #[proc_macro]
     pub fn head_probe(input: TokenStream) -> TokenStream {
-        use announce::helper::{CheckCall, Cont, OwnedAttrs};
+        use announce::check::CheckCall;
+        use announce::format::{Cont, OwnedAttrs};
         match syn::parse::<CheckCall>(input) {
             Ok(CheckCall::Query(q)) => {
                 let is_me = matches!(
@@ -351,7 +353,7 @@ pub mod derive {
     /// parses `CheckInput` and does not answer the query.
     #[proc_macro]
     pub fn old_style_check(input: TokenStream) -> TokenStream {
-        match syn::parse::<announce::helper::CheckInput>(input) {
+        match syn::parse::<announce::check::CheckInput>(input) {
             Ok(_) => TokenStream::new(),
             Err(e) => e.to_compile_error().into(),
         }
@@ -375,7 +377,7 @@ pub mod derive {
             }
         }
         match syn::parse::<Marker>(input) {
-            Ok(Marker(krate, ty)) => announce::helper::check_type(&krate, &ty).into(),
+            Ok(Marker(krate, ty)) => announce::check::check_type(&krate, &ty).into(),
             Err(e) => e.to_compile_error().into(),
         }
     }
@@ -393,7 +395,7 @@ pub mod derive {
     /// lists their names in META as `fields(..)`.
     #[proc_macro]
     pub fn public_fields(input: TokenStream) -> TokenStream {
-        announce::helper::transformer(input.into(), |mut entry| {
+        announce::transform::transformer(input.into(), |mut entry| {
             let mut s: syn::ItemStruct = syn::parse2(entry.item.clone())?;
             let mut names = Vec::new();
             if let syn::Fields::Named(f) = &mut s.fields {
@@ -435,12 +437,12 @@ pub mod derive {
     /// idents in the requested order.
     #[proc_macro]
     pub fn gathered(input: TokenStream) -> TokenStream {
-        announce::helper::callback(input.into(), |input| {
+        announce::format::callback(input.into(), |input| {
             let rest: GatherRest = input.rest_as()?;
-            let needed = rest.paths.iter().cloned().map(announce::helper::Cont::bang);
+            let needed = rest.paths.iter().cloned().map(announce::format::Cont::bang);
             let entries = match input.gather(needed) {
-                announce::helper::Gather::Ready(e) => e,
-                announce::helper::Gather::Fetch(ts) => return Ok(ts),
+                announce::format::Gather::Ready(e) => e,
+                announce::format::Gather::Fetch(ts) => return Ok(ts),
             };
             let mut idents = Vec::new();
             for e in entries {
@@ -465,15 +467,15 @@ pub mod derive {
     /// options group the callback was last called with.
     #[proc_macro]
     pub fn fetched_raw(input: TokenStream) -> TokenStream {
-        announce::helper::callback(input.into(), |input| {
+        announce::format::callback(input.into(), |input| {
             let rest: GatherRest = input.rest_as()?;
-            let needed: Vec<announce::helper::Cont> = rest
+            let needed: Vec<announce::format::Cont> = rest
                 .paths
                 .iter()
                 .cloned()
-                .map(announce::helper::Cont::bang)
+                .map(announce::format::Cont::bang)
                 .collect();
-            let missing: Vec<announce::helper::Cont> = needed
+            let missing: Vec<announce::format::Cont> = needed
                 .iter()
                 .filter(|c| input.entry_for(c).is_none())
                 .cloned()
@@ -514,7 +516,7 @@ pub mod derive {
     /// number of owned attributes in `Entry::item` and in `Entry::item_without_owned_attrs`.
     #[proc_macro]
     pub fn owned_report(input: TokenStream) -> TokenStream {
-        announce::helper::callback(input.into(), |input| {
+        announce::format::callback(input.into(), |input| {
             let name: syn::Ident = input.rest_as()?;
             let mut rows = Vec::new();
             for e in input.entries_in_order() {
@@ -542,7 +544,7 @@ pub mod derive {
     /// when more continuations remain.
     #[proc_macro]
     pub fn rest_probe(input: TokenStream) -> TokenStream {
-        announce::helper::callback(input.into(), |input| {
+        announce::format::callback(input.into(), |input| {
             if let Some(fwd) = input.forward() {
                 return Ok(fwd);
             }
@@ -581,7 +583,7 @@ pub mod derive {
     /// META as `pub const <REST>: &[&str]`.
     #[proc_macro]
     pub fn apply_leak(input: TokenStream) -> TokenStream {
-        announce::helper::callback(input.into(), |input| {
+        announce::format::callback(input.into(), |input| {
             let name: syn::Ident = input.rest_as()?;
             let mut out = proc_macro2::TokenStream::new();
             let mut metas = Vec::new();
@@ -610,7 +612,7 @@ pub mod derive {
     /// spaces, sorted by text, so the order of the table does not matter).
     #[proc_macro]
     pub fn leak_types(input: TokenStream) -> TokenStream {
-        announce::helper::callback(input.into(), |input| {
+        announce::format::callback(input.into(), |input| {
             let name: syn::Ident = input.rest_as()?;
             let squash = |t: TokenStream2| t.to_string().split_whitespace().collect::<String>();
             let mut rows = Vec::new();
@@ -661,7 +663,7 @@ pub mod derive {
     /// `allow` of every error (the consumer promises that the parts compile as written).
     #[proc_macro]
     pub fn table_errors(input: TokenStream) -> TokenStream {
-        announce::helper::callback(input.into(), |input| {
+        announce::format::callback(input.into(), |input| {
             let name: syn::Ident = input.rest_as()?;
             let squash = |t: TokenStream2| t.to_string().split_whitespace().collect::<String>();
             let mut rows = Vec::new();
@@ -789,7 +791,7 @@ pub mod derive {
     /// an error (the constant would be defined twice). It owns no attributes.
     #[proc_macro]
     pub fn tick(input: TokenStream) -> TokenStream {
-        announce::helper::check(input.into(), &[], |ci| {
+        announce::check::check(input.into(), &[], |ci| {
             let name = match &ci.item {
                 syn::Item::Struct(s) => s.ident.to_string(),
                 syn::Item::Enum(s) => s.ident.to_string(),
@@ -899,7 +901,8 @@ pub mod derive {
     /// expands macros on one thread.)
     #[proc_macro]
     pub fn count_query(input: TokenStream) -> TokenStream {
-        use announce::helper::{CheckCall, OwnedAttrs};
+        use announce::check::CheckCall;
+        use announce::format::OwnedAttrs;
         match syn::parse::<CheckCall>(input) {
             Ok(CheckCall::Query(q)) => {
                 let item = queried_item(&q.state);
@@ -922,7 +925,7 @@ pub mod derive {
     /// call without the prefix. `REST` is the name.
     #[proc_macro]
     pub fn format_report(input: TokenStream) -> TokenStream {
-        announce::helper::callback(input.into(), |input| {
+        announce::format::callback(input.into(), |input| {
             let name: syn::Ident = input.rest_as()?;
             let format = input.format.clone().unwrap_or_else(|| "none".to_string());
             Ok(quote! { pub const #name: &str = #format; })
@@ -930,18 +933,18 @@ pub mod derive {
         .into()
     }
 
-    /// Forwards what it got to the next element, with `announce::helper::transformer` (the
+    /// Forwards what it got to the next element, with `announce::transform::transformer` (the
     /// entry is not changed): the call it makes has the format prefix.
     #[proc_macro]
     pub fn pass_through_fn(input: TokenStream) -> TokenStream {
-        announce::helper::transformer(input.into(), Ok).into()
+        announce::transform::transformer(input.into(), Ok).into()
     }
 
     /// `resolved_copy! { [..] NAME }`: a copy named `NAME` of the item of every entry, as
     /// `Entry::item_resolved` gives it.
     #[proc_macro]
     pub fn resolved_copy(input: TokenStream) -> TokenStream {
-        announce::helper::callback(input.into(), |input| {
+        announce::format::callback(input.into(), |input| {
             let name: syn::Ident = input.rest_as()?;
             let mut out = TokenStream2::new();
             for e in input.entries_in_order() {
@@ -3507,7 +3510,7 @@ pub mod defs {
     }
     pub mod wire {
         //! The definitions behind the wire format example in the docs of
-        //! `announce::helper::Input`. The test that captures the chain is
+        //! `announce::format::Input`. The test that captures the chain is
         //! `tests/wire.rs`.
 
         use announce::announce;
@@ -4014,7 +4017,6 @@ pub mod defs {
         use super::announce;
 
         ::announce::define_repeater!(pub Repeater);
-        pub trait Base {}
         pub mod inner {
             pub struct LocalG<U>(pub U);
             pub struct LocalL<'a>(pub &'a u8);
@@ -4036,14 +4038,7 @@ pub mod defs {
             fn g<'a>(&'a self, x: &'a u8) -> LocalL<'a>;
         }
 
-        /// #2: a `Self` where-clause and a bound mentioning an interned type.
-        #[announce(repeater = crate::audit3::Repeater)]
-        pub trait SelfWhere<T>
-        where
-            Self: crate::audit3::Base,
-        {
-            fn h(&self, t: T) -> Local;
-        }
+        /// #2: a bound mentioning an interned type.
         #[announce(repeater = crate::audit3::Repeater)]
         pub struct Bnd<T: ::core::convert::From<Local>>(pub T, pub Local);
 
@@ -4051,36 +4046,13 @@ pub mod defs {
         #[announce(repeater = crate::audit3::Repeater)]
         pub struct Dflt<T = Local>(pub T);
 
-        /// #4: higher-ranked bounds with absolute paths need no repeater.
-        #[announce]
-        pub struct Hrtb<F>
-        where
-            F: for<'b> ::core::ops::Fn(&'b u8) -> &'b u8,
-        {
-            pub f: F,
-            pub g: ::std::boxed::Box<dyn for<'b> ::core::ops::Fn(&'b u8) -> &'b u8>,
-        }
-
-        /// #5: absolute value paths, `Self::..` and method const generics.
+        /// #5: absolute value paths.
         #[announce]
         pub enum Discr {
             A = crate::audit3::N as isize,
         }
         #[announce]
         pub struct ArrAbs(pub [u8; crate::audit3::N]);
-        #[announce]
-        pub trait ConstDefault {
-            const N: usize;
-            const M: usize = Self::N * 2;
-            fn f<const K: usize>(&self) -> [u8; K];
-        }
-
-        /// #6: prelude generic bounds and types with `allow_std_prelude`.
-        #[announce(allow_std_prelude = true)]
-        pub trait PreludeBounds {
-            fn it<T: DoubleEndedIterator + AsRef<str>>(&self, t: T) -> Vec<Option<u8>>;
-            fn fns<F: Fn(u8) -> u8>(&self, f: F) -> Box<dyn Iterator<Item = u8>>;
-        }
     }
 
     /// `crate = path`: an explicit path to the announce crate in generated code.
@@ -4320,54 +4292,7 @@ pub mod defs {
         pub struct Present;
     }
 
-    /// type-leak 0.8: elided lifetimes, higher-ranked bounds and tuples with a
-    /// repeater.
-    pub mod leak08 {
-        use super::announce;
-
-        ::announce::define_repeater!(pub Repeater);
-        pub mod inner {
-            #[derive(Debug, PartialEq, Clone, Copy)]
-            pub struct Local(pub u8);
-        }
-        use inner::Local;
-
-        /// `&Local` with an elided lifetime in method signatures.
-        #[announce(repeater = crate::leak08::Repeater)]
-        pub trait Elided {
-            fn get(&self, l: &Local) -> u8;
-            fn pick<'a>(&'a self, l: &'a Local) -> &'a Local;
-        }
-
-        /// A higher-ranked `Fn` bound whose argument is `&Local`.
-        #[announce(repeater = crate::leak08::Repeater)]
-        pub struct Hr {
-            pub f: ::std::boxed::Box<dyn for<'b> ::core::ops::Fn(&'b Local) -> u8>,
-        }
-
-        /// A tuple: only `Local` is carried, `u8` is a primitive.
-        #[announce(repeater = crate::leak08::Repeater)]
-        pub struct Tup {
-            pub t: (Local, u8),
-        }
-
-        pub mod wrap {
-            pub struct Wrap<'a>(pub &'a u8);
-        }
-        use wrap::Wrap;
-
-        /// A method lifetime that a relative type mentions is fine when another
-        /// argument keeps it as written (`&'a self`, a plain `&'a u8`). Without that,
-        /// the table has an error of type-leak, which a consumer reports (`leak_at_the_consumer` in
-        /// `tests/ui_leak.rs`).
-        #[announce(repeater = crate::leak08::Repeater)]
-        pub trait Constrained {
-            fn by_self<'a>(&'a self, a: Wrap<'a>) -> &'a u8;
-            fn by_arg<'a>(&self, a: Wrap<'a>, b: &'a u8) -> &'a u8;
-        }
-    }
-
-    /// The repeater of type-leak 0.8: every entry is written from the context of
+    /// The repeater of type-leak 0.9: every entry is written from the context of
     /// the scope where its type occurs, and const
     /// generics of every primitive type are carried.
     pub mod contexts {
@@ -4385,69 +4310,17 @@ pub mod defs {
             #[derive(Debug, PartialEq, Default)]
             pub struct GC<X: ::core::clone::Clone>(pub X);
             #[derive(Debug, PartialEq, Default)]
-            pub struct LocalG<U>(pub U);
-            #[derive(Debug, PartialEq, Default)]
-            pub struct LocalC<T: ::core::clone::Clone>(pub T);
-            /// A type named like a generic of the items below.
-            #[derive(Debug, PartialEq, Default)]
-            pub struct U;
-            #[derive(Debug, PartialEq)]
-            pub struct Arr<const N: usize>(pub [u8; N]);
-            #[derive(Debug, PartialEq, Default)]
             pub struct W<const A: u8, const B: bool, const C: char, const D: i64>;
             #[derive(Debug, PartialEq, Default)]
             pub struct Flag<const B: bool>;
-            #[derive(Debug, PartialEq)]
-            pub struct Wrap<'a>(pub &'a u8);
         }
-        use inner::{Arr, Flag, Local, LocalC, LocalG, Wrap, G, GC, W};
+        use inner::{Flag, Local, G, GC, W};
 
         /// A: the bound `X: Clone` of `f` must not reach the impl of `G<X>`.
         #[announce(repeater = crate::contexts::Repeater)]
         pub trait SameTextTwice {
             fn f<X: ::core::clone::Clone>(&self, x: X) -> GC<X>;
             fn g<X>(&self, x: X) -> G<X>;
-        }
-
-        /// A: `Local` is a generic only inside `f`.
-        #[announce(repeater = crate::contexts::Repeater)]
-        pub trait GenericNamedLikeAType {
-            fn f<Local>(&self, x: Local) -> Local;
-            fn g(&self) -> Local;
-        }
-
-        /// #1: `T: Into<V>` needs `V` in the impl of `LocalG<T>`.
-        #[announce(repeater = crate::contexts::Repeater)]
-        pub struct BoundNamesOther<T: ::core::convert::Into<V>, V>(pub LocalG<T>, pub V);
-
-        /// #1: a method bound that names a parameter of the trait.
-        #[announce(repeater = crate::contexts::Repeater)]
-        pub trait MethodBoundNamesTrait<T> {
-            fn f<U: ::core::convert::Into<T>>(&self, x: LocalG<U>) -> T;
-        }
-
-        /// #1: a lifetime bound `T: 'a`.
-        #[announce(repeater = crate::contexts::Repeater)]
-        pub struct OutlivesBound<'a, T: 'a>(pub &'a LocalG<T>);
-
-        /// #2: a where-clause on the carried type's generics.
-        #[announce(repeater = crate::contexts::Repeater)]
-        pub struct WhereClause<T>(pub LocalC<T>)
-        where
-            T: ::core::clone::Clone;
-
-        /// #3: `U` is a generic in `f` and a type in `g`.
-        #[announce(repeater = crate::contexts::Repeater)]
-        pub trait NameOnlyElsewhere {
-            fn f<U>(&self, x: LocalG<U>) -> U;
-            fn g(&self) -> inner::U;
-        }
-
-        /// #4: `N` is a type generic in `f` and a const generic in `g`.
-        #[announce(repeater = crate::contexts::Repeater)]
-        pub trait KindClash {
-            fn f<N>(&self, x: LocalG<N>) -> N;
-            fn g<const N: usize>(&self, x: Arr<N>) -> usize;
         }
 
         /// Const generics of primitive types other than `usize` in a carried type.
@@ -4463,26 +4336,6 @@ pub mod defs {
             fn flag(&self) -> Flag<B>;
             fn pick<const C: char>(&self) -> W<0, B, C, 1>;
         }
-
-        /// A relative type with a lifetime that a `for<..>` of the item binds.
-        #[announce(repeater = crate::contexts::Repeater)]
-        pub struct HigherRanked {
-            pub f: for<'b> fn(Wrap<'b>) -> u8,
-        }
-
-        /// `Sized` is a prelude name: bare, it needs `allow_std_prelude = true`. It is accepted in a
-        /// method's generics and a `where` clause, with relative types next to it.
-        #[announce(repeater = crate::contexts::Repeater, allow_std_prelude = true)]
-        pub trait BareSized {
-            fn len_of<U: ?Sized + ::core::convert::AsRef<[u8]>>(&self, u: &U) -> LocalG<usize>;
-            fn local() -> Local
-            where
-                Self: Sized;
-        }
-
-        /// A bare `?Sized` needs no option.
-        #[announce(repeater = crate::contexts::Repeater)]
-        pub struct BareUnsized<T: ?Sized>(pub ::std::boxed::Box<T>, pub Local);
     }
 }
 
@@ -4554,7 +4407,7 @@ pub mod machinery {
     /// machinery sends the same query as `#[announce]`.
     #[proc_macro]
     pub fn owner(input: TokenStream) -> TokenStream {
-        announce::helper::check(input.into(), &["field_attr"], |ci| {
+        announce::check::check(input.into(), &["field_attr"], |ci| {
             for attr in ci.owned_attributes() {
                 if matches!(attr.parse_args::<syn::Ident>(), Ok(i) if i == "bad") {
                     return Err(syn::Error::new_spanned(

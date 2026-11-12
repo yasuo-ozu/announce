@@ -1,6 +1,6 @@
 [package]
 name = "announce-core"
-description = "Definition-side machinery and callback/check helpers of announce (use `announce::machinery` and `announce::helper` instead)"
+description = "Definition-side machinery and callback/check helpers of announce (use `announce::machinery`, `announce::format`, `announce::check` and `announce::transform` instead)"
 version = "0.2.0"
 edition = "2021"
 rust-version = "1.57"

@@ -4,7 +4,7 @@ use subcrate::subcrate;
 
 // `with_macro` carries `$` tokens. Through the derive/attribute route the
 // trampoline needs the `@__announce_dollar { $ }` prefix that
-// `announce::helper::redirect` adds. Called by hand without it, it must point at it.
+// `announce::format::redirect` adds. Called by hand without it, it must point at it.
 #[subcrate(
     ::announce,
     announce_test_defs = defs,
@@ -100,7 +100,7 @@ pub mod no_continuation {
 // A large item's trampoline holds the item once. The
 // calls that are errors for every trampoline say the same; the one that only
 // that layout has is a derive or attribute head written by hand, without the
-// path `announce::helper::redirect` adds.
+// path `announce::format::redirect` adds.
 #[subcrate(
     ::announce,
     announce_test_defs = defs,
@@ -163,10 +163,10 @@ pub mod large_errors {
     should_error = "aborting due to 7 previous errors\n"
 )]
 pub mod format_mismatch {
-    // A proc-macro callback (`announce::helper::Input`).
+    // A proc-macro callback (`announce::format::Input`).
     announce_test_derive::format_report! { @announce_format "2" [announce_test_derive::format_report!] A }
 
-    // A proc-macro check, called by the definition (`announce::helper::check`).
+    // A proc-macro check, called by the definition (`announce::check::check`).
     announce_test_derive::no_tuple! { @announce_format "2" (), struct S { a: u8 } }
 
     // The end of the attribute query (`finish!`).

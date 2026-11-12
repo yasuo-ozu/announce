@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds and tests announce on its minimum Rust versions, in a scratch copy:
-#   1.57   announce, announce-core (with `announce::helper`), announce-macros and
+#   1.57   announce, announce-core (with `announce::format`), announce-macros and
 #          announce-std; announce without its default feature `proc-macro-api`. Not
 #          the tests (announce-tests, renamed): their definers use `repeater`s
 #   1.59   the whole workspace, without the UI tests: `tests/ui_*.rs` are emptied in

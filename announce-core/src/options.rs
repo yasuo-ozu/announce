@@ -1,11 +1,11 @@
-use crate::helper::Meta;
+use crate::format::Meta;
 use proc_macro2::{Ident, TokenStream};
 use syn::parse::{Parse, ParseStream};
 use syn::{Error, LitBool, Path, Result, Token};
 use template_quote::{quote, ToTokens};
 
 /// One check or `meta` entry of the attribute: `path` or `path(args)`. It is
-/// [`helper::Meta`](crate::helper::Meta), the element that a trampoline lists in its `META`.
+/// [`format::Meta`](crate::format::Meta), the element that a trampoline lists in its `META`.
 ///
 /// As a check (`#[announce(my_lib::check(args))]`) it runs at the definition, as
 /// `path! { @announce_format "1" (args), ITEM }`. As a `meta` entry it is only listed in
@@ -376,53 +376,10 @@ impl Parse for Options {
     }
 }
 
-/// Arguments of the hidden `#[__announce(RANDOM; [OWNED;] OPTIONS)]` helper
-/// attribute that `#[announce]` puts on the capture dummy. `OWNED` is a bracketed,
-/// comma-separated list of the attribute names that the checks own; it is left
-/// out when there are none.
-pub(crate) struct CaptureArgs {
-    pub(crate) random: u64,
-    /// The sentinel of the announcement, if it emitted one (see `runner::Sentinel`).
-    pub(crate) sentinel: Option<crate::runner::Sentinel>,
-    pub(crate) owned: crate::helper::OwnedAttrs,
-    pub(crate) opts: Options,
-}
-
-impl Parse for CaptureArgs {
-    fn parse(input: ParseStream) -> Result<Self> {
-        let lit: syn::LitInt = input.parse()?;
-        input.parse::<Token![;]>()?;
-        let mut sentinel = None;
-        if input.peek(syn::Ident) && input.peek2(Token![;]) {
-            let word: Ident = input.parse()?;
-            sentinel = Some(
-                crate::runner::Sentinel::from_capture_word(&word.to_string())
-                    .ok_or_else(|| Error::new(word.span(), "announce: malformed capture dummy"))?,
-            );
-            input.parse::<Token![;]>()?;
-        }
-        let owned = if input.peek(syn::token::Bracket) {
-            let content;
-            syn::bracketed!(content in input);
-            let names: syn::punctuated::Punctuated<Ident, Token![,]> =
-                syn::punctuated::Punctuated::parse_terminated(&content)?;
-            input.parse::<Token![;]>()?;
-            crate::helper::OwnedAttrs::from_idents(names)
-        } else {
-            crate::helper::OwnedAttrs::new()
-        };
-        Ok(CaptureArgs {
-            random: lit.base10_parse()?,
-            sentinel,
-            owned,
-            opts: input.parse()?,
-        })
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_util::{norm, ts};
 
     fn opts(src: &str) -> Options {
         syn::parse2(src.parse().unwrap()).unwrap_or_else(|e| panic!("{}: {}", src, e))
@@ -670,5 +627,38 @@ mod tests {
         let _ = a.merge(&b, &ident("S")).unwrap();
         assert_eq!(text(&a), "meta=a::x");
         assert_eq!(text(&b), "meta=b::x");
+    }
+
+    #[test]
+    fn options_round_trip() {
+        let src = "crate = ::l::announce, macro_name = N, mock = a::B, repeater = crate::R, \
+                   allow_primitive = false, allow_std_prelude = true, emit_item = false, \
+                   layout = single, docs = true, meta = m::info(1, 2), meta = m::bare, \
+                   c::check(x), c::bare";
+        let opts: Options = syn::parse2(ts(src)).unwrap();
+        let printed = opts.to_token_stream();
+        let again: Options = syn::parse2(printed.clone()).unwrap();
+        assert_eq!(norm(&printed), norm(&again.to_token_stream()));
+        assert_eq!(
+            norm(&printed),
+            "crate=::l::announce,macro_name=N,mock=a::B,repeater=crate::R,\
+             allow_primitive=false,allow_std_prelude=true,emit_item=false,layout=single,docs=true,\
+             meta=m::info(1,2),meta=m::bare,c::check(x),c::bare"
+        );
+        for (src, want) in [("layout = auto", ""), ("layout = direct", "layout=direct")] {
+            let o: Options = syn::parse2(ts(src)).unwrap();
+            assert_eq!(norm(&o.to_token_stream()), want);
+        }
+        let e = syn::parse2::<Options>(ts("layout = fast")).err().unwrap();
+        assert!(
+            e.to_string().contains("`auto`, `single` or `direct`"),
+            "{}",
+            e
+        );
+    }
+
+    #[test]
+    fn default_options_print_nothing() {
+        assert!(Options::default().to_token_stream().is_empty());
     }
 }

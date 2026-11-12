@@ -107,7 +107,7 @@
 //! With checks in the options (`my_lib::check`), the output is not that yet. It is
 //! a call of the first check, with the attribute *query* that asks each check
 //! which attributes it owns (the protocol is in
-//! [`announce::helper::attrs`][attrs]). The last element of the query's list is
+//! [`announce::check`][check]). The last element of the query's list is
 //! `<crate path>::__private::finish!`, a hidden macro of the `announce` crate. The
 //! path in `crate = ..` must reach it, which a library that re-exports `announce`
 //! does. `finish!` expands to the output above, without the attributes that the
@@ -145,7 +145,7 @@
 //! `type_leak(..)` META instead (see
 //! [Type context](macro@crate::announce#type-context)).
 //!
-//! [attrs]: crate::helper::attrs
+//! [check]: crate::check
 pub use announce_core::{
     announce, define_repeater, try_announce, try_define_repeater, Check, Layout, Options,
 };
