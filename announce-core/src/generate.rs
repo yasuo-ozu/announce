@@ -1081,51 +1081,23 @@ pub(crate) fn emit(
     t.step("marker");
 
     // `repeater` is required when the item has types that do not resolve
-    // outside this crate. When every path in the item certainly resolves
-    // everywhere there is nothing to find, and type-leak is not run.
-    // Without a `repeater` nothing is carried: a relative type, and every error of type-leak, is
-    // an error here, all at once. With one, a type that has no impl is an error here, and the
-    // errors of type-leak are in the table, for the consumer; a table that has some also gets the
-    // marker of `announce::same_context!`.
+    // outside this crate. Without a `repeater` nothing is carried: a relative type, and every
+    // error of type-leak, is an error here, all at once. With one, a type that has no impl is an
+    // error here, and the errors of type-leak are in the table, for the consumer; a table that
+    // has some also gets the marker of `announce::same_context!`.
     //
     // Either way the definition gets the check that the primitive names that a callback copies
-    // as written are the primitives here (`Leaker::assertions()`): from the analysis, or, where
-    // type-leak did not run, from the names that the scan saw.
-    let scanned = if opts.repeater.is_none() {
-        crate::fastpath::scan(item, opts)
+    // as written are the primitives here (`Leaker::assertions()`), for every item that
+    // type-leak analyses.
+    let outcome = crate::leak::table(item, opts, random)?;
+    let assertions = outcome.assertions;
+    let (leak_impls, leak_meta) = (outcome.impls, outcome.meta);
+    let here = if outcome.has_errors {
+        here_marker(opts, random)
     } else {
-        None
+        TokenStream::new()
     };
-    let fast = scanned.is_some();
-    let (leak_impls, leak_meta, here, assertions) = if let Some(scanned) = scanned {
-        #[cfg(test)]
-        crate::fastpath::assert_agrees(item, opts);
-        (
-            TokenStream::new(),
-            TokenStream::new(),
-            TokenStream::new(),
-            crate::fastpath::assertions(&scanned.primitives),
-        )
-    } else {
-        let outcome = crate::leak::table(item, opts, random)?;
-        match outcome.table {
-            Some(l) => {
-                let here = if l.has_errors {
-                    here_marker(opts, random)
-                } else {
-                    TokenStream::new()
-                };
-                (l.impls, l.meta, here, outcome.assertions)
-            }
-            None => (
-                TokenStream::new(),
-                TokenStream::new(),
-                TokenStream::new(),
-                outcome.assertions,
-            ),
-        }
-    };
-    t.step_labelled("analysis", if fast { "fast" } else { "full" });
+    t.step("analysis");
     let payload = match &checks_item {
         // The item of the checks has lost what the payload loses already.
         Some(plain) => (
@@ -1789,7 +1761,7 @@ mod tests {
         let head = "#[allow(dead_code,non_snake_case)]const_:()={";
         let attr = "crate = ::l::announce";
         let repeater = "crate = ::l::announce, repeater = crate::R";
-        // The fast path (no relative path, no type-leak): each name once, in the order seen.
+        // No relative path, so no table: each name once.
         let out = generate_for(
             attr,
             &[],
@@ -1798,8 +1770,8 @@ mod tests {
         assert_eq!(checked_names(&out), ["u32", "u8"], "{}", out);
         let want = format!("{}{}{}}};", head, check_of("u32"), check_of("u8"));
         assert!(out.contains(&want), "{}\n{}", out, want);
-        // The same item with a `repeater`, which type-leak analyses: the names are its own
-        // (the order may differ).
+        // The same item with a `repeater`, which has a table: the same names (the order may
+        // differ).
         let out = generate_for(
             repeater,
             &[],
@@ -1833,8 +1805,8 @@ mod tests {
         let opts: Options = syn::parse_str(attr).unwrap();
         let it: Item = syn::parse2(quote! { pub struct S { pub a: u8, pub b: Local } }).unwrap();
         assert!(generate(it, &opts, 3, &OwnedAttrs::new()).is_err());
-        // The type of a const parameter is copied as written, `allow_primitive` or not (without
-        // it the fast path does not run, and the analysis does not leak a primitive const).
+        // The type of a const parameter is copied as written, `allow_primitive` or not (the
+        // analysis does not leak a primitive const).
         for opts in [
             attr,
             "crate = ::l::announce, allow_primitive = false",
@@ -1852,7 +1824,7 @@ mod tests {
         let mut names = checked_names(&out);
         names.sort();
         assert_eq!(names, ["bool", "char", "i64", "str"], "{}", out);
-        // No primitive name, no check: on the fast path, the full path and for a module.
+        // No primitive name, no check: with no entry, with a table, and for a module.
         for (opts, item) in [
             (
                 attr,
@@ -1979,7 +1951,7 @@ mod tests {
         ] {
             assert!(out.contains(needle), "{} in {}", needle, out);
         }
-        // No marker for a table without errors, an item without a table, or the fast path.
+        // No marker for a table without errors, or for an item without a table.
         for (opts, item) in [
             (
                 "repeater = crate::R",

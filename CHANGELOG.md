@@ -21,7 +21,7 @@
   written where it has none.
 - `#[announce]` emits type-leak's check (`Leaker::assertions()`) that the primitive names a
   callback copies as written (`u8`) are the primitives in the definition's module: a
-  `struct u8;` there is an error at the definition. The fast path writes the same check.
+  `struct u8;` there is an error at the definition.
 
 ### Changed
 

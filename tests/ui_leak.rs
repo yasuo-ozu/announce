@@ -267,18 +267,18 @@ pub mod leak_not_carried {
 
 // A callback copies a primitive name as written (`u8`: `allow_primitive`, or the type of a const
 // parameter), so it means the primitive wherever the callback writes it. The definition checks
-// that its module has not shadowed the name (type-leak's `Leaker::assertions()`, which the fast
-// path writes too): `struct u8;` there is an error at the definition, at the name in each item
-// that copies it (rustc says that the primitive `u8` is not `shadows::u8`). Each case has its own
-// primitive, so that `should_spanned` pins the position of each. Where nothing shadows them, the
-// same items compile.
+// that its module has not shadowed the name (type-leak's `Leaker::assertions()`): `struct u8;`
+// there is an error at the definition, at the name in each item that copies it (rustc says that
+// the primitive `u8` is not `shadows::u8`). Each case has its own primitive, so that
+// `should_spanned` pins the position of each. Where nothing shadows them, the same items compile.
 #[subcrate(
     ::announce,
     should_error = "mismatched types",
     should_error = "one `u8` is a primitive defined by the language",
     should_error = "one `u16` is a primitive defined by the language",
     should_error = "one `u32` is a primitive defined by the language",
-    // The fast path, the analysis with a repeater, and the analysis without one.
+    // No repeater and nothing to carry, a repeater with a table, and no repeater with a type
+    // that no table is made of.
     should_spanned = "u8",
     should_spanned = "u16",
     should_spanned = "u32",
@@ -298,21 +298,20 @@ pub mod shadowed_primitive {
         pub struct u16;
         pub struct u32;
 
-        // The fast path: nothing but primitives and absolute paths.
+        // No repeater, and nothing but primitives and absolute paths: no table.
         #[announce::announce]
-        pub struct Fast {
+        pub struct Plain {
             pub a: u8,
         }
 
-        // The analysis: a repeater carries `Local`, and the primitive stays as written.
+        // A repeater carries `Local`, and the primitive stays as written.
         #[announce::announce(repeater = crate::Repeater)]
-        pub struct Full {
+        pub struct Repeated {
             pub a: u16,
             pub b: Local,
         }
 
-        // The analysis without a repeater (a trait object is not for the fast path): no table,
-        // and the check all the same.
+        // A trait object, and no repeater: no table, and the check all the same.
         #[announce::announce]
         pub struct NoTable {
             pub a: ::std::boxed::Box<dyn ::core::fmt::Debug>,
@@ -330,12 +329,12 @@ pub mod shadowed_primitive {
         use super::inner::Local;
 
         #[announce::announce]
-        pub struct Fast {
+        pub struct Plain {
             pub a: u8,
         }
 
         #[announce::announce(repeater = crate::Repeater)]
-        pub struct Full {
+        pub struct Repeated {
             pub a: u16,
             pub b: Local,
         }
