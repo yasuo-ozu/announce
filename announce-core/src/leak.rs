@@ -1,24 +1,19 @@
 //! Type context of a definition: `#[announce(repeater = path)]` and the
 //! type-leak table.
 //!
-//! On the cfg-evaluated item, type-leak finds the types that would not
-//! resolve at a caller: relative paths such as `Local` or `super::X`. The
-//! analysis is type-leak's own (`Leaker` and `LeakerResult`), and so are its rules (`rules()`):
-//! `crate::` paths, every absolute path (`::std::vec::Vec<u8>`, `::other::X`: the same crate on
-//! both sides), primitives with `allow_primitive`, and with `allow_std_prelude = true` the
-//! prelude names (`Rules::prelude()`: the prelude of every edition, as of Rust 1.56, so `Sized`
-//! is one of them, and `TryFrom`, `TryInto` and `FromIterator` are not). announce adds nothing
-//! to them. A bare `?Sized` needs no rule. For a trait, `Leaker::check_values` is on, so the
-//! defaults of associated consts are read too, but not the bodies of provided methods
-//! (`Leaker::check_bodies` stays off), as announce does not analyse them. Inline modules are not
-//! analysed.
+//! On the cfg-evaluated item, type-leak finds the types that would not resolve at a caller
+//! (the *entries*), and the parts that no table can carry (the errors). How it does this is in
+//! its own docs ([`type_leak::Leaker`], [`type_leak::Reason`]). announce decides:
 //!
-//! The result of the analysis is a [`LeakerResult`]: the `Referrer`, which lists
-//! the *entries* (the types that depend on where they are written), and the errors
-//! for the parts that no table can carry (a relative trait path in a bound, a relative value
-//! path, `'_`, a name that the rules do not allow, ..). type-leak recovers from such an error:
-//! the part is copied as written and the analysis goes on. What happens to the errors depends on
-//! the `repeater`:
+//! - The rules (`rules()`): `crate::` paths, every absolute path, primitives with
+//!   `allow_primitive`, and with `allow_std_prelude = true` the prelude
+//!   ([`type_leak::Rules::prelude`]). announce adds nothing to them.
+//! - For a trait, `Leaker::check_values` is on, so the defaults of associated consts are read,
+//!   but not the bodies of provided methods (`Leaker::check_bodies` stays off), as announce
+//!   does not analyse them. Inline modules are not analysed.
+//!
+//! The result of the analysis is a [`LeakerResult`]: the `Referrer` with the entries, and the
+//! errors that remain. What happens to the errors depends on the `repeater`:
 //!
 //! - With a `repeater` the definition carries them. They travel in the META inside the
 //!   `LeakerResult`, and the consumer decides: it reports them (`Entry::item_resolved`), or
@@ -30,12 +25,10 @@
 //!   relative type): without a repeater every path must resolve everywhere. All of them are
 //!   reported at once.
 //!
-//! The analysis also gives the check of the primitive names (`Leaker::assertions()`): a
-//! primitive name that a callback copies as written (`u8`, with `Rules::primitive()` and as the
-//! type of a const parameter; also in a part that an error makes copied as written) means the
-//! primitive there, and the module of the definition may shadow it (`struct u8;`). The check is a
-//! `const _` item that does not compile in such a module. It is emitted at the definition
-//! whenever the item is analysed, with a table or without one: [`Outcome::assertions`].
+//! announce also emits type-leak's check of the primitive names ([`type_leak::Leaker::assertions`]):
+//! the module of the definition must not shadow a primitive that a callback copies as written. It
+//! is emitted at the definition whenever the item is analysed, with a table or without one:
+//! [`Outcome::assertions`].
 //!
 //! announce's own failures are these, and each is an error at the definition, at its tokens,
 //! reported at once with the errors of type-leak ([`definition_error`]):
@@ -44,32 +37,26 @@
 //! - an entry that has no impl: its type needs `Self`, or a const generic that is not
 //!   of a primitive type ([`NOT_PRIMITIVE`]).
 //!
-//! The repeater is the trait that `define_repeater!` (type-leak's
-//! `repeater_definition()`) defines in the definer's crate. Each entry `I` of the
-//! `Referrer` gets an impl of it, written by type-leak
-//! (`LeakerResult::repeater_impls`):
+//! The repeater is the trait that `define_repeater!` defines in the definer's crate
+//! ([`type_leak::repeater_definition`]). Each entry `I` of the `Referrer` gets an impl of it for
+//! `()`, written by type-leak ([`LeakerResult::repeater_impls`]):
 //!
 //! ```text
 //! impl<P..> REPEATER<(ARGS..), KEY> for () { type Type = T_I; }
 //! ```
 //!
-//! where `KEY` is `Projection::key(I)` (the `id` of the table in its high 64 bits, `I` in
-//! the low ones), `P..` are the generics of the *context of that entry* (the scope where
-//! the type is written: the item, a method, a GAT) and `ARGS` encodes the ones the type
-//! uses; const generics of every primitive type go through the repeater's const slots (a
-//! `u128` is the `KEY` itself). The payload stays the original item. The META of the entry
-//! is
+//! `KEY` and `ARGS` are those of [`type_leak::Projection`]; announce gives it the `id` of the
+//! table. The payload stays the original item. The META of the entry is
 //!
 //! ```text
 //! type_leak(repeater = .., id = .., context = .., result = [..])
 //! ```
 //!
-//! `result` is the `LeakerResult` as type-leak serializes it: the `Referrer`, then the
-//! errors that remain. The element is there for every definition with a `repeater`, with
-//! errors or without, and with an empty `Referrer` where there is no entry. A definition
-//! without a `repeater` has no `type_leak(..)` element: there is no impl behind it, and an
-//! error of type-leak is an error at the definition. A callback rewrites the payload with it
-//! (`announce::format::Entry::item_resolved`).
+//! `result` is the `LeakerResult` as type-leak serializes it. The element is there for every
+//! definition with a `repeater`, with errors or without, and with an empty `Referrer` where there
+//! is no entry. A definition without a `repeater` has no `type_leak(..)` element: there is no impl
+//! behind it, and an error of type-leak is an error at the definition. A callback rewrites the
+//! payload with it (`announce::format::Entry::item_resolved`).
 
 use crate::format::ignored_view;
 use crate::format::TypeLeak;
@@ -94,9 +81,8 @@ pub(crate) struct Outcome {
     /// `announce::same_context!` looks for (`generate::here_marker`, keyed by the `id` of the
     /// table). `false` for an item without a table.
     pub(crate) has_errors: bool,
-    /// type-leak's check that the primitive names that a callback copies as written (`u8`) are
-    /// the primitives in the module of the definition (`Leaker::assertions()`). Empty where none
-    /// is copied. It belongs to the definition whether the item has a table or not.
+    /// type-leak's check of the primitive names (`Leaker::assertions()`). Empty where a callback
+    /// copies none as written. It belongs to the definition whether the item has a table or not.
     pub(crate) assertions: TokenStream,
 }
 
@@ -148,9 +134,8 @@ fn tidy(text: &str) -> String {
 }
 
 /// The rules of type-leak for `opts`: what a copy may write as written. `crate::` paths, and
-/// every absolute path (`::std` and `::alloc`, and the other crates, are the same crate on both
-/// sides, so a type of them is no entry, and only the relative types inside it are carried);
-/// primitives with `allow_primitive`; the prelude with `allow_std_prelude`. Nothing else.
+/// every absolute path (the same crate on both sides); primitives with `allow_primitive`; the
+/// prelude with `allow_std_prelude`. Nothing else.
 fn rules(opts: &Options) -> Rules {
     let mut rules = Rules::new().crate_paths().external_crates();
     if opts.allow_primitive {
@@ -163,11 +148,9 @@ fn rules(opts: &Options) -> Rules {
 }
 
 /// Runs type-leak over `item`, which [`table`] has found to be analysed (a struct, an enum, a
-/// union, a trait or a type alias). It gives what type-leak found (the entries and the errors that
-/// it recovers from, which stay in the result: they are the consumer's to report), the top-level
-/// context of the item in it, and `Leaker::assertions()`: the check that the primitive names
-/// copied as written are not shadowed in the module of the item, to emit there. The check is
-/// empty if no such name is copied.
+/// union, a trait or a type alias). It gives what type-leak found (the entries and the errors,
+/// which stay in the result: they are the consumer's to report), the top-level context of the
+/// item in it, and `Leaker::assertions()`, to emit at the definition.
 fn intern(item: &Item, opts: &Options) -> (LeakerResult, ContextId, TokenStream) {
     let mut leaker = type_leak::Leaker::with_rule(rules(opts));
     // The default values of associated consts, but not the bodies of provided methods: a

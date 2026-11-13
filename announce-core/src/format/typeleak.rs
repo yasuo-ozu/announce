@@ -2,11 +2,8 @@
 //! `type_leak(..)` META.
 //!
 //! The definer analyses the item with [`type_leak`] and sends the resulting
-//! [`LeakerResult`] to the consumer inside META. Its [`Referrer`] knows the context
-//! (the generics and bounds) of every leaked type. The consumer parses it back and
-//! rewrites the payload with [`Referrer::visitor`]. So a type is replaced by the
-//! entry of the scope where it is written, never by the entry of a same-named type
-//! of another scope.
+//! [`LeakerResult`] to the consumer inside META. The consumer parses it back and
+//! rewrites the payload with the [`Referrer`] in it ([`Referrer::visitor`]).
 //!
 //! [`TypeLeak`] is only the parsed META. It has no methods for the errors or for the
 //! rewriting: a callback uses type-leak's API on its fields, or
@@ -20,9 +17,8 @@
 //! and `ignore`s each error in the table it forwards. A definition without a `repeater` has no
 //! `type_leak(..)` element: there, `#[announce]` reports these errors at the definition.
 //!
-//! The use-site arguments of a replacement come from [`Referrer::complete_args`]. The
-//! definer's impls come from [`LeakerResult::repeater_impls`], which encodes the same
-//! generics, so the two sides cannot disagree.
+//! The use-site arguments of a replacement come from [`Referrer::complete_args`], the
+//! definer's impls from [`LeakerResult::repeater_impls`].
 
 use proc_macro2::{Ident, Literal, TokenStream, TokenTree};
 use syn::ext::IdentExt;
@@ -36,20 +32,11 @@ use type_leak::{ContextId, ImplSelf, LeakerResult, Projection, Referrer};
 /// [`Entry::type_leak`](crate::format::Entry::type_leak).
 ///
 /// The payload is the original item. The definer numbered its relative types: the
-/// *entries* `0, 1, ..` of the [`result`](Self::result). An entry is a type in the
-/// *context* where it is written (the item, a method, a generic associated type),
-/// with that context's generics. So the same text in two methods with different
-/// generics is two entries, and a lifetime that a `for<'b>` of the item binds
-/// belongs to the context of its type. `&Local`, also with an elided lifetime, is
-/// the entry `Local`.
+/// *entries* `0, 1, ..` of the [`result`](Self::result), as type-leak defines them
+/// ([`Referrer`]).
 ///
-/// The entry `ix` resolves from any crate as `<() as REPEATER<ARGS, KEY>>::Type`, where
-/// `KEY` is `projection.key(ix)`: the `id` of the table in the high 64 bits and the entry in
-/// the low ones. `ARGS` encodes the generics that the type uses: a type parameter as itself,
-/// a lifetime as `&'a ()`, a `usize` const as `[(); N]`, and a const of another primitive type
-/// (`bool`, `char`, `u8` .. `u128`, `i8` .. `i128`, `isize`) through the const
-/// parameter that the repeater has for that type. A lifetime bound (`T: 'a`) is
-/// encoded too (`&'a T`), and the impl does not declare it.
+/// The entry `ix` resolves from any crate as `<() as REPEATER<ARGS, KEY>>::Type`, with the
+/// `KEY` and `ARGS` of [`Projection`]. announce gives the projection the `id` of the table.
 /// [`Entry::item_resolved`](crate::format::Entry::item_resolved) rewrites an item that way.
 ///
 /// The META element is
@@ -58,14 +45,13 @@ use type_leak::{ContextId, ImplSelf, LeakerResult, Projection, Referrer};
 /// type_leak(repeater = $crate::Repeater, id = 42u64, context = 0, result = [ .. ])
 /// ```
 ///
-/// `result` is the `type_leak::LeakerResult` of the item in type-leak's own token format:
-/// the `Referrer`, then the errors that remain, if any. It is opaque to announce: do not
-/// parse it yourself. Its first token is a format tag, and a version of type-leak that does
-/// not match is an error. `context` is the top-level `ContextId` of the item in it, where a
-/// callback rewrites the item. The element is there for every definition with
-/// `repeater = ..`, with errors in the `result` or without. A definition without a `repeater`
-/// has no such element.
-/// Other keys are ignored when reading with `syn::parse2::<TypeLeak>(meta)`.
+/// `result` is the `type_leak::LeakerResult` of the item in type-leak's own token format. It is
+/// opaque to announce: do not parse it yourself. A version of type-leak with another
+/// [format version](Referrer::FORMAT_VERSION) is an error. `context` is the top-level
+/// `ContextId` of the item in it, where a callback rewrites the item. The element is there for
+/// every definition with `repeater = ..`, with errors in the `result` or without. A definition
+/// without a `repeater` has no such element. Other keys are ignored when reading with
+/// `syn::parse2::<TypeLeak>(meta)`.
 ///
 /// A callback calls `Entry::item_resolved`. To decide on the errors first, it uses type-leak's
 /// API on the fields: `allow`, `ignore` or `ignore_if` of `result`, then `finish` for the
@@ -105,9 +91,8 @@ pub struct TypeLeak {
     /// The analysis of the item at the definition: the `Referrer` and the errors of type-leak
     /// that remain. Entry `ix` is the entry number of the repeater's `KEY`.
     ///
-    /// Use type-leak's API on it: `errors()`, `allow(..)`, `ignore(..)` and `ignore_if(..)`, then
-    /// `finish()`, which is the `Referrer`, or the errors that remain: `?` turns them into one
-    /// `syn::Error`, each over its whole cause, as `Entry::item_resolved` reports them.
+    /// Use type-leak's API on it: `allow(..)`, `ignore(..)` and `ignore_if(..)`, then `finish()`.
+    /// `Entry::item_resolved` reports the errors that remain, as `finish()?` does.
     pub result: LeakerResult,
 }
 
@@ -133,9 +118,9 @@ impl TypeLeak {
     /// [`Entry::item_resolved`](crate::format::Entry::item_resolved): the item then resolves from
     /// any crate. The copy is in the scope of the item itself: every generic by its own name.
     ///
-    /// It fails if an error of type-leak remains (all of them, as one error, so that one run lists
-    /// everything the item cannot carry), or if the table is inconsistent (an entry has no impl
-    /// for the marker, as the definer's impls are). An empty `Referrer` leaves the item as it is.
+    /// It fails if an error of type-leak remains (all of them, as one error), or if the table is
+    /// inconsistent (an entry has no impl for the marker, as the definer's impls are). An empty
+    /// `Referrer` leaves the item as it is.
     pub(crate) fn resolve_into(&self, item: &mut Item) -> Result<()> {
         let referrer = self.result.clone().finish()?;
         let unit: Type = syn::parse_quote!(());
@@ -162,12 +147,12 @@ impl TypeLeak {
 }
 
 /// The `Referrer` of `result` whatever errors remain: they are ignored in a copy
-/// (`LeakerResult::ignore_if`), so that the part of each is whole and the entries are those that
-/// the impls of `repeater_impls` are written for. Ignoring removes only an entry that has an error
-/// of its own (`Reason::NestedSelfInBounds`), which needs an item nested in the analyzed syntax,
-/// and announce analyzes none. This is the view of the definer and of the check that the META reads
-/// back; a consumer that rewrites an item needs no errors left (`Entry::item_resolved` reports
-/// them).
+/// ([`LeakerResult::ignore_if`]), so that the entries are those that the impls of
+/// `repeater_impls` are written for. Ignoring removes an entry only for
+/// [`Reason::NestedSelfInBounds`](type_leak::Reason::NestedSelfInBounds), which needs an item
+/// nested in the analyzed syntax, and announce analyzes none. This is the view of the definer
+/// and of the check that the META reads back; a consumer that rewrites an item needs no errors
+/// left (`Entry::item_resolved` reports them).
 pub(crate) fn ignored_view(result: &LeakerResult) -> Referrer {
     result
         .clone()

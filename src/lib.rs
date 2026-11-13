@@ -65,10 +65,11 @@
 ///   `META` gets `mock(path)`.
 /// - `repeater = crate::Repeater`: lets the item use types that do not resolve in other
 ///   crates. See [Type context](#type-context).
-/// - `allow_primitive = bool`: primitive types (`u8`, `bool`, `str`, ..) need no
-///   repeater. Default: `true`.
-/// - `allow_std_prelude = bool`: bare std prelude names (`String`, `Vec<u8>`,
-///   `Option<T>`, `Clone`, ..) need no repeater. Default: `false`.
+/// - `allow_primitive = bool`: primitive types need no repeater
+///   ([`Rules::primitive`](type_leak::Rules::primitive)). Default: `true`. The type of a
+///   const parameter (`const N: u8`) is copied as written either way.
+/// - `allow_std_prelude = bool`: bare names of the std prelude need no repeater
+///   ([`Rules::prelude`](type_leak::Rules::prelude)). Default: `false`.
 /// - `emit_item = bool`: with `false`, emit only the trampoline, not the item.
 ///   Default: `true`. See [Inline modules](#inline-modules).
 /// - `layout = auto | single | direct` (advanced): how the trampoline holds the item.
@@ -203,28 +204,26 @@
 /// # Type context
 ///
 /// Callbacks use the item's tokens in another crate. So every path in them must mean the
-/// same thing there. Without a `repeater`, every path must resolve everywhere, and
-/// `#[announce]` reports at the definition each one that does not, in type-leak's words. With a
-/// `repeater`, the relative types are carried, and the parts that no repeater can carry go to
-/// the callback, which decides. Most items need nothing.
+/// same thing there. [type-leak](type_leak) does the analysis. Without a `repeater`, every
+/// path must resolve everywhere, and `#[announce]` reports at the definition each one that
+/// does not, in type-leak's words. With a `repeater`, the relative types are carried, and the
+/// parts that no repeater can carry go to the callback, which decides. Most items need
+/// nothing.
 ///
 /// ## What resolves everywhere
 ///
-/// - Primitive types (`u8`, `bool`, `str`, ..), unless `allow_primitive = false`. They are
-///   copied as written, so the module of the definition must not shadow them: a
-///   `struct u8;` there is an error at the definition.
-/// - `crate::..`, `$crate::..` and absolute `::..` paths, such as `::std::vec::Vec<u8>`.
-/// - The generic parameters of the item, its methods and its generic associated types.
-/// - `Self`, and associated types such as `Self::Out` and `T::Output`.
-/// - Std prelude names (`String`, `Vec<u8>`, `Option<T>`, `Clone`, `Sized`, ..), only with
-///   `allow_std_prelude = true`. It is off by default, because the caller's prelude may
-///   differ. The names are those of type-leak's prelude, that of every edition as of Rust
-///   1.56. `TryFrom`, `TryInto` and `FromIterator` are not in it: write their absolute paths.
+/// announce gives type-leak these [`Rules`], which say what a callback may write as written:
 ///
-/// A type built only from these is fine too, such as `(u8, bool)` or `&'static str`.
-/// Everything else is *relative*: a `Local` imported by a `use`, `super::X`, and
-/// `std::vec::Vec<u8>` without the leading `::`. A bare `Vec<u8>` is relative unless
-/// `allow_std_prelude = true`.
+/// - `crate::..`, `$crate::..` and absolute `::..` paths, such as `::std::vec::Vec<u8>`
+///   ([`crate_paths`], [`external_crates`]).
+/// - Primitive types, unless `allow_primitive = false` ([`primitive`]). They are copied as
+///   written, so the module of the definition must not shadow them: a `struct u8;` there is
+///   an error at the definition.
+/// - The std prelude, only with `allow_std_prelude = true` ([`prelude`] has the names). It is
+///   off by default, because the caller's prelude may differ.
+///
+/// Any other type that depends on where it is written is *relative*, for example a `Local`
+/// imported by a `use`. The docs of type-leak's [`Leaker`] say which types depend on it.
 ///
 /// ## Relative types: `repeater`
 ///
@@ -255,13 +254,14 @@
 ///
 /// ## What a repeater does not carry
 ///
-/// A repeater carries types only. type-leak finds the parts that no repeater can carry, and
-/// copies them as written. With a `repeater`, `#[announce]` does not report them. They are in
-/// the `result` of the `type_leak(..)` element, and the callback decides. `Entry::item_resolved`
-/// reports all of them as errors, in type-leak's own words. A callback can allow some first,
-/// with `allow`, `ignore` or `ignore_if` of type-leak's `LeakerResult`. It must know that the
-/// part compiles as written where it copies it. The element is there with no errors in it
-/// if there is nothing to report.
+/// A repeater carries types only. type-leak finds the parts that no repeater can carry, such
+/// as a relative trait path in a bound. Its [`Reason`] lists the causes, each with what to
+/// write instead. With a `repeater`, `#[announce]` does not report them. They are in the
+/// `result` of the `type_leak(..)` element, and the callback decides.
+/// `Entry::item_resolved` reports all of them as errors, in type-leak's own words. A callback
+/// can allow some first, with `allow`, `ignore` or `ignore_if` of [`LeakerResult`]. It must
+/// know that the part compiles as written where it copies it. The element is there with no
+/// errors in it if there is nothing to report.
 ///
 /// Without a `repeater` nothing is carried, so `#[announce]` reports every one of them at the
 /// definition, with the same words, at the same tokens (see
@@ -274,38 +274,21 @@
 /// with errors in its table has a private marker next to it, which only its module can see, for
 /// that.
 ///
-/// The common causes are:
-///
-/// - A relative trait path in a supertrait, a bound or a `where` clause. Write
-///   `crate::Base` or `::core::fmt::Display`. `?Sized` may always be bare. With
-///   `allow_std_prelude = true`, so may the prelude traits (`Sized`, `Clone`, `Send`, ..).
-///   `TryFrom`, `TryInto` and `FromIterator` need their absolute paths.
-/// - A relative value path in an enum discriminant, a const default or a const argument of
-///   a bound. Write `crate::N`.
-/// - `Self` in a type alias, `Local<'_>`, a macro call in an array length (`[u8; two!()]`),
-///   a relative type as the type of a const parameter, and a method lifetime that only a
-///   relative type keeps (E0195).
-///
-/// type-leak lists all of them in its
-/// [`Reason`](https://docs.rs/type-leak/latest/type_leak/enum.Reason.html), each with what
-/// to write instead. A relative type that you write with an absolute path (`crate::..`,
-/// `::other_crate::..`) needs no carrying.
-///
 /// ## Errors at the definition
 ///
 /// `#[announce]` reports these. Each one points at its tokens in the item, and all are
 /// reported at once.
 ///
-/// - Without a `repeater`: every cause in the list above, in type-leak's own words.
+/// - Without a `repeater`: every error that type-leak finds, in its own words.
 /// - A relative type without a `repeater`. Add the option, or write the path absolutely.
 /// - A relative type in a type alias, which takes no `repeater`. Write
-///   `::core::option::Option<crate::Local>`, not `Option<Local>`. The causes above are errors
-///   in an alias too.
+///   `::core::option::Option<crate::Local>`, not `Option<Local>`. The errors of type-leak
+///   are errors in an alias too.
 /// - A relative type that names `Self`, as `Local<Self>` does. The impls of the repeater
 ///   are for `()`, which has no `Self`. `::std::boxed::Box<Self::Out>` and a bare
 ///   `Self::Out` are fine.
-/// - A relative type that mentions a const parameter of a non-primitive type. The
-///   parameter needs the type of a repeater's slot (`bool`, `char`, any integer).
+/// - A relative type that mentions a const parameter of a non-primitive type. The repeater
+///   has slots for primitive types only ([`repeater_definition`]).
 ///
 /// ## What is not checked
 ///
@@ -344,6 +327,15 @@
 /// [`announce::format::TypeLeak`]: format::TypeLeak
 /// [`announce::format`]: mod@format
 /// [`announce::machinery`]: machinery
+/// [`Rules`]: type_leak::Rules
+/// [`crate_paths`]: type_leak::Rules::crate_paths
+/// [`external_crates`]: type_leak::Rules::external_crates
+/// [`primitive`]: type_leak::Rules::primitive
+/// [`prelude`]: type_leak::Rules::prelude
+/// [`Leaker`]: type_leak::Leaker
+/// [`Reason`]: type_leak::Reason
+/// [`LeakerResult`]: type_leak::LeakerResult
+/// [`repeater_definition`]: type_leak::repeater_definition
 pub use announce_macros::announce;
 
 /// Defines the repeater trait that `#[announce(repeater = ..)]` needs.
@@ -360,12 +352,9 @@ pub use announce_macros::announce;
 /// ```
 ///
 /// The input is a visibility and a name (`pub Repeater`, `pub(crate) Rep`, `Rep`).
-/// The output is the trait that [`type_leak::repeater_definition()`] returns: a trait
-/// with a type parameter for the generics, one `u128` const parameter, `KEY` (the id of the
-/// announcement in its high half and the number of the entry in its low half,
-/// [`type_leak::Projection::key`]), defaulted const parameters for the const generics of the
-/// other primitive types, and the associated type `Type`. Do not write or implement it:
-/// `#[announce]` writes the impls, and callbacks in other crates write the paths through it.
+/// The output is the trait that [`type_leak::repeater_definition()`] returns. Do not write or
+/// implement it: `#[announce]` writes the impls, and callbacks in other crates write the paths
+/// through it.
 ///
 /// The trait must be:
 ///
@@ -380,7 +369,6 @@ pub use announce_macros::announce;
 /// See [Type context](macro@crate::announce#type-context) for what a `repeater` does.
 ///
 /// [`type_leak::repeater_definition()`]: crate::type_leak::repeater_definition
-/// [`type_leak::Projection::key`]: crate::type_leak::Projection::key
 pub use announce_macros::define_repeater;
 
 /// Transformer that strips the newest entry's item down to signatures.
@@ -506,8 +494,8 @@ pub mod __private {
 /// A callback for the chain of a trampoline call: it requires the call to be in the module of an
 /// item that has parts which resolve there only, and lets the next callback copy those parts.
 ///
-/// An item announced with a `repeater` can have parts that no repeater can carry: a relative trait
-/// path in a bound, a relative value path, a type with `'_`, and so on (see
+/// An item announced with a `repeater` can have parts that no repeater can carry, such as a
+/// relative trait path in a bound (see
 /// [What a repeater does not carry](macro@crate::announce#what-a-repeater-does-not-carry)). They
 /// are in the item's table as errors of type-leak, and a callback copies them as written. There
 /// they resolve only in the module of the item: the module itself, its function bodies and the
@@ -519,8 +507,9 @@ pub mod __private {
 /// - emits a check that fails to compile unless the call is in the module of the item. It gives
 ///   one error for each distinct error, at its tokens in the definition (all of them underlined)
 ///   and in type-leak's words, and
-/// - forwards the item with its errors accepted (`LeakerResult::ignore` of type-leak), so the next
-///   callback's `Entry::item_resolved` copies those parts as written.
+/// - forwards the item with its errors accepted
+///   ([`LeakerResult::ignore`](type_leak::LeakerResult::ignore)), so the next callback's
+///   `Entry::item_resolved` copies those parts as written.
 ///
 /// An item without a table, or whose table has no errors, passes through unchanged, as does
 /// everything else the call carries. The next element is called as usual.

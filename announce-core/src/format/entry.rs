@@ -107,12 +107,12 @@ impl Entry {
 
     /// The item as a callback emits it: with a table ([`type_leak`](Self::type_leak)) the item
     /// with its entries written through the repeater, or an error if the table has errors of
-    /// type-leak that remain (all of them, each over its whole cause; the item cannot be copied
-    /// as it is. To use it anyway, read the table with [`type_leak`](Self::type_leak) and use
-    /// type-leak's API on its [`result`](TypeLeak::result): `allow`, `ignore` or `ignore_if`
-    /// them, then `finish` and `Referrer::visitor`; or have `announce::same_context!` in front of
-    /// the callback in the chain, which accepts them in the module of the item); without a table,
-    /// the item as written.
+    /// type-leak that remain; without a table, the item as written.
+    ///
+    /// To use an item with errors anyway, read the table with [`type_leak`](Self::type_leak) and
+    /// use type-leak's API on its [`result`](TypeLeak::result): `allow`, `ignore` or `ignore_if`
+    /// them, then `finish` and `Referrer::visitor`. Or have `announce::same_context!` in front of
+    /// the callback in the chain, which accepts them in the module of the item.
     ///
     /// ```
     /// # use announce_core as announce;
