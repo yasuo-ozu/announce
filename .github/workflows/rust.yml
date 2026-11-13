@@ -41,6 +41,8 @@ jobs:
         cargo doc --no-deps -p announce -p announce-core -p announce-macros -p announce-std --verbose
       env:
         RUSTDOCFLAGS: -D warnings
+    - name: Check the module pages of announce-std (runs cargo doc, so it is ignored by default)
+      run: cargo test -p announce-std --test rustdoc --verbose -- --ignored
     - name: Run clippy
       run: cargo clippy --workspace --all-targets -- -D warnings
     - name: Check formatting

@@ -4,6 +4,9 @@
 //! a copy of `Iterator` to `cb!`. META holds `mock(::core::iter::Iterator)`:
 //! implement that real trait, not the copy. In the type namespace,
 //! `announce_std::iter::Iterator` is the real trait, so it works in bounds too.
+//! Each module lists the trampolines as macros and the real traits as re-exports.
+//! `#[derive(announce_std::fmt::Debug)]` does not work (the macro of that path is the
+//! trampoline): write `#[derive(Debug)]`.
 //!
 //! ```
 //! macro_rules! show {

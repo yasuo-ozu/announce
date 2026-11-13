@@ -165,6 +165,10 @@
 - `BuildHasher::hash_one` is mocked from Rust 1.71, where it became stable.
 - `ToOwned::clone_into` is mocked from Rust 1.63, where it became stable. It was in the
   mock on every compiler before.
+- The docs of `clone`, `cmp`, `default` and `marker` were empty on rustc 1.94 and later (so on
+  docs.rs), and `fmt::Debug` and `hash::Hash` were missing: the glob re-export of the
+  derive-named traits pointed to a hidden module. The trampolines (`Clone!`, `Iterator!`, ...)
+  are now documented as macros, with the mock's docs.
 
 ## 0.2.0
 
