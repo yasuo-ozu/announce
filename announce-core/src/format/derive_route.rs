@@ -44,7 +44,7 @@ pub(crate) fn payload(item: TokenStream) -> Option<TokenStream> {
 /// [the wire format](crate::format)). `@announce_format "1"` is the version of
 /// the format; the payload of the dummy starts with it, and it is moved to the front
 /// of the call. The trampoline needs its own path to call itself again, when it holds
-/// a large item once, and a real `$` to un-escape an item that has `$` in it.
+/// a large item once, and a real `$` to un-escape an item or a META that has `$` in it.
 ///
 /// In a proc-macro crate this is a `#[proc_macro_derive(Parse)]` function. The example is run
 /// as a doctest, which cannot define a proc macro: it has no attribute, and `proc_macro`
@@ -77,7 +77,7 @@ pub fn redirect(item: TokenStream, target: &Path) -> Option<TokenStream> {
     // version of this crate.
     let (format, body) = split_format(payload(item)?);
     let format = format.unwrap_or_else(format_prefix);
-    // A trampoline whose payload contains `$` needs a real `$` from its
+    // A trampoline whose payload or META contains `$` needs a real `$` from its
     // caller (`@__announce_dollar { $ }`); the others ignore it. A trampoline
     // that holds its item once calls itself again and needs its own path
     // (`@__announce_self { path }`); the others ignore that too. The derive route cannot re-invoke the

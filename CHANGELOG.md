@@ -173,6 +173,11 @@
   `CheckInput`, `Query`, `CheckCall`, `check_type` and `check_trait`, with the docs of the
   attribute query (`announce::helper::attrs`, which is gone). `announce::transform` has
   `transformer` and `signature_only`.
+- A `$` in the META of a trampoline no longer breaks the macro. The META is escaped like the item
+  is: a `meta = my_lib::p($r:expr)` of the author, and a `$` in an error of type-leak in the
+  `type_leak(..)` of an item with a `repeater`, come out as written. Before, they were read as
+  variables of the generated macro: it did not compile, or, where it binds the name itself
+  (`$r`), it replaced the name silently.
 
 ### Removed
 

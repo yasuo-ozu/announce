@@ -160,6 +160,33 @@ pub mod derive {
         }
     }
 
+    /// Derives that redirect to the trampolines of `defs::meta_dollar`, whose META has a `$`:
+    /// `UserDirect` copies its item into every arm, `UserSingle` holds it once.
+    #[proc_macro_derive(MetaDollarDirect)]
+    pub fn derive_meta_dollar_direct(input: TokenStream) -> TokenStream {
+        let input: TokenStream2 = input.into();
+        match announce::format::redirect(
+            input,
+            &syn::parse_quote!(::announce_tests::defs::meta_dollar::UserDirect),
+        ) {
+            Some(out) => out.into(),
+            None => TokenStream::new(),
+        }
+    }
+
+    /// See [`derive_meta_dollar_direct`].
+    #[proc_macro_derive(MetaDollarSingle)]
+    pub fn derive_meta_dollar_single(input: TokenStream) -> TokenStream {
+        let input: TokenStream2 = input.into();
+        match announce::format::redirect(
+            input,
+            &syn::parse_quote!(::announce_tests::defs::meta_dollar::UserSingle),
+        ) {
+            Some(out) => out.into(),
+            None => TokenStream::new(),
+        }
+    }
+
     /// Callback: `summary! { [summary!] ENTRY* NAME }` emits
     /// `pub const NAME: &[(&str, &str, &str)] = &[(key, meta, item-kind+ident), ..]`
     /// in visiting order, and forwards if more continuations remain.
@@ -3897,6 +3924,60 @@ pub mod defs {
 
         #[announce(meta = my_lib::info(version = 3), meta = my_lib::flag)]
         pub struct WithMeta;
+    }
+
+    /// `$` in the META of a trampoline: in a `meta = ..` entry of the author (`$r` and `$np` are
+    /// names that the arms of the macro bind themselves), and, for an item with a `repeater`, in an
+    /// error of type-leak, whose syntax is part of the table. The META is escaped like the item
+    /// is, and each layout un-escapes it in the arm that emits it (`tests/meta_dollar.rs`).
+    pub mod meta_dollar {
+        use super::announce;
+
+        ::announce::define_repeater!(crate::meta_dollar::__meta_dollar_repeater);
+
+        macro_rules! len {
+            ($($t:tt)*) => {
+                1
+            };
+        }
+
+        /// The `meta = ..` entry, in the layout that copies the item into every arm.
+        #[announce(
+            layout = direct,
+            meta = my_lib::pattern($r:expr, $np:tt, $($x:tt)*),
+            meta = crate::kept($r:expr),
+        )]
+        pub struct UserDirect {
+            pub a: u8,
+        }
+
+        /// The same, in the layout that holds the item once.
+        #[announce(
+            layout = single,
+            meta = my_lib::pattern($r:expr, $np:tt, $($x:tt)*),
+            meta = crate::kept($r:expr),
+        )]
+        pub struct UserSingle {
+            pub a: u8,
+        }
+
+        /// A `$` in an error of type-leak (a macro call in the length of an array), which the
+        /// table carries. `$d` is a real `$`.
+        #[rustfmt::skip]
+        macro_rules! with_dollar_error {
+            ($d:tt $name:ident $layout:ident) => {
+                #[announce(repeater = crate::meta_dollar::__meta_dollar_repeater, layout = $layout)]
+                pub struct $name {
+                    pub a: [u8; len!($d($d x)*)],
+                    pub b: Local,
+                }
+            };
+        }
+
+        pub struct Local;
+
+        with_dollar_error!($ ErrorDirect direct);
+        with_dollar_error!($ ErrorSingle single);
     }
 
     pub mod derived {

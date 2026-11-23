@@ -9,11 +9,12 @@ use proc_macro2::{Ident, Span, TokenStream};
 use syn::Visibility;
 use template_quote::quote;
 
-/// What the generated macro passes on: META and the (escaped) payload.
+/// What the generated macro passes on: the (escaped) META and the (escaped) payload.
 pub(crate) struct Variant {
     pub(crate) meta: TokenStream,
     pub(crate) payload: TokenStream,
-    /// The payload contains `$`, escaped as `$__dollar`.
+    /// The payload or the META contains `$`, escaped as `$__dollar`. The arm that emits them
+    /// binds the real `$` then (the META is emitted by the arm that holds the payload).
     pub(crate) needs_dollar: bool,
 }
 
@@ -156,9 +157,9 @@ fn shape_arms(
 
 /// `Layout::Direct`: every arm holds its own copy of the item.
 ///
-/// A payload containing `$` is escaped as `$__dollar`, and the arms that pass
+/// A payload or META containing `$` is escaped as `$__dollar`, and the arms that pass
 /// it on require a leading `@__announce_dollar { $ }`: `$__dollar:tt` binds a
-/// real `$`, so substituting it un-escapes the payload in place. The caller
+/// real `$`, so substituting it un-escapes them in place. The caller
 /// does not write the prefix: a bang-head call re-invokes the trampoline
 /// once through its own path (the head) with the prefix added, and
 /// `announce::format::redirect` adds it for the derive route. No helper items
@@ -315,12 +316,14 @@ pub(super) fn trampoline_with(
     if !extra_meta.is_empty() {
         meta_items.push(extra_meta);
     }
+    // The META is escaped like the payload: a `$` of the author (`meta = p($r:expr)`) or of an
+    // error of type-leak (the syntax of a part of the item) is no variable of the macro.
     let (meta, meta_count) = apply(
         &quote! { #(#meta_items),* },
         &Pass {
             cut: 0,
             watch: false,
-            escape: false,
+            escape: true,
             krate: true,
         },
     );
@@ -335,7 +338,7 @@ pub(super) fn trampoline_with(
     let plain = Variant {
         meta,
         payload,
-        needs_dollar: counts.dollar,
+        needs_dollar: counts.dollar || meta_count.dollar,
     };
     let arms = arms(&fallback, &plain, single);
     let out = quote! {
@@ -488,6 +491,40 @@ mod tests {
             "{}",
             out
         );
+    }
+
+    #[test]
+    fn a_dollar_in_the_meta_is_escaped_and_bound_like_one_in_the_payload() {
+        // The payload has no `$`: the META alone needs the real `$` (`$r` is bound by the arms
+        // themselves, `$x` by none), and `crate::` in it is `$crate::` still.
+        let ident = Ident::new("S", Span::call_site());
+        let vis: Visibility = syn::parse_quote!(pub);
+        for layout in [Layout::Direct, Layout::Single] {
+            let opts = Options {
+                layout,
+                ..Options::default()
+            };
+            let out = squash(trampoline(
+                &ident,
+                &vis,
+                &opts,
+                &OwnedAttrs::new(),
+                1,
+                struct_of(1),
+                quote! { crate::k($r:expr, $($x:tt)*) },
+            ));
+            assert!(
+                out.contains("$crate::k($__dollarr:expr,$__dollar($__dollarx:tt)*)"),
+                "{}",
+                out
+            );
+            // The `$` of the author is escaped, not left as the name of a variable.
+            assert!(!out.contains("$r:expr"), "{}", out);
+            assert!(out.contains("@__announce_dollar{$__dollar:tt}"), "{}", out);
+        }
+        // Without a `$` in either, the arms do not bind it.
+        let out = emitted(Layout::Single, struct_of(1));
+        assert!(!out.contains("$__dollar:tt"), "{}", out);
     }
 
     #[test]
