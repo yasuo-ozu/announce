@@ -182,6 +182,10 @@
   with `#![deny(warnings)]` builds. The `Announce` impl and the impls of the table of a
   `repeater` have `#[allow(deprecated)]`, and the `Announce` impl of a struct, enum or union
   has `#[allow(single_use_lifetimes)]` too.
+- `emit_item` merges, and never conflicts: when several announcements of one item are merged it
+  is `false` if any of them says `false`, in either order. 0.2.0 made `emit_item = true` with
+  `emit_item = false` an error, but only in one order: in the other the item was dropped silently,
+  as the merged options print `emit_item = false` only.
 
 ### Removed
 

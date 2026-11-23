@@ -128,21 +128,16 @@ pub mod merge_late {
     }
 }
 
-// `emit_item` and `mock` are merged like the other options: the value that is set wins,
-// and two values that differ are one error, at the announcement that was expanded.
+// `mock` is merged like the other options: the value that is set wins, and two values that
+// differ are one error, at the announcement that was expanded. `emit_item` is no such option: it
+// is `false` if any announcement says so, so it never conflicts (`defs::merge`, `tests/merge.rs`).
 #[subcrate(
     ::announce,
-    should_error = "this announcement sets `emit_item = true`, but another announcement of the same item sets `emit_item = false`",
-    should_spanned = "#[announce::announce(emit_item = true)]",
     should_error = "this announcement sets `mock = Other`, but another announcement of the same item sets `mock = Real`",
     should_spanned = "#[announce::announce(mock = Other)]",
-    should_error = "aborting due to 2 previous errors\n"
+    should_error = "aborting due to 1 previous error\n"
 )]
-pub mod merge_not_emitted {
-    #[announce::announce(emit_item = false)]
-    #[announce::announce(emit_item = true)]
-    pub struct EmitItem(pub u8);
-
+pub mod merge_mock {
     pub trait Real {}
 
     #[announce::announce(mock = Real)]

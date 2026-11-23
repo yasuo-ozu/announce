@@ -615,8 +615,8 @@ mod tests {
 
     #[test]
     fn announcements_merge_with_one_that_is_not_emitted() {
-        // The values that are set win over those that are not, in both orders; two
-        // values that differ are the one merge error.
+        // The values that are set win over those that are not, in both orders; two `mock`s that
+        // differ are the one merge error. `emit_item` is false if any announcement says so.
         let runner = |opt: &str| {
             format!(
                 "#[::l::announce::__private::__announce_runner(__announce_format_version = \"1\"{})]",
@@ -649,17 +649,24 @@ mod tests {
             "{}",
             out
         );
-        // Different values are a conflict, in one error with the item.
-        let out = norm(&announce(
-            ts("emit_item = false"),
-            ts(&format!(
-                "#[x] {} pub struct S;",
-                runner(", emit_item = true")
-            )),
-        ));
-        assert!(out.starts_with("::core::compile_error!"), "{}", out);
-        assert!(out.contains("`emit_item=false`"), "{}", out);
-        assert_eq!(out.matches("compile_error").count(), 1, "{}", out);
+        // `emit_item = true` is the default: it never conflicts with `false`, in either order.
+        for (me, other) in [
+            ("emit_item = false", ", emit_item = true"),
+            ("emit_item = true", ", emit_item = false"),
+        ] {
+            let out = norm(&announce(
+                ts(me),
+                ts(&format!("#[x] {} pub trait S {{}}", runner(other))),
+            ));
+            assert!(
+                out.contains("emit_item=false") && !out.contains("compile_error"),
+                "{} {}: {}",
+                me,
+                other,
+                out
+            );
+        }
+        // Different `mock`s are a conflict, in one error with the item.
         let out = norm(&announce(
             ts("mock = a::B"),
             ts(&format!(

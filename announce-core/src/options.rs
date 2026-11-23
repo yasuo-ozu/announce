@@ -62,7 +62,8 @@ pub struct Options {
     /// is `None`, [`Options::krate()`] looks the crate up in `Cargo.toml`.
     pub krate: Option<Path>,
     /// `emit_item = false`: do not re-emit the item (it is emitted by someone else).
-    /// Default `true`.
+    /// Default `true`. Announcements of one item merge: it is not emitted if any of them says
+    /// `false`.
     pub emit_item: bool,
     /// `layout = auto | single | direct`: how the trampoline holds the item.
     /// Default `auto`: by the size of the item (advanced).
@@ -72,8 +73,6 @@ pub struct Options {
     /// `false`: they are removed there, which makes the trampoline smaller.
     /// The item that is compiled keeps its docs either way.
     pub docs: bool,
-    /// The option keys that were written (a value that is set is told from a default).
-    pub(crate) given: Vec<String>,
     /// Checks: bare `path` / `path(args)` entries. They run at the definition.
     pub checks: Vec<Check>,
     /// `meta = path(args)`: listed in META like a check, but never invoked.
@@ -92,7 +91,6 @@ impl Default for Options {
             emit_item: true,
             layout: Layout::Auto,
             docs: false,
-            given: Vec::new(),
             checks: Vec::new(),
             metas: Vec::new(),
         }
@@ -181,18 +179,6 @@ fn union(target: &[Check], folder: &[Check]) -> Vec<Check> {
 }
 
 impl Options {
-    /// Whether the key was written (or, for options built in code, has a value
-    /// other than the default).
-    fn is_given(&self, key: &str, not_default: bool) -> bool {
-        not_default || self.given.iter().any(|g| g == key)
-    }
-
-    /// `emit_item` if it is set: written, or `false`.
-    fn explicit_emit_item(&self) -> Option<bool> {
-        self.is_given("emit_item", !self.emit_item)
-            .then(|| self.emit_item)
-    }
-
     /// The name of the trampoline: `macro_name`, else the name of the item (`item`).
     /// A raw identifier names the same macro as the plain one.
     fn trampoline_name(&self, item: &Ident) -> String {
@@ -215,10 +201,10 @@ impl Options {
     /// | `macro_name` | the effective names must be equal (`macro_name`, else `item`): an explicit one is kept; different names are a conflict, as one item has one trampoline |
     /// | `mock`, `repeater` | the one that is set; both set and different is a conflict |
     /// | `layout` | the one that is not `auto`; both and different is a conflict |
-    /// | `emit_item` | the one that is set (written, or `false`); both and different is a conflict |
+    /// | `emit_item` | the AND of the two effective values (the default is `true`): `false` if either says `false`, in either order; never a conflict |
     ///
-    /// The written keys (`given`) are united. The attributes that checks own are not an option: they
-    /// come from the checks' answers to the query (the runner carries them).
+    /// The attributes that checks own are not an option: they come from the checks' answers to the
+    /// query (the runner carries them).
     pub(crate) fn merge(
         &self,
         folder: &Options,
@@ -247,17 +233,10 @@ impl Options {
                 folder: format!("{:?}", folder.layout).to_lowercase(),
             });
         }
-        out.emit_item = match (self.explicit_emit_item(), folder.explicit_emit_item()) {
-            (Some(a), Some(b)) if a != b => {
-                return Err(MergeConflict {
-                    option: "emit_item",
-                    target: a.to_string(),
-                    folder: b.to_string(),
-                })
-            }
-            (Some(a), _) | (None, Some(a)) => a,
-            (None, None) => true,
-        };
+        // Not a value that is set, but a switch that any announcement can turn off: written
+        // `true` is the default, so it cannot be told from not written once the options are
+        // printed again (`ToTokens` writes `emit_item = false` only).
+        out.emit_item = self.emit_item && folder.emit_item;
         if out.krate.is_none() {
             out.krate = folder.krate.clone();
         }
@@ -266,11 +245,6 @@ impl Options {
         out.docs = self.docs || folder.docs;
         out.checks = union(&self.checks, &folder.checks);
         out.metas = union(&self.metas, &folder.metas);
-        for key in &folder.given {
-            if !out.given.contains(key) {
-                out.given.push(key.clone());
-            }
-        }
         Ok(out)
     }
 }
@@ -328,7 +302,6 @@ impl Parse for Options {
             } else if input.peek(syn::Ident) && input.peek2(Token![=]) && !input.peek2(Token![==]) {
                 let key: Ident = input.parse()?;
                 input.parse::<Token![=]>()?;
-                opts.given.push(key.to_string());
                 match key.to_string().as_str() {
                     "macro_name" => opts.macro_name = Some(input.parse()?),
                     "mock" => opts.mock = Some(Path::parse_mod_style(input)?),
@@ -484,7 +457,6 @@ mod tests {
             ("mock", "x::A", "x::B"),
             ("repeater", "crate::A", "crate::B"),
             ("layout", "single", "direct"),
-            ("emit_item", "false", "true"),
         ] {
             let (ta, tb) = (format!("{} = {}", opt, a), format!("{} = {}", opt, b));
             let c = conflict(&ta, &tb);
@@ -558,16 +530,37 @@ mod tests {
     }
 
     #[test]
-    fn emit_item_true_is_a_value_only_when_written() {
-        // Not written: the other one decides.
-        assert_eq!(merged("", "emit_item = false"), "emit_item=false");
-        assert_eq!(merged("emit_item = false", ""), "emit_item=false");
-        // Written as the default, and `false` from the other: a disagreement.
+    fn emit_item_is_false_if_any_announcement_says_so() {
+        // The default is `true`: not written, and written `true`, are the same, and never a
+        // conflict. `false` wins in either order.
+        for (target, folder, want) in [
+            ("", "", ""),
+            ("", "emit_item = false", "emit_item=false"),
+            ("emit_item = false", "", "emit_item=false"),
+            ("emit_item = true", "", ""),
+            ("", "emit_item = true", ""),
+            ("emit_item = true", "emit_item = true", ""),
+            ("emit_item = false", "emit_item = false", "emit_item=false"),
+            ("emit_item = true", "emit_item = false", "emit_item=false"),
+            ("emit_item = false", "emit_item = true", "emit_item=false"),
+        ] {
+            assert_eq!(merged(target, folder), want, "{} + {}", target, folder);
+        }
+        // Merged again, as the runner does with each further announcement: the printed options
+        // of the first merge have lost a written `true`, and the result is the same.
+        let once = opts("emit_item = true")
+            .merge(&opts("meta = m::x"), &ident("S"))
+            .unwrap();
+        let reread: Options = syn::parse2(once.to_token_stream()).unwrap();
         assert_eq!(
-            conflict("emit_item = true", "emit_item = false").option,
-            "emit_item"
+            text(
+                &reread
+                    .merge(&opts("emit_item = false"), &ident("S"))
+                    .unwrap()
+            ),
+            "emit_item=false,meta=m::x"
         );
-        // An option built in code has no written keys: `false` counts as set.
+        // An option built in code is the same: `false` is `false`.
         let built = Options {
             emit_item: false,
             ..Options::default()
@@ -581,7 +574,14 @@ mod tests {
             text(&built.merge(&opts(""), &s).unwrap()),
             "emit_item=false"
         );
-        assert!(built.merge(&opts("emit_item = true"), &s).is_err());
+        assert_eq!(
+            text(&built.merge(&opts("emit_item = true"), &s).unwrap()),
+            "emit_item=false"
+        );
+        assert_eq!(
+            text(&opts("emit_item = true").merge(&built, &s).unwrap()),
+            "emit_item=false"
+        );
     }
 
     #[test]
@@ -590,14 +590,6 @@ mod tests {
         assert!(opts("mock = a::B")
             .merge(&opts("mock = ::a::B"), &ident("S"))
             .is_err());
-    }
-
-    #[test]
-    fn the_written_keys_are_united() {
-        let m = opts("macro_name = N")
-            .merge(&opts("docs = true, macro_name = N"), &ident("S"))
-            .unwrap();
-        assert_eq!(m.given, ["macro_name", "docs"]);
     }
 
     #[test]

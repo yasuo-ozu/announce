@@ -2545,6 +2545,42 @@ pub mod defs {
         #[passthrough]
         pub struct OwnedOnItem(pub u8);
 
+        // ---- `emit_item` is false if any announcement says so ---------------------
+
+        /// A written `emit_item = true` is the default, not a value: it never conflicts with
+        /// `false`, in either order. These items are not emitted, so their names are free for
+        /// the items written by hand next to them (emitted, they would be E0428). The first is a
+        /// trait: `emit_item = false` on a later announcement of a struct, enum or union without
+        /// generics must be on the first one (see the UI test `merge_not_first`).
+        #[announce(emit_item = true, meta = merge::a)]
+        #[::announce::announce(emit_item = false, meta = merge::b)]
+        pub trait TrueThenFalse {
+            fn f(&self) -> u8;
+        }
+
+        pub trait TrueThenFalse {
+            fn g(&self) -> u8;
+        }
+
+        #[announce(emit_item = false, meta = merge::a)]
+        #[::announce::announce(emit_item = true, meta = merge::b)]
+        pub struct FalseThenTrue(pub u8);
+
+        pub struct FalseThenTrue(pub u8, pub u8);
+
+        /// Three announcements, and a macro that expands between two of them.
+        #[announce(emit_item = true, meta = merge::a)]
+        #[::announce::announce(emit_item = false)]
+        #[passthrough]
+        #[::announce::announce(emit_item = true, meta = merge::b)]
+        pub trait ThreeWay {
+            fn f(&self) -> u8;
+        }
+
+        pub trait ThreeWay {
+            fn g(&self) -> u8;
+        }
+
         // ---- items that are not `pub` ----------------------------------------------
 
         mod hidden {

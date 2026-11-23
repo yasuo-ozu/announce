@@ -142,12 +142,12 @@
 //! a macro below the runner changed into another kind, and the versions error of an
 //! `announce` of another version that removes our runner.
 //!
-//! `mock = ..` and `emit_item = false` are options like the others: they are merged
-//! (a value that is set wins over one that is not, two different values are the error),
-//! and the runner drops the item when the merged options say so. So the macros below such
-//! an announcement see the item, and expand on it, before the runner drops it: a derive
-//! that implements a trait for it fails loudly (`cannot find type`), where it was dropped
-//! with the item before.
+//! `mock = ..` and `emit_item = false` are options like the others: they are merged (`mock`: a
+//! value that is set wins over one that is not, two different values are the error; `emit_item`
+//! is `false` if any announcement says so, never an error), and the runner drops the item when
+//! the merged options say so. So the macros below such an announcement see the item, and expand
+//! on it, before the runner drops it: a derive that implements a trait for it fails loudly
+//! (`cannot find type`), where it was dropped with the item before.
 //!
 //! # The runner expands
 //!

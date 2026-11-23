@@ -97,9 +97,10 @@
 ///   options into the runner.
 /// - **Merging.** Announce adds up the checks and `meta` entries, without duplicates.
 ///   `allow_primitive`, `allow_std_prelude` and `docs` are on if any announcement turns
-///   them on. `crate` is the first announcement's, else the other's. `mock`, `repeater`,
-///   `layout` and `emit_item` take the value that is set. Two different values are an error.
-///   So are two different names of the trampoline: one item has one trampoline.
+///   them on. `emit_item` is off if any announcement turns it off. `crate` is the first
+///   announcement's, else the other's. `mock`, `repeater` and `layout` take the value that
+///   is set. Two different values are an error. So are two different names of the
+///   trampoline: one item has one trampoline.
 /// - **`crate = ..`** goes on the first announcement, the topmost `#[announce]`, because it
 ///   writes the runner. A crate that reaches `announce` only through a re-export needs it
 ///   there, or on every announcement. On a later one alone, the path does not resolve
