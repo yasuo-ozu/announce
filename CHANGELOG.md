@@ -4,18 +4,21 @@
 
 ### Added
 
-- `announce::same_context!`, a callback for the chain of a trampoline call. For each item whose
-  `type_leak(..)` has errors (the parts that no repeater can carry, which a callback copies as
-  written, so they resolve in the item's module only) it emits a check that fails to compile
-  unless the call is in that module: one error for each distinct error, at its tokens in the
-  definition, in type-leak's words (the texts need Rust 1.78, `#[diagnostic::on_unimplemented]`;
-  1.85 shortens the error). It forwards the item with those errors accepted (`Referrer::assume`
-  with a rule that vouches for all, on the `referrer` of its `type_leak(..)`; the same call removes
-  the entries that need no `Self`, which the copy in the module of the item writes as written), so
-  the next callback's `Entry::item_resolved` copies the parts as written. Items without errors pass
-  through unchanged. The check is a `const _` item:
-  put it beside an `impl`, not in it. A definition with a `repeater` and errors in its table also
-  gets a private marker next to it, which only its module sees.
+- `announce::format::TypeLeak::resolve()` and `announce::format::Entry::same_context_check()`, for
+  a callback that copies the parts that no repeater can carry (the errors of the `type_leak(..)`
+  table) as written, which resolve in the item's module only. `resolve` visits an item with a clone
+  of the table's `referrer` and returns `Referrer::finish()`: the entries go through the repeater
+  also when there are errors, and the parts of the errors stay as written. `same_context_check`
+  takes those errors and emits a check that compiles only where the call expands in the module of
+  the definition (a `macro_rules!` does not change that; function bodies and blocks of the module
+  count as the module, a submodule does not, also one with `use super::*`), and reports each
+  error elsewhere: one error for each distinct error, at its tokens in the definition, in
+  type-leak's words (the texts need Rust 1.78, `#[diagnostic::on_unimplemented]`; 1.85 shortens
+  the error). The check is a `const _` item: put it beside an `impl`, not in it. It names only
+  items of the repeater module, so it needs no path to `announce`: `define_repeater!` adds hidden
+  items to the module (a probe, the type of a module, a hash of a module path, `module_path!`), and
+  a definition with a `repeater` and errors in its table gets a private marker next to it, which
+  answers with the hash of its module.
 - `announce::format::Entry::item_resolved()`, the item as a callback emits it: rewritten through
   the table of its `type_leak(..)` (an error for the errors of type-leak that remain), or as
   written where it has none.

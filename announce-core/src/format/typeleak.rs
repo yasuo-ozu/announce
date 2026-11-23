@@ -13,9 +13,10 @@
 //! a definition with a `repeater`. The definer does not report them: the consumer does.
 //! `Entry::item_resolved` visits the item, then reports the errors that the copy writes, all at
 //! once. A callback that accepts some first uses [`Referrer::assume`] on [`TypeLeak::referrer`],
-//! and ends with [`Referrer::finish`] after the visit. A call in the module of the item can
-//! accept them all with `announce::same_context!`, which checks the module and `assume`s each
-//! error in the table it forwards. A definition without a `repeater` has no `type_leak(..)`
+//! and ends with [`Referrer::finish`] after the visit. A callback that copies the parts of the
+//! errors as written requires the module of the definition: [`TypeLeak::resolve`] visits the item
+//! and returns the errors, and [`Entry::same_context_check`](crate::format::Entry::same_context_check)
+//! checks the module for them. A definition without a `repeater` has no `type_leak(..)`
 //! element: there, `#[announce]` reports these errors at the definition.
 //!
 //! The use-site arguments of a replacement come from [`Referrer::complete_args`], the
@@ -115,23 +116,53 @@ impl TypeLeak {
         }
     }
 
-    /// Rewrites every leaked type in `item` (the entry's payload) to its projection, for
-    /// [`Entry::item_resolved`](crate::format::Entry::item_resolved): the item then resolves from
-    /// any crate. The copy is in the scope of the item itself: every generic by its own name.
+    /// Rewrites every leaked type in `item` (the entry's payload) to its projection: the item then
+    /// resolves from any crate. The copy is in the scope of the item itself: every generic by its
+    /// own name. An empty `Referrer` leaves the item as it is.
     ///
-    /// It visits a copy of the item with a clone of the referrer, then reports the errors that the
-    /// copy writes (all of them, as one error). On an error, `item` is as it was. An empty
-    /// `Referrer` leaves the item as it is.
+    /// It visits `item` with a clone of the [`referrer`](Self::referrer) and returns
+    /// [`Referrer::finish`]: the errors of type-leak that the copy writes, all of them, as one
+    /// error. On an `Err` the item is rewritten all the same: its entries go through the
+    /// repeater, and the parts of the errors stay as written. A callback that takes them
+    /// (`Entry::same_context_check`) has the check in front of the item.
     ///
     /// The referrer keeps what its visitors recorded, and so do its clones. So the second call on
     /// one table sees what the first wrote: read the table again for each item.
-    pub(crate) fn resolve_into(&self, item: &mut Item) -> Result<()> {
+    ///
+    /// ```
+    /// # use announce_core as announce;
+    /// # use announce::format::TypeLeak;
+    /// # use template_quote::ToTokens;
+    /// # let meta = {
+    /// #     let mut leaker = type_leak::Leaker::new();
+    /// #     let item: syn::ItemStruct = syn::parse_quote! { struct S<T: Base> { t: T, a: Local } };
+    /// #     let context = leaker.intern_struct(&item);
+    /// #     let projection = type_leak::Projection::new(syn::parse_quote!(crate::__repeater), 7);
+    /// #     TypeLeak::new(projection, context, leaker.into_referrer()).meta()
+    /// # };
+    /// # let table: TypeLeak = syn::parse2(meta)?;
+    /// let mut item: syn::Item = syn::parse_quote! { struct S<T: Base> { t: T, a: Local } };
+    /// let errors = table.resolve(&mut item).unwrap_err();
+    /// // `Base` is the error, as written; `Local` went through the repeater.
+    /// assert_eq!(errors.len(), 1);
+    /// let out = item.to_token_stream().to_string();
+    /// assert!(out.contains("T : Base") && !out.contains("a : Local"), "{}", out);
+    /// # Ok::<(), syn::Error>(())
+    /// ```
+    pub fn resolve(&self, item: &mut Item) -> std::result::Result<(), type_leak::ReferrerError> {
         let referrer = self.referrer.clone();
-        let mut copy = item.clone();
         referrer
             .visitor(self.context, &self.projection)
-            .visit_item_mut(&mut copy);
-        referrer.finish()?;
+            .visit_item_mut(item);
+        referrer.finish()
+    }
+
+    /// [`resolve`](Self::resolve) for [`Entry::item_resolved`](crate::format::Entry::item_resolved):
+    /// an error is a [`syn::Error`] with one error of type-leak for each part, and `item` is as it
+    /// was.
+    pub(crate) fn resolve_into(&self, item: &mut Item) -> Result<()> {
+        let mut copy = item.clone();
+        self.resolve(&mut copy)?;
         *item = copy;
         Ok(())
     }
@@ -555,7 +586,7 @@ mod tests {
     #[test]
     fn a_rule_that_vouches_for_everything_leaves_the_entries_as_written() {
         // `assume` removes the entries that need no `Self` and that the rule vouches for: the copy
-        // writes them as written (`same_context!` is this, in the module of the item).
+        // writes them as written (a call in the module of the item does the same).
         let item: Item = syn::parse_quote! {
             struct S<T: Base> { a: Local, b: Wrap<'_>, t: T }
         };
@@ -564,6 +595,34 @@ mod tests {
         assert!(all.referrer.errors().is_empty());
         assert!(entries(&all).is_empty());
         assert_eq!(s(resolved(&all, &item)), s(&item));
+    }
+
+    #[test]
+    fn resolve_rewrites_the_item_also_when_it_has_errors() {
+        // `Base` is an error: the part stays as written. `Local` is an entry: it goes through the
+        // repeater, as an item without errors would have it.
+        let item: Item = syn::parse_quote! { struct S<T: Base> { a: Local, t: T } };
+        let tl = table_of(&item);
+        let ix = lookup(&tl, syn::parse_quote!(Local)).unwrap();
+        let mut copy = item.clone();
+        let errors = read(&tl).resolve(&mut copy).unwrap_err();
+        assert_eq!(errors.len(), 1);
+        assert_eq!(s(&errors[0].syntax), "Base");
+        assert_eq!(
+            s(&copy),
+            format!("structS<T:Base>{{a:{},t:T}}", call_of(&tl, ix))
+        );
+        // `resolve_into`, for `Entry::item_resolved`, leaves the item as it was on an error.
+        let mut unchanged = item.clone();
+        assert!(read(&tl).resolve_into(&mut unchanged).is_err());
+        assert_eq!(s(&unchanged), s(&item));
+        // Without errors both give the same item, and the result is `Ok`.
+        let item: Item = syn::parse_quote! { struct S { a: Local } };
+        let tl = table_of(&item);
+        let mut copy = item.clone();
+        assert!(read(&tl).resolve(&mut copy).is_ok());
+        assert_eq!(s(&copy), s(resolved(&tl, &item)));
+        assert_ne!(s(&copy), s(&item));
     }
 
     #[test]

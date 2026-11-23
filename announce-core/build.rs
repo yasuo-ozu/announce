@@ -1,7 +1,7 @@
 use std::process::Command;
 
 // `#[diagnostic::on_unimplemented]` needs rustc 1.78 and `#[diagnostic::do_not_recommend]`
-// rustc 1.85: the check of `same_context` uses them. The proc macro that writes
+// rustc 1.85: the check of `Entry::same_context_check` uses them. The proc macro that writes
 // it is built by the compiler that compiles the call, so these cfgs say what that one knows.
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");

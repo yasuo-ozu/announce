@@ -21,9 +21,9 @@
 //!   definition has none: `#[announce]` reports them there). [`Entry::item_resolved`] rewrites an
 //!   item so that its types resolve in any crate, and reports the errors that the copy writes. To
 //!   accept some first, use type-leak's API on the table's [`referrer`](TypeLeak::referrer).
-//! - Require the module of the definition: `announce::same_context!` is a callback for a chain.
-//!   It checks that the call is in the module of each item whose `type_leak(..)` has errors, and
-//!   accepts those errors for the next element.
+//! - Require the module of the definition: [`TypeLeak::resolve`] visits an item and returns the
+//!   errors of its `type_leak(..)`, whose parts stay as written. [`Entry::same_context_check`]
+//!   makes the check that compiles only where the call is in the module of the definition.
 //! - Detect announce: every call that announce makes starts with the prefix
 //!   `@announce_format "1"` ([`format_prefix()`], [`ANNOUNCE_FORMAT`], [`Input::format`]).
 //! - Transform and check: running a transformer and running a check are in their own modules,

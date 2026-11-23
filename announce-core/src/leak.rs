@@ -18,8 +18,9 @@
 //! - With a `repeater` the definition carries them. They travel in the META inside the
 //!   `Referrer`, and the consumer decides: it reports the ones that its copy writes
 //!   (`Entry::item_resolved`), or accepts them (`Referrer::assume` on `TypeLeak::referrer`), or
-//!   has `announce::same_context!` accept them for a call in the item's module. For the last, a
-//!   table with errors comes with a private marker next to the item ([`Outcome::has_errors`]).
+//!   copies them as written and requires the call to be in the item's module
+//!   (`Entry::same_context_check`). For the last, a table with errors comes with a private marker
+//!   next to the item ([`Outcome::has_errors`]).
 //! - Without a `repeater` nothing is carried. Every error of type-leak is an error at the
 //!   definition, in type-leak's own words and at its own tokens. If the item also has types that
 //!   need a repeater (the entries: relative types, which resolve in the item's module only), there
@@ -85,7 +86,7 @@ pub(crate) struct Outcome {
     pub(crate) meta: TokenStream,
     /// Whether the `referrer` has errors of type-leak: the parts that a callback copies as written,
     /// which resolve in the item's module only. The definition gets the marker that
-    /// `announce::same_context!` looks for (`generate::here_marker`, keyed by the `id` of the
+    /// `Entry::same_context_check` looks for (`generate::here_marker`, keyed by the `id` of the
     /// table). `false` for an item without a table.
     pub(crate) has_errors: bool,
     /// type-leak's check of the primitive names (`Referrer::assertions()`). Empty where a callback

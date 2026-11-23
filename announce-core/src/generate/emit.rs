@@ -9,7 +9,7 @@ use crate::timing::Timer;
 use crate::tokens::{contains_ident, hex};
 use proc_macro2::{Ident, Literal, Span, TokenStream};
 use syn::visit::Visit;
-use syn::{Item, Result};
+use syn::{Item, Path, Result};
 use template_quote::{quote, ToTokens};
 
 /// A mention of an identifier, in the tokens that `syn` leaves unparsed (a macro
@@ -163,12 +163,19 @@ fn marker_impl(item: &Item, opts: &Options) -> TokenStream {
     }
 }
 
-/// The marker of the table `id`, next to the item: a private trait implemented for `Probe<id>`,
-/// in scope only in the item's module. The check of `announce::same_context!` calls its method on
-/// that probe, so it finds this one there and `ContextFallback` elsewhere. Emitted for an item
-/// whose table has errors of type-leak: parts that resolve in the item's module only.
-fn here_marker(opts: &Options, random: u64) -> TokenStream {
-    let krate = opts.krate();
+/// The marker of the table `id`, next to the item: a private trait implemented for the probe
+/// `REPEATER::__AnnounceProbe<id>`, which answers with the hash of this module's path
+/// (`REPEATER::__AnnounceModule<HASH>`). `REPEATER` is the `repeater` of the item, which has the
+/// probe, the hash and `module_path!` (`define_repeater!`), so the marker needs no other path.
+///
+/// The check of `Entry::same_context_check` calls the method on that probe. It finds this trait
+/// where the trait is in scope, which is this module, its function bodies and the submodules that
+/// `use super::*`; elsewhere only the fallback of the check is found. Where the trait is found,
+/// the check compares the hash of the module where it expands with the answer: only the module
+/// of the item compares equal, and a submodule (also one with the trait in scope) does not.
+/// Emitted for an item whose table has errors of type-leak: parts that resolve in the item's
+/// module only.
+fn here_marker(repeater: &Path, random: u64) -> TokenStream {
     let name = Ident::new(
         &format!("__AnnounceHere_{}", hex(random)),
         Span::call_site(),
@@ -178,11 +185,15 @@ fn here_marker(opts: &Options, random: u64) -> TokenStream {
         #[doc(hidden)]
         #[allow(non_camel_case_types, dead_code)]
         trait #name {
-            fn __announce_ctx(self) -> #krate::__private::ThisCallInTheModule;
+            fn __announce_ctx(self) -> #repeater::__AnnounceModule<{
+                #repeater::__announce_module_hash(#repeater::__announce_module_path!())
+            }>;
         }
-        impl #name for #krate::__private::Probe<#id> {
-            fn __announce_ctx(self) -> #krate::__private::ThisCallInTheModule {
-                #krate::__private::ThisCallInTheModule
+        impl #name for #repeater::__AnnounceProbe<#id> {
+            fn __announce_ctx(self) -> #repeater::__AnnounceModule<{
+                #repeater::__announce_module_hash(#repeater::__announce_module_path!())
+            }> {
+                #repeater::__AnnounceModule
             }
         }
     }
@@ -249,7 +260,7 @@ pub(crate) fn emit(
     // outside this crate. Without a `repeater` nothing is carried: a relative type, and every
     // error of type-leak, is an error here, all at once. With one, a type that has no impl is an
     // error here, and the errors of type-leak are in the table, for the consumer; a table that
-    // has some also gets the marker of `announce::same_context!`.
+    // has some also gets the marker that `Entry::same_context_check` looks for.
     //
     // Either way the definition gets the check that the primitive names that a callback copies
     // as written are the primitives here (`Leaker::assertions()`), for every item that
@@ -257,10 +268,9 @@ pub(crate) fn emit(
     let outcome = crate::leak::table(item, opts, random)?;
     let assertions = outcome.assertions;
     let (leak_impls, leak_meta) = (outcome.impls, outcome.meta);
-    let here = if outcome.has_errors {
-        here_marker(opts, random)
-    } else {
-        TokenStream::new()
+    let here = match &opts.repeater {
+        Some(repeater) if outcome.has_errors => here_marker(repeater, random),
+        _ => TokenStream::new(),
     };
     t.step("analysis");
     let payload = match &checks_item {
@@ -520,19 +530,25 @@ mod tests {
             squash(generate(syn::parse2(item).unwrap(), &opts, 3, &OwnedAttrs::new()).unwrap())
         };
         // An error of type-leak in the table (a relative trait path): the private trait that
-        // `Probe<id>` implements, the `id` being the one of the `type_leak(..)` element.
+        // `REPEATER::__AnnounceProbe<id>` implements, the `id` being the one of the `type_leak(..)`
+        // element. It answers with the hash of the module path, through the repeater alone.
         let out = attempt(
             "repeater = crate::__repeater",
             quote! { pub struct S<T: Base>(pub T); },
         );
+        let module = "crate::__repeater::__AnnounceModule<{\
+                      crate::__repeater::__announce_module_hash(\
+                      crate::__repeater::__announce_module_path!())}>";
         for needle in [
             "type_leak(repeater=$crate::__repeater,id=3u64,",
-            "#[doc(hidden)]#[allow(non_camel_case_types,dead_code)]\
-             trait__AnnounceHere_0000000000000003{\
-             fn__announce_ctx(self)->::l::announce::__private::ThisCallInTheModule;}\
-             impl__AnnounceHere_0000000000000003for::l::announce::__private::Probe<3u64>{\
-             fn__announce_ctx(self)->::l::announce::__private::ThisCallInTheModule{\
-             ::l::announce::__private::ThisCallInTheModule}}",
+            &format!(
+                "#[doc(hidden)]#[allow(non_camel_case_types,dead_code)]\
+                 trait__AnnounceHere_0000000000000003{{fn__announce_ctx(self)->{module};}}\
+                 impl__AnnounceHere_0000000000000003for\
+                 crate::__repeater::__AnnounceProbe<3u64>{{\
+                 fn__announce_ctx(self)->{module}{{crate::__repeater::__AnnounceModule}}}}",
+                module = module
+            ),
         ] {
             assert!(out.contains(needle), "{} in {}", needle, out);
         }

@@ -18,7 +18,7 @@
 //! - [`machinery`] and [`machinery_lib`]: a library whose macros announce with
 //!   `announce::machinery`;
 //! - [`ui_lib`]: a library for the UI tests: a macro that announces the item it is given, and
-//!   items with a `repeater` whose table has errors, for `same_context!`.
+//!   items with a `repeater` whose table has errors, for `Entry::same_context_check`.
 //!
 //! The test files reach them as `announce_tests::defs` and so on; a subcrate of a test
 //! file links them as siblings (`#[subcrate(::announce, defs)]`).
@@ -1030,6 +1030,18 @@ pub mod derive {
         announce::transform::transformer(input.into(), Ok).into()
     }
 
+    /// `item` renamed to `name`: a type or a trait.
+    fn renamed(mut item: syn::Item, name: &syn::Ident) -> syn::Result<syn::Item> {
+        match &mut item {
+            syn::Item::Struct(i) => i.ident = name.clone(),
+            syn::Item::Enum(i) => i.ident = name.clone(),
+            syn::Item::Trait(i) => i.ident = name.clone(),
+            syn::Item::Type(i) => i.ident = name.clone(),
+            other => return Err(syn::Error::new_spanned(other, "expected a type or trait")),
+        }
+        Ok(item)
+    }
+
     /// `resolved_copy! { [..] NAME }`: a copy named `NAME` of the item of every entry, as
     /// `Entry::item_resolved` gives it.
     #[proc_macro]
@@ -1038,19 +1050,76 @@ pub mod derive {
             let name: syn::Ident = input.rest_as()?;
             let mut out = TokenStream2::new();
             for e in input.entries_in_order() {
-                let mut item = e.item_resolved()?;
-                match &mut item {
-                    syn::Item::Struct(i) => i.ident = name.clone(),
-                    syn::Item::Enum(i) => i.ident = name.clone(),
-                    syn::Item::Trait(i) => i.ident = name.clone(),
-                    syn::Item::Type(i) => i.ident = name.clone(),
-                    other => {
-                        return Err(syn::Error::new_spanned(other, "expected a type or trait"))
-                    }
-                }
+                let item = renamed(e.item_resolved()?, &name)?;
                 out.extend(quote! { #item });
             }
             Ok(out)
+        })
+        .into()
+    }
+
+    /// The item of `e` visited by its table (`TypeLeak::resolve`): the entries go through the
+    /// repeater, and the parts of the errors stay as written. And the check of the module for the
+    /// errors (`Entry::same_context_check`), which is nothing without errors or without a table.
+    fn context_item(e: &announce::format::Entry) -> syn::Result<(TokenStream2, syn::Item)> {
+        let mut item = e.item_without_owned_attrs()?;
+        let mut check = TokenStream2::new();
+        if let Some(table) = e.type_leak()? {
+            if let Err(errors) = table.resolve(&mut item) {
+                check = e.same_context_check(&errors)?;
+            }
+        }
+        Ok((check, item))
+    }
+
+    /// `context_copy! { [..] NAME }`: a copy named `NAME` of the item of every entry, with the
+    /// parts of the errors of its table as written, and the check that the call is in the module
+    /// of the definition in front of it (`Entry::same_context_check`).
+    #[proc_macro]
+    pub fn context_copy(input: TokenStream) -> TokenStream {
+        announce::format::callback(input.into(), |input| {
+            let name: syn::Ident = input.rest_as()?;
+            let mut out = TokenStream2::new();
+            for e in input.entries_in_order() {
+                let (check, item) = context_item(e)?;
+                let item = renamed(item, &name)?;
+                out.extend(quote! { #check #item });
+            }
+            Ok(out)
+        })
+        .into()
+    }
+
+    /// `context_check! { [..] }`: only the checks for every entry, in front of nothing. In
+    /// expression position (`(expr)`) they are the statements of a block, and the value is `()`.
+    #[proc_macro]
+    pub fn context_check(input: TokenStream) -> TokenStream {
+        announce::format::callback(input.into(), |input| {
+            let mut out = TokenStream2::new();
+            for e in input.entries_in_order() {
+                out.extend(context_item(e)?.0);
+            }
+            if input
+                .options
+                .as_ref()
+                .map_or(false, announce::format::is_expression_position)
+            {
+                return Ok(quote! { { #out } });
+            }
+            Ok(out)
+        })
+        .into()
+    }
+
+    /// `context_text! { (expr) [..] }`: in expression position, the text of the item of the
+    /// first entry as a string, after the check, which is the statements of a block with the
+    /// value.
+    #[proc_macro]
+    pub fn context_text(input: TokenStream) -> TokenStream {
+        announce::format::callback(input.into(), |input| {
+            let (check, item) = context_item(&input.entries[0])?;
+            let text: String = quote! { #item }.to_string().split_whitespace().collect();
+            Ok(quote! { { #check #text } })
         })
         .into()
     }
@@ -3246,10 +3315,13 @@ pub mod defs {
     }
     pub mod same_context {
         //! Items with a `repeater` whose table has errors of type-leak (a relative trait path in a
-        //! bound, a relative value path in a discriminant): `announce::same_context!` accepts those
-        //! errors for the next callback in the module of the item, and fails to compile anywhere
-        //! else. The calls in the module compile here and make the copies that
-        //! `tests/same_context.rs` uses; the calls that fail are in `tests/ui_same_context.rs`.
+        //! bound, a relative value path in a discriminant). The callbacks `context_copy!`,
+        //! `context_check!` and `context_text!` of `announce_test_derive` visit the item with
+        //! `TypeLeak::resolve`, so the entries go through the repeater and the parts of the errors
+        //! stay as written, and put the check of `Entry::same_context_check` in front: it compiles
+        //! in the module of the item and fails anywhere else. The calls in the module compile
+        //! here and make the copies that `tests/same_context.rs` uses; the calls that fail are in
+        //! `tests/ui_same_context.rs`.
 
         use announce::announce;
 
@@ -3287,45 +3359,36 @@ pub mod defs {
                 B,
             }
 
-            /// Nothing to accept.
+            /// Nothing to check.
             #[announce(repeater = crate::same_context::__same_context_repeater)]
             pub struct Plain(pub Local);
 
-            // In front of the item: the names of a module do not depend on the order of its items.
-            Holder! { [Holder!, ::announce::same_context!, ::announce_test_derive::resolved_copy!] HolderBefore }
-
-            Holder! { [Holder!, ::announce::same_context!, ::announce_test_derive::resolved_copy!] HolderCopy }
-            Choice! { [Choice!, ::announce::same_context!, ::announce_test_derive::resolved_copy!] ChoiceCopy }
-            Plain! { [Plain!, ::announce::same_context!, ::announce_test_derive::resolved_copy!] PlainCopy }
+            Holder! { [Holder!, ::announce_test_derive::context_copy!] HolderCopy }
+            Choice! { [Choice!, ::announce_test_derive::context_copy!] ChoiceCopy }
+            Plain! { [Plain!, ::announce_test_derive::context_copy!] PlainCopy }
 
             /// A macro of the module that builds the chain: its names are those of the module.
             macro_rules! through_the_check {
                 ($item:ident, $name:ident) => {
-                    $item! { [$item!, ::announce::same_context!, ::announce_test_derive::resolved_copy!] $name }
+                    $item! { [$item!, ::announce_test_derive::context_copy!] $name }
                 };
             }
             through_the_check!(Holder, HolderForwarded);
 
-            // Without the check the callback reports the errors, with it they are accepted: the
-            // rows say `Entry::item_resolved` for each entry, in the order of the definitions.
+            // The callback that takes no check reports the errors: the rows say what the table
+            // has for each entry, in the order of the definitions.
             Holder! {
-                [Holder!, Choice!, Plain!, ::announce_test_derive::table_errors!] ROWS_BEFORE
-            }
-            Holder! {
-                [Holder!, Choice!, Plain!, ::announce::same_context!, ::announce_test_derive::table_errors!] ROWS_AFTER
+                [Holder!, Choice!, Plain!, ::announce_test_derive::table_errors!] ROWS
             }
 
-            /// The item of the entry, as text.
-            macro_rules! item_text {
-                (@announce_format "1" $( ($($o:tt)*) )? [$($l:tt)*] $($p:ident)? $(:: $s:ident)* ! => [$($m:tt)*] { $($item:tt)* } $($r:tt)*) => {
-                    stringify!($($item)*)
-                };
-            }
-
-            /// In an expression the check is a block, and the callback's expression is its value.
+            /// In an expression the check is a block with the callback's value.
             pub fn context_in_expr() -> &'static str {
-                Holder! { (expr) [Holder!, ::announce::same_context!, item_text!] }
+                Holder! { (expr) [Holder!, ::announce_test_derive::context_text!] }
             }
+
+            /// The check is an item, which an `impl` cannot hold: the call goes beside the impl,
+            /// and the call in the impl has no check.
+            pub struct Methods;
 
             macro_rules! method {
                 (@announce_format "1" [$($l:tt)*] $($t:tt)*) => {
@@ -3335,18 +3398,15 @@ pub mod defs {
                 };
             }
 
-            /// The check of `same_context!` is an item, which an `impl` cannot hold: the call goes
-            /// beside the impl, and the call in the impl has no check.
-            pub struct Methods;
-
-            Holder! { [Holder!, ::announce::same_context!] }
+            Holder! { [Holder!, ::announce_test_derive::context_check!] }
 
             impl Methods {
                 Holder! { [Holder!, method!] }
             }
 
+            /// A function body of the module is its module too.
             pub fn in_fn() -> u8 {
-                Holder! { [Holder!, ::announce::same_context!, ::announce_test_derive::resolved_copy!] HolderInFn }
+                Holder! { [Holder!, ::announce_test_derive::context_copy!] HolderInFn }
                 let h = HolderInFn {
                     t: Local(5),
                     a: Local(6),
@@ -3354,11 +3414,18 @@ pub mod defs {
                 h.t.base() + h.a.0
             }
 
-            /// A submodule that brings the module's names in scope.
-            pub mod child {
-                use super::*;
-
-                Holder! { [Holder!, ::announce::same_context!, ::announce_test_derive::resolved_copy!] HolderInChild }
+            /// The entries go through the repeater: where an item of the body has the name of one
+            /// (`Local`), the copy still has the definition's. Written as written, `a: Local`
+            /// would be this one.
+            pub fn the_entries_are_the_definitions() -> u8 {
+                #[allow(dead_code)]
+                struct Local(&'static str);
+                Holder! { [Holder!, ::announce_test_derive::context_copy!] HolderShadowed }
+                let h = HolderShadowed {
+                    t: inner::Local(7),
+                    a: inner::Local(8),
+                };
+                h.t.base() + h.a.0
             }
         }
 
@@ -3380,13 +3447,30 @@ pub mod defs {
                 t: T,
             }
 
-            Item! { [Item!, ::announce::same_context!, ::announce_test_derive::resolved_copy!] Outer }
+            Item! { [Item!, ::announce_test_derive::context_copy!] Outer }
             let first = Outer { t: Local(1) }.t.base();
             let second = {
-                Item! { [Item!, ::announce::same_context!, ::announce_test_derive::resolved_copy!] Inner }
+                Item! { [Item!, ::announce_test_derive::context_copy!] Inner }
                 Inner { t: Local(2) }.t.base()
             };
             first + second
+        }
+
+        /// A repeater and a definition with errors in a `#[no_implicit_prelude]` module, and a call
+        /// there: the repeater's hash and `module_path!`, the marker and the trampoline need no
+        /// prelude. (The check of a call there does not compile: its `diagnostic` attributes need
+        /// the prelude.)
+        #[no_implicit_prelude]
+        pub mod bare {
+            ::announce::define_repeater!(crate::same_context::bare::__bare_repeater);
+
+            pub trait Base {}
+            pub struct Local;
+
+            #[::announce::announce(repeater = crate::same_context::bare::__bare_repeater)]
+            pub struct Item<T: Base>(pub T, pub Local);
+
+            Item! { [Item!, ::announce_test_derive::table_errors!] ROWS }
         }
     }
     pub mod runner {
@@ -4756,8 +4840,9 @@ pub mod machinery_lib {
 
 // A library for the UI tests. `ui_lib::announce` is the `announce` it links. Its items have a
 // `repeater` and an error of type-leak (a relative trait path in a bound): the UI tests of
-// `same_context!` call them from another crate (`tests/ui_same_context.rs`).
-#[subcrate(::announce)]
+// `Entry::same_context_check` call them from another crate (`tests/ui_same_context.rs`), with
+// the callbacks of `announce_test_derive`.
+#[subcrate(::announce, announce_test_derive = derive)]
 pub mod ui_lib {
     announce::define_repeater!(crate::__repeater);
 
@@ -4783,7 +4868,7 @@ pub mod ui_lib {
     #[macro_export]
     macro_rules! check_holder {
         () => {
-            $crate::m::Holder! { [$crate::m::Holder!, $crate::announce::same_context!] }
+            $crate::m::Holder! { [$crate::m::Holder!, $crate::announce_test_derive::context_check!] }
         };
     }
 

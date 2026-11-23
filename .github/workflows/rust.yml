@@ -55,7 +55,7 @@ jobs:
     # current rustc;
     # 1.78: announce and announce-core with `#[diagnostic::on_unimplemented]` and without
     # `#[diagnostic::do_not_recommend]` (1.85), the path the other toolchains here do not take: the
-    # texts of a failing `announce::same_context!`;
+    # texts of a failing `Entry::same_context_check`;
     # tools/msrv.sh builds a scratch copy with an MSRV-compatible lock file.
 
     runs-on: ubuntu-latest

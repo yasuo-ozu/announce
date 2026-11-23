@@ -1,6 +1,7 @@
 //! Items with a `repeater` and an error of type-leak (`defs::same_context`): the calls in the module
-//! of the item, with `announce::same_context!` in the chain, compile and make the copies used here;
-//! the calls from anywhere else are UI tests (`tests/ui_same_context.rs`).
+//! of the item, with the callbacks that visit the item with `TypeLeak::resolve` and put
+//! `Entry::same_context_check` in front, compile and make the copies used here; the calls from
+//! anywhere else are UI tests (`tests/ui_same_context.rs`).
 
 use announce_tests::defs::same_context as s;
 use announce_tests::defs::same_context::m;
@@ -23,17 +24,8 @@ fn copies_made_in_the_module_of_the_items_work() {
 }
 
 #[test]
-fn copies_made_in_front_of_the_item_in_a_macro_a_function_body_and_a_submodule_work() {
+fn copies_made_in_a_macro_and_in_function_bodies_work() {
     let local = |n| m::inner::Local(n);
-    assert_eq!(
-        m::HolderBefore {
-            t: local(7),
-            a: local(8)
-        }
-        .a
-        .0,
-        8
-    );
     assert_eq!(
         m::HolderForwarded {
             t: local(1),
@@ -43,31 +35,37 @@ fn copies_made_in_front_of_the_item_in_a_macro_a_function_body_and_a_submodule_w
         .0,
         1
     );
-    assert_eq!(
-        m::child::HolderInChild {
-            t: local(3),
-            a: local(4)
-        }
-        .a
-        .0,
-        4
-    );
     assert_eq!(m::in_fn(), 11);
     assert_eq!(s::in_a_fn_body(), 3);
 }
 
 #[test]
-fn the_next_callback_gets_the_errors_accepted() {
+fn the_entries_of_a_copy_are_written_through_the_repeater() {
+    // The body of the function has a `Local` of its own. The copy made there has the definition's
+    // `Local` in `a`: written as written, it would be the body's, and `inner::Local(8)` would not
+    // fit.
+    assert_eq!(m::the_entries_are_the_definitions(), 7 + 8);
+}
+
+#[test]
+fn the_callback_without_the_check_gets_the_errors_of_the_table() {
     // `table_errors!` has a row `CAUSES/APPLY/ALLOWED` for each entry: the errors of type-leak
     // that remain, then `ok` or `error` for `Entry::item_resolved` on the item.
-    assert_eq!(m::ROWS_BEFORE, ["Base/error/ok", "ONE/error/ok", "/ok/ok"]);
-    assert_eq!(m::ROWS_AFTER, ["/ok/ok", "/ok/ok", "/ok/ok"]);
+    assert_eq!(m::ROWS, ["Base/error/ok", "ONE/error/ok", "/ok/ok"]);
+}
+
+#[test]
+fn the_definition_of_a_no_implicit_prelude_module_works() {
+    // The same table, from a module that has no prelude.
+    assert_eq!(s::bare::ROWS, ["Base/error/ok"]);
 }
 
 #[test]
 fn in_an_expression_the_value_is_the_callbacks() {
     let text: String = m::context_in_expr().split_whitespace().collect();
     assert!(text.starts_with("pubstructHolder<T:Base>{"), "{}", text);
+    // The entry `Local` is written through the repeater, not as written.
+    assert!(!text.contains("a:Local"), "{}", text);
 }
 
 #[test]

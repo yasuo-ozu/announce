@@ -9,7 +9,7 @@
 
 use subcrate::subcrate;
 
-#[subcrate(::announce)]
+#[subcrate(::announce, announce_test_derive = derive)]
 pub mod definer {
     #![no_std]
 
@@ -88,12 +88,13 @@ pub mod definer {
 
         pub trait Base {}
 
-        /// A relative trait path is an error of type-leak in the table: the item gets the marker of
-        /// `same_context!`, and the check passes in the module.
+        /// A relative trait path is an error of type-leak in the table: the item gets a marker,
+        /// and the check of `Entry::same_context_check` (the callback `context_check!`) passes in
+        /// the module. Neither needs `std`, nor a path to `announce`.
         #[announce::announce(repeater = crate::leaky::__repeater)]
         pub struct WithBound<T: Base>(pub T);
 
-        WithBound! { [WithBound!, announce::same_context!] }
+        WithBound! { [WithBound!, announce_test_derive::context_check!] }
     }
 
     /// The `Announce` trait is there without the feature.

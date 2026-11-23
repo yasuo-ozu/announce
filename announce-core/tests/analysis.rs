@@ -13,7 +13,7 @@
 //! are relative and what the prelude holds are type-leak's (the tests of type-leak have them).
 //! Here are the mapping of the options to type-leak's rules, the errors at the definition and
 //! their layout, the META, the repeater impls, the check of the primitive names and
-//! `same_context`. The smoke tests run many items through the same path and check what
+//! `Entry::same_context_check`. The smoke tests run many items through the same path and check what
 //! has to hold for any item, with no expected verdict.
 //!
 //! The smoke tests take three knobs from the environment:
@@ -24,7 +24,7 @@
 //! --test analysis`.
 
 use announce_core::format::{Input, TypeLeak};
-use announce_core::{capture, try_announce, try_same_context};
+use announce_core::{capture, try_announce};
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -75,7 +75,7 @@ struct Answer {
     impl_texts: Vec<String>,
     /// Whether the marker trait `__AnnounceHere_*` is there.
     marker: bool,
-    /// The id in the `Probe<ID>` that the marker is implemented for.
+    /// The id in the `__AnnounceProbe<ID>` that the marker is implemented for.
     marker_id: Option<u64>,
 }
 
@@ -324,13 +324,13 @@ fn read_check(c: &syn::ItemConst, a: &mut Answer) {
     a.checked = Some(names);
 }
 
-/// `Some(id)` if `ty` is `..::Probe<IDu64>`, the type that the marker is implemented for.
+/// `Some(id)` if `ty` is `..::__AnnounceProbe<IDu64>`, the type that the marker is implemented for.
 fn probe_id(ty: &syn::Type) -> Option<Option<u64>> {
     let seg = match ty {
         syn::Type::Path(p) => p.path.segments.last()?,
         _ => return None,
     };
-    if seg.ident != "Probe" {
+    if seg.ident != "__AnnounceProbe" {
         return None;
     }
     let id = match &seg.arguments {
@@ -923,7 +923,7 @@ fn check_rejected(cx: &Case, a: &Answer, bad: &mut Vec<String>) {
     }
 }
 
-/// I6 (the META with a repeater), I7 (the consumer) and I8 (`same_context`).
+/// I6 (the META with a repeater), I7 (the consumer) and I8 (`same_context_check`).
 fn check_meta(a: &Answer, t: &TypeLeak, st: &mut Stats, bad: &mut Vec<String>) {
     let n = entries(t).len();
     let errors = t.referrer.errors().len();
@@ -970,33 +970,57 @@ fn check_meta(a: &Answer, t: &TypeLeak, st: &mut Stats, bad: &mut Vec<String>) {
         Ok(_) => bad.push(format!("item_resolved is Ok with {} errors", errors)),
         Err(e) => bad.push(format!("item_resolved fails with no errors: {}", e)),
     }
-    // I8: `same_context` checks an entry with errors, and accepts them for the next element.
-    if errors > 0 {
-        match try_same_context(quote! { ::l::announce, [sc!, cb!] #entry }) {
-            Ok(out) => {
-                if !out.to_string().contains("const _ : () =") {
-                    bad.push("same_context made no check".into());
-                }
-                let last = out.into_iter().last();
-                match last {
-                    Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Brace => {
-                        match syn::parse2::<Input>(g.stream()) {
-                            Ok(next) => {
-                                if let Err(e) = next.entries[0].item_resolved() {
-                                    bad.push(format!(
-                                        "same_context did not accept the errors: {}",
-                                        e
-                                    ));
-                                }
+    // I8: a callback that visits the item with `resolve` and checks the module for the errors. The
+    // item is rewritten with the errors in it, and the check has an item for each distinct error.
+    let input = input_of(&entry);
+    let entry = &input.entries[0];
+    let table = entry.type_leak().unwrap().unwrap();
+    let mut item = entry.item().unwrap();
+    match table.resolve(&mut item) {
+        Ok(()) if errors == 0 => match entry.same_context_check(&[]) {
+            Ok(check) if check.is_empty() => {}
+            other => bad.push(format!(
+                "a check of no errors: {:?}",
+                other.map(|c| c.to_string())
+            )),
+        },
+        Err(found) if errors > 0 => {
+            if found.len() != errors {
+                bad.push(format!(
+                    "resolve reports {} of {} errors",
+                    found.len(),
+                    errors
+                ));
+            }
+            match entry.same_context_check(&found) {
+                Ok(check) => {
+                    let text: String = check.to_string().split_whitespace().collect();
+                    let items = syn::parse2::<syn::File>(check).map(|f| f.items.len());
+                    match items {
+                        Ok(n) if n >= 1 && n <= errors => {
+                            // The check names the probe of the marker through the repeater only.
+                            let call = format!(
+                                "announce_repeater::__AnnounceProbe::<{}u64>.__announce_ctx()",
+                                t.projection.id
+                            );
+                            if !text.contains(&call)
+                                || !text.contains("crate::__repeater::__AnnounceProbe<R>")
+                                || !text.contains("usecrate::__repeaterasannounce_repeater;")
+                                || text.contains("announce::")
+                            {
+                                bad.push(format!("the check does not name the repeater: {}", text));
                             }
-                            Err(e) => bad.push(format!("same_context forwards a bad call: {}", e)),
+                        }
+                        other => {
+                            bad.push(format!("{:?} items of check for {} errors", other, errors))
                         }
                     }
-                    _ => bad.push("same_context forwards no call".into()),
                 }
+                Err(e) => bad.push(format!("same_context_check fails: {}", e)),
             }
-            Err(e) => bad.push(format!("same_context fails: {}", e)),
         }
+        Ok(()) => bad.push(format!("resolve is Ok with {} errors", errors)),
+        Err(e) => bad.push(format!("resolve fails with no errors: {}", e)),
     }
 }
 

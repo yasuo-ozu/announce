@@ -2,11 +2,13 @@
 
 use crate::format::owned::owned_from_metas;
 use crate::format::{Cont, OwnedAttrs, TypeLeak};
+use crate::same_context::Call;
 use proc_macro2::TokenStream;
 use syn::parse::{Parse, ParseStream};
 use syn::punctuated::Punctuated;
 use syn::{Path, Result, Token};
 use template_quote::{quote, ToTokens};
+use type_leak::ErrorItem;
 
 /// One `META` element: `path` or `path(args)`.
 ///
@@ -121,8 +123,9 @@ impl Entry {
     ///
     /// To use an item with errors anyway, read the table with [`type_leak`](Self::type_leak) and
     /// use type-leak's API on its [`referrer`](TypeLeak::referrer): `assume` a rule, then
-    /// `Referrer::visitor` on the item, then `finish`. Or have `announce::same_context!` in front
-    /// of the callback in the chain, which accepts them in the module of the item.
+    /// `Referrer::visitor` on the item, then `finish`. Or require the module of the definition,
+    /// which makes the parts that stay as written right: [`TypeLeak::resolve`] and
+    /// [`same_context_check`](Self::same_context_check).
     ///
     /// ```
     /// # use announce_core as announce;
@@ -143,6 +146,124 @@ impl Entry {
             table.resolve_into(&mut item)?;
         }
         Ok(item)
+    }
+
+    /// The check that the call is in the module of the definition, for the errors of type-leak that
+    /// a callback has [`resolve`](TypeLeak::resolve)d the item with: the parts of the errors stay
+    /// as written there, and they resolve in the module of the definition only. The result is
+    /// items to emit with the copy; they compile only where the call expands in the module of the
+    /// definition, and anywhere else report each error.
+    ///
+    /// `errors` are the errors that `TypeLeak::resolve` returned (`&ReferrerError` derefs to
+    /// `&[ErrorItem]`). It emits one check for each distinct error: the errors with the same
+    /// message and reason are one. No errors give no tokens. It is an error if the entry has no
+    /// table ([`type_leak`](Self::type_leak)): the check is made of what the table has.
+    ///
+    /// ```
+    /// # use announce_core as announce;
+    /// # use announce::format::Input;
+    /// # use proc_macro2::TokenStream;
+    /// # use template_quote::quote;
+    /// # let meta = {
+    /// #     let mut leaker = type_leak::Leaker::new();
+    /// #     let item: syn::ItemStruct = syn::parse_quote! { struct S<T: Base>(T, Local); };
+    /// #     let context = leaker.intern_struct(&item);
+    /// #     let projection = type_leak::Projection::new(syn::parse_quote!(crate::__repeater), 7);
+    /// #     announce::format::TypeLeak::new(projection, context, leaker.into_referrer()).meta()
+    /// # };
+    /// # let input: Input = syn::parse_quote! {
+    /// #     [cb!] a::S! => [#meta] { struct S<T: Base>(T, Local); }
+    /// # };
+    /// # let mut out = TokenStream::new();
+    /// for entry in input.entries_in_order() {
+    ///     let mut item = entry.item_without_owned_attrs()?;
+    ///     let mut check = TokenStream::new();
+    ///     if let Some(table) = entry.type_leak()? {
+    ///         // The entries go through the repeater; the parts of the errors stay as written.
+    ///         if let Err(errors) = table.resolve(&mut item) {
+    ///             check = entry.same_context_check(&errors)?;
+    ///         }
+    ///     }
+    ///     out.extend(quote! { #check #item });
+    /// }
+    /// # let out = out.to_string();
+    /// # assert!(out.starts_with("const _ : () ="), "{}", out);
+    /// # assert!(out.contains("InModuleOf_S") && out.contains("struct S < T : Base >"), "{}", out);
+    /// # assert!(!out.contains(", Local"), "{}", out);
+    /// # Ok::<(), syn::Error>(())
+    /// ```
+    ///
+    /// # What the check is
+    ///
+    /// It needs the definition to be announced with a `repeater`. Where the definition has errors
+    /// in its table, `#[announce]` puts a private marker next to the item, and the check asks it
+    /// where the call is. The check names only items of the repeater module, so it needs no path
+    /// to `announce` where it is emitted, and the definer needs no more than `define_repeater!`.
+    ///
+    /// What decides is the module where the call expands, not how the name of the trampoline got
+    /// there. For a call in the body of a `macro_rules!` macro that is the module of the
+    /// invocation, not the module that defines the macro. A module that imports the trampoline
+    /// with `use` is outside, even when the names the errors use are in scope in it.
+    ///
+    /// - In the module of the definition the check compiles. So it does in the function bodies and
+    ///   the blocks of the module.
+    /// - A submodule is outside, also one with `use super::*`. A name of the definition can be in
+    ///   scope there while a local item shadows it, and the copy would bind the wrong item.
+    /// - Any other module, and any other crate, is outside.
+    ///
+    /// In the module of the definition the check does not make the parts right in a function body
+    /// or a block. An item declared there with the same name as a name that the errors use (the
+    /// `Base` of `T: Base`) is what the copy uses, not the definition's. That is the gap that
+    /// remains.
+    ///
+    /// An error is reported once for each distinct error, at its syntax in the definition (all
+    /// of it underlined), in type-leak's words and with the call as a note. For a call to
+    /// `m::Item!` outside `m`, where `Item<T: Base>` is the definition:
+    ///
+    /// ```text
+    /// error[E0277]: use absolute path: 'Base'
+    ///   --> src/lib.rs:8:24
+    ///    |
+    ///  8 |     pub struct Item<T: Base>(pub T);
+    ///    |                        ^^^^
+    ///    |                        |
+    ///    |                        `announce_check::Elsewhere` doesn't satisfy the trait bound
+    ///    |                        relative path: resolves only in the module of `m::Item`
+    ///    |
+    ///    = help: the trait `announce_check::InModuleOf_Item` is not implemented for `announce_check::Elsewhere`
+    ///    = note: `m::Item` is used outside its module `m`
+    ///    = note: write `Base` with an absolute path (e.g. `::my_crate::Base`)
+    /// note: required by a bound in `announce_check::Check::used_outside_its_module`
+    /// ```
+    ///
+    /// The texts need Rust 1.78 (`#[diagnostic::on_unimplemented]`), and 1.85 shortens the error
+    /// (`#[diagnostic::do_not_recommend]`); the details depend on the rustc. On older versions it
+    /// is still an error, with rustc's own words. The attributes do not resolve in a
+    /// `#[no_implicit_prelude]` module, so the check does not compile there.
+    ///
+    /// # Where to emit it
+    ///
+    /// The check is a `const _` item. Emit it in item or statement position, in front of the
+    /// copy. In expression position wrap it in a block with the value:
+    /// `{ #check #value }`. Never put it inside an `impl` or a `trait` block, which cannot hold
+    /// it: emit it at module level beside the impl. (The answer depends only on the module where
+    /// the call expands, so a call in the impl that has no check is as good.)
+    pub fn same_context_check(&self, errors: &[ErrorItem]) -> Result<TokenStream> {
+        if errors.is_empty() {
+            return Ok(TokenStream::new());
+        }
+        let table = self.type_leak()?.ok_or_else(|| {
+            let path = self.key.path();
+            syn::Error::new_spanned(
+                &path,
+                format!(
+                    "announce: `same_context_check` needs the `type_leak(..)` table of the \
+                     entry `{}!`, which has none: its definition has no `repeater`",
+                    path.to_token_stream().to_string().replace(' ', "")
+                ),
+            )
+        })?;
+        Ok(Call::new(self, &table).checks(errors))
     }
 
     /// The attribute names that the definition's checks own: the `attrs(..)` META

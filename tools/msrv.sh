@@ -5,9 +5,11 @@
 #          the tests (announce-tests, renamed): their definers use `repeater`s
 #   1.59   the whole workspace, without the UI tests: `tests/ui_*.rs` are emptied in
 #          the copy, as they assert the texts of a current rustc
-#   1.78   announce and announce-core, and the texts of a failing `announce::same_context!`:
+#   1.78   announce and announce-core, and the texts of a failing
+#          `Entry::same_context_check`, made by a proc macro of a small crate in the scratch:
 #          1.78 has `#[diagnostic::on_unimplemented]` and not yet `do_not_recommend` (1.85).
-#          The other steps here have neither, and stable and nightly have both
+#          The other steps here have neither, and stable and nightly have both. The check that
+#          passes is built on 1.59 (the repeater needs it) and on 1.78
 # Needs the rustup toolchains 1.57.0, 1.59.0 and 1.78.0 (`rustup toolchain install
 # 1.57.0 --profile minimal`), and a stable cargo of 1.84 or newer. Set
 # CARGO_NET_OFFLINE=true to use only the local cargo cache.
@@ -60,45 +62,110 @@ done
 run 1.59.0 test --workspace
 run 1.78.0 test -p announce -p announce-core
 
-# The doctests only see that a failing `same_context!` fails. On 1.78 it must also say why
-# (`on_unimplemented`) and must not trip over `do_not_recommend`, which 1.78 does not know.
-mkdir texts
-# The workspace's lock file, so that the crate gets the same versions (unicode-width).
+# The doctests only see that a failing check fails. On 1.78 it must also say why
+# (`on_unimplemented`) and must not trip over `do_not_recommend`, which 1.78 does not know. A
+# proc macro of a small workspace makes the checks (`Entry::same_context_check`): `texts-pass`
+# has a call that passes (in the module of the item, and in a function body of it), and builds
+# on 1.59 (the repeater) and on 1.78; `texts-fail` a call that fails.
+mkdir texts texts/macros texts/pass texts/fail
+mkdir texts/macros/src texts/pass/src texts/fail/src
+# The workspace's lock file, so that the crates get the same versions (unicode-width).
 cp Cargo.lock texts/Cargo.lock
 cat >texts/Cargo.toml <<'MANIFEST'
+[workspace]
+members = ["macros", "pass", "fail"]
+resolver = "2"
+MANIFEST
+cat >texts/macros/Cargo.toml <<'MANIFEST'
 [package]
-name = "texts"
+name = "texts-macros"
 version = "0.0.0"
 edition = "2021"
 
-[workspace]
+[lib]
+proc-macro = true
 
 [dependencies]
-announce = { path = ".." }
+announce = { path = "../.." }
+proc-macro2 = "1"
 MANIFEST
-mkdir texts/src
-cat >texts/src/lib.rs <<'SOURCE'
+cat >texts/macros/src/lib.rs <<'SOURCE'
+use proc_macro::TokenStream;
+
+/// The callback of a chain: the check of the module for the errors of each item, and no item.
+#[proc_macro]
+pub fn same_context(input: TokenStream) -> TokenStream {
+    announce::format::callback(input.into(), |input| {
+        let mut out = proc_macro2::TokenStream::new();
+        for entry in input.entries_in_order() {
+            let mut item = entry.item_without_owned_attrs()?;
+            if let Some(table) = entry.type_leak()? {
+                if let Err(errors) = table.resolve(&mut item) {
+                    out.extend(entry.same_context_check(&errors)?);
+                }
+            }
+        }
+        Ok(out)
+    })
+    .into()
+}
+SOURCE
+for name in pass fail; do
+    cat >texts/$name/Cargo.toml <<MANIFEST
+[package]
+name = "texts-$name"
+version = "0.0.0"
+edition = "2021"
+
+[dependencies]
+announce = { path = "../.." }
+texts-macros = { path = "../macros" }
+MANIFEST
+done
+cat >texts/pass/src/lib.rs <<'SOURCE'
 announce::define_repeater!(crate::__repeater);
 
-mod m {
+pub mod m {
     pub trait Base {}
 
     // A relative trait path in a bound is an error of type-leak in the table of the item.
     #[announce::announce(repeater = crate::__repeater)]
     pub struct Item<T: Base>(pub T);
 
+    // In the module of the item, and in a function body of it: fine.
+    Item! { [Item!, texts_macros::same_context!] }
+
+    pub fn in_fn() {
+        Item! { [Item!, texts_macros::same_context!] }
+    }
+}
+SOURCE
+cat >texts/fail/src/lib.rs <<'SOURCE'
+announce::define_repeater!(crate::__repeater);
+
+mod m {
+    pub trait Base {}
+
+    #[announce::announce(repeater = crate::__repeater)]
+    pub struct Item<T: Base>(pub T);
+
     // In the module of the item: fine.
-    Item! { [Item!, announce::same_context!] }
+    Item! { [Item!, texts_macros::same_context!] }
 }
 
-m::Item! { [m::Item!, announce::same_context!] }
+m::Item! { [m::Item!, texts_macros::same_context!] }
 SOURCE
-echo "msrv: cargo +1.78.0 build (a failing same_context!)"
-if cargo +1.78.0 build --offline --manifest-path texts/Cargo.toml --target-dir target 2>texts/stderr; then
-    echo "msrv: the failing same_context! built" >&2
+for toolchain in 1.59.0 1.78.0; do
+    echo "msrv: cargo +$toolchain build (a passing check)"
+    cargo "+$toolchain" build --offline --manifest-path texts/Cargo.toml -p texts-pass --target-dir target
+done
+echo "msrv: cargo +1.78.0 build (a failing check)"
+if cargo +1.78.0 build --offline --manifest-path texts/Cargo.toml -p texts-fail --target-dir target 2>texts/stderr; then
+    echo "msrv: the failing check built" >&2
     exit 1
 fi
 grep -q "use absolute path: 'Base'" texts/stderr || { cat texts/stderr; echo "msrv: no texts on 1.78" >&2; exit 1; }
+grep -q "relative path: resolves only in the module of" texts/stderr || { cat texts/stderr; echo "msrv: no label on 1.78" >&2; exit 1; }
 grep -q "is used outside its module" texts/stderr || { cat texts/stderr; echo "msrv: no way in on 1.78" >&2; exit 1; }
 ! grep -q "^warning" texts/stderr || { cat texts/stderr; echo "msrv: a warning on 1.78" >&2; exit 1; }
 # One error: the call in the module passed.

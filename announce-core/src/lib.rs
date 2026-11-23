@@ -42,15 +42,13 @@ use template_quote::{quote, ToTokens};
 
 pub use options::{Check, Layout, Options};
 
-// The bodies of the hidden macros of announce-macros (`finish!`, `same_context_impl!`, the
-// `Capture` derive) and of `signature_only!`. A proc-macro crate cannot export functions, so
-// they live here; they are not part of the API.
+// The bodies of the hidden macros of announce-macros (`finish!`, the `Capture` derive) and of
+// `signature_only!`. A proc-macro crate cannot export functions, so they live here; they are not
+// part of the API.
 #[doc(hidden)]
 pub use capture::capture;
 #[doc(hidden)]
 pub use check::finish::{finish, try_finish};
-#[doc(hidden)]
-pub use same_context::{same_context, try_same_context};
 #[doc(hidden)]
 pub use transform::macro_entry::signature_only_macro;
 
@@ -164,7 +162,9 @@ pub fn run_announce(args: TokenStream, item: TokenStream) -> TokenStream {
 /// too, for a `macro_rules!` that calls it. The module is always `pub`. The output is the module,
 /// with 17 traits whose const parameters with defaults need Rust 1.59 in the crate that expands
 /// it, and the macro `NAME_proj!` (`NAME` is the name of the module), which `#[macro_export]`
-/// puts at the root of the crate. An error comes back as a `compile_error!` invocation; see
+/// puts at the root of the crate. It also has a few hidden items for the check of
+/// `Entry::same_context_check` (`format::Entry`): a probe, the type of a module, the hash of a
+/// module path and `module_path!`. An error comes back as a `compile_error!` invocation; see
 /// [`try_define_repeater`] for a [`syn::Error`].
 pub fn define_repeater(input: TokenStream) -> TokenStream {
     try_define_repeater(input).unwrap_or_else(|e| e.to_compile_error())
@@ -196,7 +196,46 @@ pub fn try_define_repeater(input: TokenStream) -> syn::Result<TokenStream> {
                  copy them. Defined by `announce::define_repeater!`; do not implement its traits \
                  or write its paths yourself."]
     });
+    if let Some((_, items)) = &mut definition.content {
+        items.extend(module_probe_items());
+    }
     Ok(quote! { #definition })
+}
+
+/// The items that the check of `Entry::same_context_check` names through the repeater, so that it
+/// needs no path to `announce` where it is emitted: the probe that a definition's marker answers,
+/// the type that the answer is, the hash of a module path, and `module_path!` for both sides. The
+/// re-export is a path, so it works in a `#[no_implicit_prelude]` module too. All are hidden.
+fn module_probe_items() -> Vec<syn::Item> {
+    vec![
+        syn::parse_quote! {
+            #[doc(hidden)]
+            pub struct __AnnounceProbe<const ID: u64>;
+        },
+        syn::parse_quote! {
+            #[doc(hidden)]
+            pub struct __AnnounceModule<const HASH: u64>;
+        },
+        // FNV-1a, 64 bits, over the bytes of the path: a `while` loop, as a `const fn` has no `for`.
+        syn::parse_quote! {
+            #[doc(hidden)]
+            pub const fn __announce_module_hash(path: &str) -> u64 {
+                let bytes = path.as_bytes();
+                let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+                let mut at = 0;
+                while at < bytes.len() {
+                    hash ^= bytes[at] as u64;
+                    hash = hash.wrapping_mul(0x0100_0000_01b3);
+                    at += 1;
+                }
+                hash
+            }
+        },
+        syn::parse_quote! {
+            #[doc(hidden)]
+            pub use ::core::module_path as __announce_module_path;
+        },
+    ]
 }
 
 #[cfg(test)]
@@ -207,7 +246,12 @@ mod tests {
 
     #[test]
     fn define_repeater_is_type_leaks_definition() {
-        // The tokens are `type_leak::repeater_definition()`'s, with the docs on top.
+        // The tokens are `type_leak::repeater_definition()`'s, with the docs on top and the items
+        // of the check of `Entry::same_context_check` at the end of the module.
+        let probe: TokenStream = module_probe_items()
+            .iter()
+            .map(|item| item.to_token_stream())
+            .collect();
         for path in [
             "crate::__repeater",
             "crate::detail::__repeater",
@@ -216,6 +260,7 @@ mod tests {
             let out = try_define_repeater(ts(path)).unwrap();
             let def = type_leak::repeater_definition(&syn::parse_str::<syn::Path>(path).unwrap());
             let expected = norm(&def.to_token_stream());
+            let expected = format!("{}{}}}", expected.strip_suffix('}').unwrap(), norm(&probe));
             let got = norm(&out);
             assert!(got.ends_with(&expected), "{}\n{}", got, expected);
             assert!(got.starts_with("#[doc="), "{}", got);
@@ -227,6 +272,23 @@ mod tests {
                 "{}",
                 got
             );
+        }
+    }
+
+    #[test]
+    fn the_repeater_has_the_hidden_items_of_the_context_check() {
+        let out = norm(&define_repeater(ts("crate::__repeater")));
+        for item in [
+            "pubstruct__AnnounceProbe<constID:u64>;",
+            "pubstruct__AnnounceModule<constHASH:u64>;",
+            "pubconstfn__announce_module_hash(path:&str)->u64{",
+            "pubuse::core::module_pathas__announce_module_path;",
+        ] {
+            // Each one is hidden: the attribute is right in front of it.
+            let at = out
+                .find(item)
+                .unwrap_or_else(|| panic!("{} in {}", item, out));
+            assert!(out[..at].ends_with("#[doc(hidden)]"), "{}", item);
         }
     }
 

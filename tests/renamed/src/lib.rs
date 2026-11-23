@@ -23,8 +23,8 @@ pub struct WithRepeater<T>(pub T, pub Local);
 
 pub trait Base {}
 
-/// A relative trait path is an error of type-leak in the table: the marker names the renamed
-/// dependency, and the check of `same_context!` passes in this module.
+/// A relative trait path is an error of type-leak in the table: the item gets a marker, which
+/// names the repeater only.
 #[ann::announce(repeater = crate::__repeater)]
 pub struct WithError<T: Base> {
     pub a: T,
@@ -34,9 +34,6 @@ pub struct WithError<T: Base> {
 pub struct WithErrorExplicit<T: Base> {
     pub a: T,
 }
-
-WithError! { [WithError!, ann::same_context!] }
-WithErrorExplicit! { [WithErrorExplicit!, ann::same_context!] }
 
 #[ann::announce(mock = crate::Marked)]
 pub trait MarkedMock {
