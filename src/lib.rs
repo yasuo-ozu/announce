@@ -262,6 +262,11 @@
 /// `Visitor::with_self`). A `pub` struct, enum or union needs it only for a bound that names
 /// `Self` (`T: AsRef<Self>`).
 ///
+/// The impl is `pub`, so each relative type that the item names must be `pub` too. A private or
+/// `pub(crate)` `Local` is rustc's error E0446 (private type in public interface), at the type in
+/// the item. It is so also where the item itself is private. Make the type `pub`: a
+/// `pub struct Local` in a private module is enough.
+///
 /// The repeater module has a macro, `NAME_proj!`, where `NAME` is the name of the module.
 /// `#[macro_export]` puts the macro at the root of the crate, whatever the path of the module. So
 /// two repeaters in one crate need two different names: `__repeater` and `__other_repeater`, not
@@ -312,6 +317,9 @@
 ///   tokens. They are errors in an alias too.
 /// - With a `repeater`, none of type-leak's: they are in the table. A `repeater` on a type alias
 ///   or on an inline module is an error.
+/// - With a `repeater`, a relative type that is not `pub` is rustc's error E0446 at the type in
+///   the item, not announce's: the impl of the repeater is `pub`. Make the type `pub` (see
+///   [Relative types](#relative-types-repeater)).
 ///
 /// ## What is not checked
 ///
