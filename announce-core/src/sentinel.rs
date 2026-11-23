@@ -134,7 +134,10 @@ pub(crate) fn sentinel_stub(
     match sentinel {
         Sentinel::Impl => {
             let krate = opts.krate();
-            quote! { impl #krate::Announce for #ident {} }
+            quote! {
+                #[allow(deprecated)]
+                impl #krate::Announce for #ident {}
+            }
         }
         Sentinel::Macro => {
             let name = opts.macro_name.clone().unwrap_or_else(|| ident.clone());
@@ -166,7 +169,7 @@ mod tests {
         let opts: Options = syn::parse2(quote! { crate = ::l::announce }).unwrap();
         // The `Announce` impl for the check, or a macro with the arm of the sentinel.
         let out = squash(sentinel_stub(Sentinel::Impl, &ident, &opts, 7));
-        assert_eq!(out, "impl::l::announce::AnnounceforS{}");
+        assert_eq!(out, "#[allow(deprecated)]impl::l::announce::AnnounceforS{}");
         let out = squash(sentinel_stub(Sentinel::Macro, &ident, &opts, 7));
         assert!(
             out.contains(

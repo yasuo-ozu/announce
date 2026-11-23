@@ -113,7 +113,9 @@ fn trait_is_simple_dyn(t: &syn::ItemTrait) -> bool {
 }
 
 /// The `Announce` impl, if `generate` writes one. Its generics are those of the
-/// item, without the attributes of the parameters.
+/// item, without the attributes of the parameters. It allows `deprecated` (it names the item,
+/// which may be `#[deprecated]`) and, for a struct, enum or union, `single_use_lifetimes` (the
+/// lifetimes are copied from the item).
 fn marker_impl(item: &Item, opts: &Options) -> TokenStream {
     // `emit_item = false` means the item is emitted (and its `Announce` impl owned) by
     // someone else, so a second announcement cannot conflict with it. A mock is a
@@ -141,12 +143,21 @@ fn marker_impl(item: &Item, opts: &Options) -> TokenStream {
                 }
             }
             let (ig, tg, wc) = generics.split_for_impl();
-            quote! { impl #ig #krate::Announce for #ident #tg #wc {} }
+            // `deprecated`: the impl names the item, and is no use of it that the author wrote.
+            // `single_use_lifetimes` (allow by default): the lifetimes of the item are
+            // used once in the impl, as they are copied from it.
+            quote! {
+                #[allow(deprecated, single_use_lifetimes)]
+                impl #ig #krate::Announce for #ident #tg #wc {}
+            }
         }
         Item::Trait(t) if trait_is_simple_dyn(t) => {
             let krate = opts.krate();
             let ident = &t.ident;
-            quote! { impl #krate::Announce for dyn #ident {} }
+            quote! {
+                #[allow(deprecated)]
+                impl #krate::Announce for dyn #ident {}
+            }
         }
         _ => TokenStream::new(),
     }
@@ -701,7 +712,40 @@ mod tests {
         );
         let out = squash(marker_impl(&prep.item, &opts));
         assert!(out.ends_with("forS<'a,T,N>{}"), "{}", out);
-        assert!(!out.contains('#'), "{}", out);
+        // The attributes of the parameters are gone; the impl has its own.
+        assert_eq!(
+            out,
+            "#[allow(deprecated,single_use_lifetimes)]impl<'a,T,constN:usize>::announce::AnnounceforS<'a,T,N>{}"
+        );
+    }
+
+    #[test]
+    fn the_announce_impls_allow_what_they_name_and_copy() {
+        // The impl names the item, which may be `#[deprecated]`, and copies its lifetimes, which
+        // the allow-by-default `single_use_lifetimes` flags when each is used once.
+        let opts: Options = syn::parse_quote!(crate = ::l::announce);
+        for (item, want) in [
+            (
+                quote! { pub struct S<'a, T>(&'a T); },
+                "#[allow(deprecated,single_use_lifetimes)]impl<'a,T>::l::announce::AnnounceforS<'a,T>{}",
+            ),
+            (
+                quote! { pub enum E { A } },
+                "#[allow(deprecated,single_use_lifetimes)]impl::l::announce::AnnounceforE{}",
+            ),
+            (
+                quote! { pub union U { a: u8 } },
+                "#[allow(deprecated,single_use_lifetimes)]impl::l::announce::AnnounceforU{}",
+            ),
+            (
+                quote! { pub trait Tr { fn f(&self); } },
+                "#[allow(deprecated)]impl::l::announce::AnnouncefordynTr{}",
+            ),
+        ] {
+            let (prep, _, _) = prepared(item, "", &[]);
+            let out = squash(marker_impl(&prep.item, &opts));
+            assert_eq!(out, want);
+        }
     }
 
     /// The test of the version before the item was parsed once: tokens of the

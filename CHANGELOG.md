@@ -178,6 +178,10 @@
   `type_leak(..)` of an item with a `repeater`, come out as written. Before, they were read as
   variables of the generated macro: it did not compile, or, where it binds the name itself
   (`$r`), it replaced the name silently.
+- The code that `#[announce]` generates no longer warns for a `#[deprecated]` item, so a crate
+  with `#![deny(warnings)]` builds. The `Announce` impl and the impls of the table of a
+  `repeater` have `#[allow(deprecated)]`, and the `Announce` impl of a struct, enum or union
+  has `#[allow(single_use_lifetimes)]` too.
 
 ### Removed
 

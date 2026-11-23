@@ -3980,6 +3980,103 @@ pub mod defs {
         with_dollar_error!($ ErrorSingle single);
     }
 
+    /// `#[deprecated]` items that are announced. What `#[announce]` generates names the item (the
+    /// `Announce` impl, the impls of the table of a `repeater`), and must not warn, nor the lint
+    /// `single_use_lifetimes` for the lifetime of the `Announce` impl. The module denies both: it
+    /// does not compile otherwise (`tests/deprecated_items.rs`).
+    #[deny(deprecated, single_use_lifetimes)]
+    pub mod deprecated_items {
+        use super::announce;
+
+        ::announce::define_repeater!(crate::deprecated_items::__deprecated_repeater);
+
+        pub mod inner {
+            pub struct Local(pub u8);
+            pub struct Wrap<T: ?Sized>(pub ::core::marker::PhantomData<*const T>);
+        }
+        use inner::{Local, Wrap};
+
+        /// A lifetime and a type parameter: `impl<'a, T> Announce for Generic<'a, T>`.
+        #[deprecated]
+        #[announce]
+        pub struct Generic<'a, T> {
+            pub a: &'a T,
+        }
+
+        #[deprecated]
+        #[announce]
+        pub enum Choice {
+            A,
+            B(u8),
+        }
+
+        #[deprecated]
+        #[announce]
+        pub union Raw {
+            pub a: u32,
+            pub b: f32,
+        }
+
+        /// A simple trait: `impl Announce for dyn Simple`.
+        #[deprecated]
+        #[announce]
+        pub trait Simple {
+            fn f(&self) -> u8;
+        }
+
+        /// A table with an entry, and a lifetime.
+        #[deprecated]
+        #[announce(repeater = crate::deprecated_items::__deprecated_repeater)]
+        pub struct Table<'a, T> {
+            pub a: &'a T,
+            pub b: Local,
+        }
+
+        /// A `pub` item that names `Self`: the impl of the entry is for `()`, and writes the type of
+        /// the item for `Self`.
+        #[deprecated]
+        #[announce(repeater = crate::deprecated_items::__deprecated_repeater)]
+        pub struct PubSelf {
+            pub a: Wrap<Self>,
+            pub b: Local,
+        }
+
+        /// Not `pub`: the impl of the entry is for the item itself.
+        #[allow(dead_code)]
+        #[deprecated]
+        #[announce(repeater = crate::deprecated_items::__deprecated_repeater)]
+        pub(crate) struct CrateSelf<'a> {
+            pub(crate) a: Wrap<Self>,
+            pub(crate) b: &'a Local,
+        }
+
+        /// A trait: the impl of the entry is for any implementor of the trait.
+        #[deprecated]
+        #[announce(repeater = crate::deprecated_items::__deprecated_repeater)]
+        pub trait WithSelf {
+            fn f(&self) -> Wrap<Self>;
+            fn g(&self) -> Local;
+        }
+
+        /// A mock of a deprecated trait: the copy is the item that is compiled.
+        pub mod mocked {
+            pub trait Real {
+                fn f(&self) -> u8;
+            }
+
+            #[deprecated]
+            #[super::announce(mock = crate::deprecated_items::mocked::Real)]
+            pub trait Stand {
+                fn f(&self) -> u8;
+            }
+        }
+
+        /// Not emitted by this announcement.
+        #[deprecated]
+        #[announce(emit_item = false)]
+        pub struct NotEmitted<'a, T>(pub &'a T);
+    }
+
     pub mod derived {
         #[derive(announce_test_derive::Announced)]
         pub struct ByDerive {

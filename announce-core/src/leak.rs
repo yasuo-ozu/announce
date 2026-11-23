@@ -52,7 +52,9 @@
 //! ```
 //!
 //! `KEY` and `ARGS` are those of [`type_leak::Projection`]; announce gives it the `id` of the
-//! table. The payload stays the original item. The META of the entry is
+//! table. Each impl has `#[allow(deprecated)]`: it names the item and the types that it carries,
+//! which may be `#[deprecated]`, and the author wrote no use of them there. The payload stays the
+//! original item. The META of the entry is
 //!
 //! ```text
 //! type_leak(repeater = .., id = .., context = .., referrer = [..])
@@ -298,6 +300,9 @@ pub(crate) fn table(item: &Item, opts: &crate::options::Options, random: u64) ->
     for r in referrer.repeater_impls(&projection) {
         let mut imp: ItemImpl = r.into();
         imp.attrs.push(syn::parse_quote!(#[doc(hidden)]));
+        // The impl names the item (for `Self`) and the types that it carries, which may be
+        // deprecated: it is no use of them that the author wrote.
+        imp.attrs.push(syn::parse_quote!(#[allow(deprecated)]));
         imp.to_tokens(&mut impls);
     }
     let has_errors = !referrer.errors().is_empty();
@@ -893,14 +898,14 @@ mod tests {
         assert_eq!(
             impls(quote! { struct S { a: Local<Self> } }),
             format!(
-                "#[doc(hidden)]implcrate::__repeater::RepeaterN<(),{}>forS{{typeType=Local<Self>;}}",
+                "#[doc(hidden)]#[allow(deprecated)]implcrate::__repeater::RepeaterN<(),{}>forS{{typeType=Local<Self>;}}",
                 k0
             )
         );
         assert_eq!(
             impls(quote! { enum E { A(Local<Self>) } }),
             format!(
-                "#[doc(hidden)]implcrate::__repeater::RepeaterN<(),{}>forE{{typeType=Local<Self>;}}",
+                "#[doc(hidden)]#[allow(deprecated)]implcrate::__repeater::RepeaterN<(),{}>forE{{typeType=Local<Self>;}}",
                 k0
             )
         );
@@ -908,9 +913,9 @@ mod tests {
         assert_eq!(
             impls(quote! { struct S<T> { a: Local<Self>, b: Other<T> } }),
             format!(
-                "#[doc(hidden)]impl<T>crate::__repeater::RepeaterN<(T,),{}>forS<T>\
+                "#[doc(hidden)]#[allow(deprecated)]impl<T>crate::__repeater::RepeaterN<(T,),{}>forS<T>\
                  {{typeType=Local<Self>;}}\
-                 #[doc(hidden)]impl<T>crate::__repeater::RepeaterN<(T,),{}>for()\
+                 #[doc(hidden)]#[allow(deprecated)]impl<T>crate::__repeater::RepeaterN<(T,),{}>for()\
                  {{typeType=Other<T>;}}",
                 k0, k1
             )
@@ -918,7 +923,7 @@ mod tests {
         assert_eq!(
             impls(quote! { trait Tr { fn f(&self) -> inner::G<Self>; } }),
             format!(
-                "#[doc(hidden)]impl<__S:?::core::marker::Sized+Tr>crate::__repeater::RepeaterN<(),{}>for__S\
+                "#[doc(hidden)]#[allow(deprecated)]impl<__S:?::core::marker::Sized+Tr>crate::__repeater::RepeaterN<(),{}>for__S\
                  {{typeType=inner::G<__S>;}}",
                 k0
             )
@@ -926,7 +931,7 @@ mod tests {
         assert_eq!(
             impls(quote! { trait Tr { type A; fn f(&self) -> inner::G<Self::A>; } }),
             format!(
-                "#[doc(hidden)]impl<__S:?::core::marker::Sized+Tr>crate::__repeater::RepeaterN<(),{}>for__S\
+                "#[doc(hidden)]#[allow(deprecated)]impl<__S:?::core::marker::Sized+Tr>crate::__repeater::RepeaterN<(),{}>for__S\
                  {{typeType=inner::G<<__S>::A>;}}",
                 k0
             )
