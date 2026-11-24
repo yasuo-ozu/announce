@@ -219,7 +219,8 @@
 /// the same tokens either way.
 ///
 /// - `direct`: the item is copied into each of the three arms. A call is one macro
-///   expansion.
+///   expansion, or two if the item or its `META` contains `$`: the first only adds a `$` for
+///   the arms to bind. The derive and attribute route adds it, so it has no first expansion.
 /// - `single`: the item is held once, so the metadata is about a third of `direct`.
 ///   A call takes three nested expansions, or two through the derive and attribute route.
 /// - `auto` (the default): `single` for an item of more than 300 tokens with its `META`, else
@@ -361,7 +362,11 @@
 /// - Bodies of provided trait methods. `fn g(&self) -> u8 { helper() }` passes, but a
 ///   callback that re-emits the body needs `helper` to resolve.
 ///   [`signature_only!`](macro@signature_only) replaces such bodies.
-/// - Attribute arguments, such as `#[serde(with = "m")]`.
+/// - Attributes, except for the value of `#[name = value]`. The arguments of `#[name(..)]`, such
+///   as `#[serde(with = "m")]`, the path of an attribute, the paths in `#[derive(..)]` and the
+///   arguments of `#[cfg_attr(..)]` are not read. The value of `#[name = value]` is read as an
+///   expression, so a relative path in it (`#[name = Local]`) is an error of type-leak: at the
+///   definition, or in the table with a `repeater`.
 ///
 /// ## Inline modules
 ///
@@ -451,8 +456,10 @@ pub use announce_macros::announce;
 /// `macro_rules!`, and `NAME_proj!` is exported. A repeater is of no use there.
 ///
 /// The crate that expands this macro needs Rust 1.59 (const parameters with
-/// defaults) and the 2018 edition or later. `announce` itself needs 1.57, and so does
-/// a crate that only uses a repeater of another crate.
+/// defaults) and the 2018 edition or later. `announce` itself needs 1.57. A crate that only uses
+/// a repeater of another crate does not expand this macro. But one rustc builds the whole
+/// dependency graph, and the crate that defines the repeater needs 1.59, so that rustc is 1.59
+/// or newer anyway.
 ///
 /// See [Type context](macro@crate::announce#type-context) for what a `repeater` does.
 ///

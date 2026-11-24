@@ -55,7 +55,7 @@ pub struct Options {
     pub macro_name: Option<Ident>,
     /// `mock = path`: the item is a stand-in for the item at `path`.
     pub mock: Option<Path>,
-    /// `repeater = path`: emit the type-leak table against this repeater trait.
+    /// `repeater = path`: emit the type-leak table against this repeater module.
     pub repeater: Option<Path>,
     /// type-leak: primitives resolve everywhere (default `true`).
     pub allow_primitive: bool,

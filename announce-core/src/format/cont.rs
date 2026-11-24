@@ -20,7 +20,11 @@ pub enum Cont {
     /// trampoline uses one name of its own, so two derive steps of one trampoline
     /// without a name in one module collide (E0428).
     Attr {
+        /// The whole attribute as written: `#[derive(path)]` or `#[attr(..)]`.
         attr: Attribute,
+        /// The name of the dummy enum, or `None` if written without one.
+        /// [`ContList::invoke`] then gives a random name, and a trampoline uses
+        /// its own fallback name.
         name: Option<Ident>,
     },
 }

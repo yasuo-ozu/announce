@@ -22,7 +22,7 @@
 - `announce::format::Entry::item_resolved()`, the item as a callback emits it: without the owned
   attributes, and written through its `type_leak(..)` table (an error for type-leak's errors), or as
   written where it has none.
-- `#[announce]` emits type-leak's check (`Leaker::assertions()`) that the primitive names a
+- `#[announce]` emits type-leak's check (`Referrer::assertions()`) that the primitive names a
   callback copies as written (`u8`) are the primitives in the definition's module: a
   `struct u8;` there is an error at the definition.
 
@@ -40,28 +40,28 @@
 - A check or `meta = ..` entry with the bare name `mock`, `type_leak` or `attrs` is an error at the
   name: announce writes those elements in `META`, and its readers take them for its own. Write a
   path, such as `my_lib::mock`.
-- An item made by a `macro_rules!` keeps the invisible groups of its fragments, with a check or
-  with another attribute after `#[announce]`, so `&'static $t` with `$t` = `dyn A + B` no longer
-  fails with "ambiguous `+`". The copies that callbacks get, and the item that goes through the
-  checks, have parentheses for such a trait object and for an operand (`$e * 3` with `$e` =
-  `1 + 2`), and for no other type.
+- An item made by a `macro_rules!` keeps the invisible groups of its fragments, with a check,
+  with another attribute after `#[announce]`, or with nothing after it, so `&'static $t` with
+  `$t` = `dyn A + B` no longer fails with "ambiguous `+`" in the copy of a callback. The copies
+  that callbacks get, and the item that goes through the checks, have parentheses for such a trait
+  object and for an operand (`$e * 3` with `$e` = `1 + 2`), and for no other type.
 - Breaking: announce builds on the `fast-path` API of type-leak (the unreleased 0.9.0 of its
-  `fast-path` branch), and `announce::type_leak` is that crate. It is a path dependency on
-  `../type-leak` for now: announce cannot be published until type-leak is released. Its errors
-  are `ErrorItem`s with the `syntax` that they are about, a `Reason` and typed `Assumption`s
-  (`NotInternableError` and `Cause` are gone), `Leaker::intern_*` return the `ContextId` (and take
-  no `allow_self`), `LeakerConfig` and `Options` are `Rules` and the field `Leaker::check_values`
-  (`Leaker::with_rule(rules)`), and `Leaker::into_referrer()` is the way to the `Referrer`: the
-  entries and the errors that remain (there is no `LeakerResult` any more). A `Referrer`
-  vouches for what a rule vouches for (`Referrer::assume(rule)`, which replaces `allow`, `ignore`
-  and `ignore_if`), and reports the errors that a copy writes with `Referrer::finish()`, which a
-  macro calls after its visit: dropping a `Referrer` that a visit has used, with an error that the
-  copy writes and no `finish()`, panics. The entries are `Referrer::iter()`
-  (`Referrer::has_context(id)` tells whether a context is the `Referrer`'s; there are no
-  required and optional entries: an absolute path of another crate is an entry unless the rules
-  say `external_crates()`, which announce does), and `Referrer::entry_args`, `RepeaterSlots` and
-  `UseSite` are `Projection` and `Referrer::complete_args`. A callback must link the same
-  type-leak to read the META.
+  `fast-path` branch), and `announce::type_leak` is that crate, where 0.2.0 used type-leak 0.8. It
+  is a path dependency on `../type-leak` for now: announce cannot be published until type-leak is
+  released. Its errors are `ErrorItem`s with the `syntax` that they are about, a `Reason` and
+  typed `Assumption`s (`NotInternableError` is gone). `Leaker::intern_*` return the `ContextId`
+  and not a `Result`, and take no `allow_self`. `LeakerConfig` is `Rules`, which
+  `Leaker::with_rule(rules)` takes (`Leaker::from_config(config)` before), and the field
+  `Leaker::check_values` replaces `LeakerConfig::check_values()`. `Leaker::into_referrer()`
+  (`Leaker::finish()` before) is the way to the `Referrer`: the entries and the errors that
+  remain. A `Referrer` vouches for what a rule vouches for (`Referrer::assume(rule)`), and reports
+  the errors that a copy writes with `Referrer::finish()`, which a macro calls after its visit:
+  dropping a `Referrer` that a visit has used, with an error that the copy writes and no
+  `finish()`, panics. The entries are `Referrer::iter()` (`Referrer::has_context(id)` tells
+  whether a context is the `Referrer`'s; there are no required and optional entries: an absolute
+  path of another crate is an entry unless the rules say `external_crates()`, which announce
+  does), and `Referrer::entry_args`, `RepeaterSlots` and `UseSite` are `Projection` and
+  `Referrer::complete_args`. A callback must link the same type-leak to read the META.
 - Breaking: `define_repeater!` takes the path of a module of the crate, `crate::__repeater` (or
   `crate::detail::__repeater` where it is in `pub mod detail`; `$crate::..` is accepted too), and
   not a visibility and a name: `define_repeater!(pub Repeater)` is an error, whose message shows
@@ -74,22 +74,18 @@
   an error says so for a path that is no module of this crate (no `crate::` or `$crate::`, only
   `crate`, or with arguments).
 - `define_repeater!` checks that its path is the module where it is called. A wrong path
-  (`mod other { define_repeater!(crate::detail::__repeater); }`) compiled in the defining crate,
-  and every copy in a consumer failed with E0433 on `$crate::detail`. Now it is an error at the
-  call: E0433 at the path, or a mismatch of types for the path of another repeater module.
+  (`mod other { define_repeater!(crate::detail::__repeater); }`) is an error at the call: E0433 at
+  the path, or a mismatch of types for the path of another repeater module.
 - A crate that defines a repeater with `define_repeater!` and also copies its own announced items
   (a callback in the same crate, `Entry::item_resolved`) hits the deny-by-default lint
   `macro_expanded_macro_exports_accessed_by_absolute_paths`, because a proc macro writes the macro
   `NAME_proj!` and the copies call it by an absolute path. It needs
   `#![allow(macro_expanded_macro_exports_accessed_by_absolute_paths)]` at its crate root: an
   `#[allow]` on an item does not work.
-- Breaking: the `type_leak(..)` META is `type_leak(repeater = .., id = .., context = .., referrer =
-  [..])`. `referrer` is the `Referrer` of type-leak with its errors, in its token format 17. A META
-  with `result = [..]` (the one of announce 0.3 before this) is read as "announced by an older
-  announce", an error. The element is there for every definition with `repeater = ..`, whether
-  `referrer` has errors or not, and for no other: a definition without a `repeater` has no
-  `type_leak(..)` element. Reading the META checks that `context` is one of the contexts of
-  `referrer`: another is an error.
+- Breaking: the `referrer` of the `type_leak(..)` META is the `Referrer` of type-leak with its
+  errors, in its token format 17. type-leak 0.8, which 0.2.0 used, has 14 (15 from 0.8.3), so the
+  two versions of announce cannot read each other's META. The shape of the element is that of
+  0.2.0: `type_leak(repeater = .., id = .., context = .., referrer = [..])`.
 - Breaking: with a `repeater`, the errors of type-leak are not reported at the definition any
   more, and `#[announce]` no longer rewords them. The part is copied as written, and the errors
   travel in the META. The consumer reports them, in type-leak's own words, at their tokens in
@@ -117,16 +113,18 @@
   its own: without a `repeater` (a type alias takes none), an item with types that need one gets
   a single error, at its name, that lists them (``add `repeater = ..` to the `#[announce]`, or
   write these types with absolute paths: `Local`, `Other` ``), reported with the errors of
-  type-leak. Before, there was an error at each such type, and a list of every cause for an entry
-  without an impl. A `Self` that no item declares (`type A = Self;`) is no error of type-leak:
-  rustc reports it where the alias is written.
+  type-leak. Before, there was one error at the first such type, which gave the number of them
+  (`(2 such types)`) and did not list them. A `Self` that no item declares (`type A = Self;`) is
+  no error of type-leak: rustc reports it where the alias is written.
 - Breaking: the impls of the repeater are for `()` where the entry needs no `Self`:
   `impl<..> __repeater::Repeater9<ARGS, KEY> for ()`, in the one of the 17 traits that a hash of
   the `KEY` chooses. An entry that names `Self` (`Local<Self>`, `Local<Self::A>`) is no longer an
-  error. For a `pub` struct, enum or union its impl is for `()` too, and writes the item's type for
-  `Self` (type-leak's `SelfRequirement::Public`). For another struct, enum or union it is for the
-  item itself, and for a trait for any implementor of the trait. `Entry::item_resolved` writes
-  each entry as a call of the macro of the module,
+  error, except in a `mock`: a mock is not emitted, so an impl that names the item would name
+  nothing. There it is an error at that type: write the type with an absolute path
+  (`crate::Wrap<Self>`). For a `pub` struct, enum or union its impl is for `()` too, and writes
+  the item's type for `Self` (type-leak's `SelfRequirement::Public`). For another struct, enum or
+  union it is for the item itself, and for a trait for any implementor of the trait.
+  `Entry::item_resolved` writes each entry as a call of the macro of the module,
   `$crate::__repeater_proj!(D0 D1 D2 D3 HOST KEY (ARGS))`, which expands to
   `<HOST as $crate::__repeater::RepeaterN<ARGS, KEY>>::Type`. `HOST` is `()` where the impl is for
   `()`, else `Self`, so a default of a type parameter of a struct, an enum or a union needs no
@@ -143,23 +141,22 @@
   `define_repeater!` of 0.2 must be defined again, and a callback that wrote `Repeater<ARGS, ID,
   NTH>` by hand must use `type_leak::Projection::of` or `Referrer::visitor`.
 - Breaking: `announce::format::TypeLeak` is the parsed `type_leak(..)` META. It has the fields
-  `projection: Projection` (the path of the repeater module and the `id`; not an `Option`: a
-  `type_leak(..)` element always has a `repeater` and an `id`), `context: ContextId` and
-  `referrer: Referrer`, and `TypeLeak::new(projection, context, referrer)`, `meta()` and
-  `syn::parse::Parse`. The projection is `type_leak::Projection::new(path, id)`: `projection_of`
-  is gone. `TypeLeak` has no methods for the errors or for applying: use type-leak's API on
-  `referrer` (`errors()`, `assume(..)`, then `Referrer::visitor` and `Referrer::complete_args` for
-  a use site, then `finish()`), or `Entry::item_resolved`, which visits a copy of the item, ends
-  with `finish()?` and so reports the errors that the copy writes, all at once. Removed: the
-  fields `repeater`, `id` and `result`, `types()`, `lookup()`, `slots()`, `entry_args()`,
-  `projection(ix, args)`, `apply`, `try_apply` and `try_apply_at(item, &UseSite)`.
+  `projection: Projection` (the path of the repeater module and the `id`), `context: ContextId`
+  and `referrer: Referrer`, and `TypeLeak::new(projection, context, referrer)`
+  (`new(repeater, id, referrer, context)` before). The projection is
+  `type_leak::Projection::new(path, id)`, and it replaces the fields `repeater` and `id`.
+  `TypeLeak` has no methods for the errors or for applying: use type-leak's API on `referrer`
+  (`errors()`, `assume(..)`, then `Referrer::visitor` and `Referrer::complete_args` for a use
+  site, then `finish()`), or `Entry::item_resolved`, which visits a copy of the item, ends with
+  `finish()?` and so reports the errors that the copy writes, all at once. Removed: `types()`,
+  `lookup()`, `slots()`, `entry_args()`, `projection(ix, args)`, `apply`, `try_apply` and
+  `try_apply_at(item, &UseSite)`.
 - Breaking: `announce::helper::leak` (`StableReferrer`, `normalize_crate`) is removed. With a
   `repeater`, `Entry::item_resolved` and the `type_leak(..)` META do this. type-leak's `Referrer`
   is available through `announce::type_leak`.
-- The analysis runs type-leak once and keeps its result, where announce rewrote the item and ran
-  type-leak again until it accepted it. The messages of type-leak are no longer reworded by
-  announce (no more "the table" for "the Referrer", no `crate::` for its example crate
-  `::my_crate`): they are seen as they are, at the definition or by the consumer.
+- The messages of type-leak are no longer reworded by announce (no more "the table" for "the
+  Referrer", no `crate::` for its example crate `::my_crate`): they are seen as they are, at the
+  definition or by the consumer.
 - The default of an associated const of a trait is read, and the bodies of provided methods are
   still not: `const N: usize = ::core::mem::size_of::<Local>();` carries `Local` with a
   `repeater` (and is an error without one, like any relative type), and a relative macro in it
@@ -221,9 +218,6 @@
 - A `mock` is compiled in place, in an anonymous `const _` block, instead of in a hidden module
   with `use super::*`. Its names now resolve as at the item: `super::`, `self::`, private items
   and the local items of a function body work. Nothing can name the mock, as before.
-- A `mock` with a `repeater` that carries a relative type naming `Self` (`Wrap<Self>`) is an
-  error at that type. The impl of such a type names the item, which a mock does not emit, so it
-  did not compile. Write the type with an absolute path (`crate::Wrap<Self>`).
 - Breaking: an option that is given twice in one `#[announce(..)]` is an error at the second key
   (``announce: `macro_name` is given twice``). Before, the last value won silently:
   `emit_item = false, emit_item = true` emitted the item. `meta` and the checks may repeat.
@@ -239,8 +233,8 @@
   `announce::helper::__private`, which only they used. Call the functions
   `announce::format::callback` and `announce::transform::transformer` from a `#[proc_macro]`
   function you write.
-- `announce::format::Entry::has_check` (use `find_meta(name).is_some()`) and
-  `Meta::name_values` (use `parse_args_with` with your own parser).
+- `announce::helper::Entry::has_check` (use `find_meta(name).is_some()`) and
+  `announce::helper::Meta::name_values` (use `parse_args_with` with your own parser).
 - `announce::helper::type_leak`. Use `announce::type_leak` (a crate that depends on
   `announce-core` alone adds `type-leak` itself).
 - These are not public any more: `announce::helper::gensym`, `payload` and `remove_attributes`,

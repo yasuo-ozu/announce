@@ -41,7 +41,8 @@ use type_leak::{ContextId, Projection, Referrer};
 /// expands to `<HOST as REPEATER<ARGS, KEY>>::Type`, with the `KEY` and `ARGS` of [`Projection`].
 /// announce gives the projection the `id` of the table, and the repeater module that the
 /// definer named. [`Entry::item_resolved`](crate::format::Entry::item_resolved) rewrites an item
-/// that way.
+/// that way. The bodies of provided trait methods are not analysed, so nothing carries what they
+/// name (see "What is not checked" in the docs of `announce::announce`).
 ///
 /// The META element is
 ///
@@ -117,9 +118,10 @@ impl TypeLeak {
         }
     }
 
-    /// Rewrites every leaked type in `item` (the entry's payload) to its projection: the item then
-    /// resolves from any crate. The copy is in the scope of the item itself: every generic by its
-    /// own name. An empty `Referrer` leaves the item as it is.
+    /// Rewrites every leaked type in `item` (the entry's payload) to its projection: the types of
+    /// the item then resolve from any crate. The bodies of provided trait methods are not
+    /// analysed, so what they name stays as written. The copy is in the scope of the item itself:
+    /// every generic by its own name. An empty `Referrer` leaves the item as it is.
     ///
     /// It visits `item` with a clone of the [`referrer`](Self::referrer) and returns
     /// [`Referrer::finish`]: the errors of type-leak that the copy writes, all of them, as one
