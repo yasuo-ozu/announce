@@ -102,8 +102,14 @@
 //! stream in as a whole, and the copies of the item that the callbacks get (the payload) have
 //! the group as parentheses where they matter and rustc does not report them: for a trait
 //! object, an `impl` type with several bounds and the operand of an operator (see `generate`).
-//! The query of the checks reads the item from tokens it is sent (`check::finish`), so after a
-//! check the groups are no longer those of the fragment, and the item goes the old way.
+//! The query of the checks carries the item as tokens that the checks read and forward, which
+//! loses its groups. So `#[announce]` with checks first gives the item the same parentheses as
+//! the payload has (`generate::parenthesized`: for a trait object, an `impl` type with several
+//! bounds and an operand), whatever follows it among the attributes. The item that `finish` emits
+//! has them as real parentheses, and the runner or the trampoline is made from it as from any
+//! other item. A group that gets no parentheses is lost on the way, as it needs none (any other
+//! type, an expression that is not an operand), except one in the arguments of a macro call or of
+//! an attribute, which are tokens that nothing parses.
 //!
 //! # The sentinel
 //!

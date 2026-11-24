@@ -45,6 +45,11 @@ mod fragment_copies {
     d::FragmentPlain! { [d::FragmentPlain!, resolved_copy!] PlainCopy }
     d::FragmentInItem! { [d::FragmentInItem!, resolved_copy!] InItemCopy }
     d::FragmentWithDocs! { [d::FragmentWithDocs!, resolved_copy!] WithDocsCopy }
+    d::FragmentChecked! { [d::FragmentChecked!, resolved_copy!] CheckedCopy }
+    d::FragmentCheckedAfterPass! { [d::FragmentCheckedAfterPass!, resolved_copy!] CheckedAfterPassCopy }
+    d::FragmentCheckedBelowPass! { [d::FragmentCheckedBelowPass!, resolved_copy!] CheckedBelowPassCopy }
+    d::ArrayChecked! { [d::ArrayChecked!, resolved_copy!] ArrayCheckedCopy }
+    d::ArrayCheckedAfterPass! { [d::ArrayCheckedAfterPass!, resolved_copy!] ArrayCheckedAfterPassCopy }
 }
 
 /// The META of the trampoline called `key`, without spaces.
@@ -845,6 +850,79 @@ mod strict {
     times_three!(Nine, 1 + 2);
     reference!(Reference, dyn ::core::any::Any + ::core::marker::Send);
 
+    // The same with a check: `#[announce]` starts the query of the checks with the item, which
+    // carries it as tokens and loses a group. They are in a module that denies the lints, so
+    // that the items themselves (and not only the copies) show the parentheses that rustc
+    // reports. The paths are absolute: the macros are called in the module.
+
+    macro_rules! checked_simple {
+        ($n:ident, $t:ty, $e:expr) => {
+            #[::announce::announce(announce_tests::derive::lib_check)]
+            pub struct $n {
+                pub a: $t,
+                pub b: [$t; $e],
+                pub c: ::core::option::Option<$t>,
+            }
+        };
+    }
+
+    macro_rules! checked_simple_after_pass {
+        ($n:ident, $t:ty, $e:expr) => {
+            #[::announce::announce(announce_tests::derive::lib_check)]
+            #[announce_tests::derive::passthrough]
+            pub struct $n {
+                pub a: $t,
+                pub b: [$t; $e],
+                pub c: ::core::option::Option<$t>,
+            }
+        };
+    }
+
+    macro_rules! checked_times_three {
+        ($n:ident, $e:expr) => {
+            #[::announce::announce(announce_tests::derive::lib_check)]
+            pub type $n = [u8; $e * 3];
+        };
+    }
+
+    macro_rules! checked_times_three_after_pass {
+        ($n:ident, $e:expr) => {
+            #[::announce::announce(announce_tests::derive::lib_check)]
+            #[announce_tests::derive::passthrough]
+            pub type $n = [u8; $e * 3];
+        };
+    }
+
+    macro_rules! checked_reference {
+        ($n:ident, $t:ty) => {
+            #[::announce::announce(announce_tests::derive::lib_check)]
+            pub type $n = &'static $t;
+        };
+    }
+
+    macro_rules! checked_reference_after_pass {
+        ($n:ident, $t:ty) => {
+            #[::announce::announce(announce_tests::derive::lib_check)]
+            #[announce_tests::derive::passthrough]
+            pub type $n = &'static $t;
+        };
+    }
+
+    pub mod checked {
+        #![deny(unused_parens, unused)]
+        #![allow(dead_code)]
+
+        checked_simple!(Simple, u8, 2);
+        checked_simple_after_pass!(SimpleAfterPass, u8, 2);
+        checked_times_three!(Nine, 1 + 2);
+        checked_times_three_after_pass!(NineAfterPass, 1 + 2);
+        checked_reference!(Reference, dyn ::core::any::Any + ::core::marker::Send);
+        checked_reference_after_pass!(
+            ReferenceAfterPass,
+            dyn ::core::any::Any + ::core::marker::Send
+        );
+    }
+
     pub mod copies {
         #![deny(unused)]
         #![allow(dead_code)]
@@ -866,6 +944,30 @@ mod strict {
         }
         pub mod reference {
             super::super::Reference! { [super::super::Reference!, copy_item!] }
+        }
+        pub mod checked_simple {
+            super::super::checked::Simple! { [super::super::checked::Simple!, copy_item!] }
+        }
+        pub mod checked_simple_after_pass {
+            super::super::checked::SimpleAfterPass! {
+                [super::super::checked::SimpleAfterPass!, copy_item!]
+            }
+        }
+        pub mod checked_nine {
+            super::super::checked::Nine! { [super::super::checked::Nine!, copy_item!] }
+        }
+        pub mod checked_nine_after_pass {
+            super::super::checked::NineAfterPass! {
+                [super::super::checked::NineAfterPass!, copy_item!]
+            }
+        }
+        pub mod checked_reference {
+            super::super::checked::Reference! { [super::super::checked::Reference!, copy_item!] }
+        }
+        pub mod checked_reference_after_pass {
+            super::super::checked::ReferenceAfterPass! {
+                [super::super::checked::ReferenceAfterPass!, copy_item!]
+            }
         }
     }
 }
@@ -908,6 +1010,52 @@ fn the_copies_of_simple_fragments_have_no_parentheses_that_rustc_reports() {
 }
 
 #[test]
+fn the_items_and_copies_of_fragments_with_a_check_have_the_parentheses_that_matter_only() {
+    // Under `#![deny(unused_parens, unused)]` (see `strict::checked`): a simple type has no
+    // parentheses, in the item or in the copy.
+    let s = strict::checked::Simple {
+        a: 1,
+        b: [2, 3],
+        c: Some(4),
+    };
+    let c = strict::copies::checked_simple::copied::Simple {
+        a: s.a,
+        b: s.b,
+        c: s.c,
+    };
+    assert_eq!((c.a, c.b, c.c), (1, [2, 3], Some(4)));
+    let s = strict::checked::SimpleAfterPass {
+        a: 1,
+        b: [2, 3],
+        c: None,
+    };
+    let c = strict::copies::checked_simple_after_pass::copied::SimpleAfterPass {
+        a: s.a,
+        b: s.b,
+        c: s.c,
+    };
+    assert_eq!((c.a, c.b, c.c), (1, [2, 3], None));
+    // `$e * 3` with `$e` = `1 + 2` is `(1 + 2) * 3`: 9 and not 7, in the item and in the copy.
+    let nine: strict::checked::Nine = [0; 9];
+    assert_eq!(nine.len(), 9);
+    let nine: strict::checked::NineAfterPass = [0; 9];
+    assert_eq!(nine.len(), 9);
+    let nine: strict::copies::checked_nine::copied::Nine = [0; 9];
+    assert_eq!(nine.len(), 9);
+    let nine: strict::copies::checked_nine_after_pass::copied::NineAfterPass = [0; 9];
+    assert_eq!(nine.len(), 9);
+    // A trait object keeps its parentheses.
+    let x: strict::checked::Reference = &5u8;
+    assert!(x.is::<u8>());
+    let x: strict::checked::ReferenceAfterPass = &5u8;
+    assert!(x.is::<u8>());
+    let x: strict::copies::checked_reference::copied::Reference = &5u8;
+    assert!(x.is::<u8>());
+    let x: strict::copies::checked_reference_after_pass::copied::ReferenceAfterPass = &5u8;
+    assert!(x.is::<u8>());
+}
+
+#[test]
 fn a_fragment_keeps_its_group_where_the_runner_takes_the_item_to_pieces() {
     // `&'static $t` with `$t` = `dyn Any + Send` is `&'static (dyn Any + Send)`. The alias that
     // the runner emits (`#[announce] #[passthrough]`), the one of a fragment of the whole item,
@@ -930,4 +1078,36 @@ fn a_fragment_keeps_its_group_where_the_runner_takes_the_item_to_pieces() {
     assert!(x.is::<u8>());
     let x: fragment_copies::WithDocsCopy = &5u8;
     assert!(x.is::<u8>());
+}
+
+#[test]
+fn a_fragment_keeps_its_group_through_the_checks() {
+    // The query of the checks carries the item as tokens, and the checks forward them, which
+    // loses the group of a fragment. The item has its parentheses (`&'static (dyn Any + Send)`)
+    // when `#[announce]` starts the query: with nothing after the attribute, with an attribute
+    // that can expand after it, and with the check on the announcement below the one that put
+    // the runner on the item.
+    let x: d::FragmentChecked = &5u8;
+    assert!(x.is::<u8>());
+    let x: d::FragmentCheckedAfterPass = &5u8;
+    assert!(x.is::<u8>());
+    let x: d::FragmentCheckedBelowPass = &5u8;
+    assert!(x.is::<u8>());
+    let x: d::FragmentCheckedWholeItem = &5u8;
+    assert!(x.is::<u8>());
+    let x: fragment_copies::CheckedCopy = &5u8;
+    assert!(x.is::<u8>());
+    let x: fragment_copies::CheckedAfterPassCopy = &5u8;
+    assert!(x.is::<u8>());
+    let x: fragment_copies::CheckedBelowPassCopy = &5u8;
+    assert!(x.is::<u8>());
+    // `$e * 3` with `$e` = `1 + 2` is `(1 + 2) * 3` = 9, and not `1 + 2 * 3` = 7.
+    let a: d::ArrayChecked = [0; 9];
+    assert_eq!(a.len(), 9);
+    let a: d::ArrayCheckedAfterPass = [0; 9];
+    assert_eq!(a.len(), 9);
+    let a: fragment_copies::ArrayCheckedCopy = [0; 9];
+    assert_eq!(a.len(), 9);
+    let a: fragment_copies::ArrayCheckedAfterPassCopy = [0; 9];
+    assert_eq!(a.len(), 9);
 }

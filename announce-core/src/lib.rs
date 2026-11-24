@@ -66,8 +66,9 @@ pub use transform::macro_entry::signature_only_macro;
 /// call of the first check, with the query that asks every check which
 /// attributes it owns. The last element of the query is the hidden macro
 /// `finish!` of the `announce` crate (`<crate path>::__private::finish!`), which expands to
-/// what is described above. See the [`check`] module
-/// for the protocol.
+/// what is described above. The item in the query has the parentheses that the groups of the
+/// fragments of a `macro_rules!` stand for (`&'static (dyn A + B)`), as the checks cannot pass
+/// the groups on. See the [`check`] module for the protocol.
 ///
 /// A returned error is a syntax or type-context error of the same kind as
 /// `#[announce]` reports. Here it comes back as a `compile_error!` invocation
@@ -112,6 +113,13 @@ pub fn try_announce(attr: TokenStream, item: TokenStream) -> syn::Result<TokenSt
     let out = if opts.checks.is_empty() {
         announce_now(&opts, &attr, item, random, &OwnedAttrs::new(), &head)
     } else {
+        // The checks read the item from the tokens of the query and forward them, which loses
+        // the groups of the fragments of a `macro_rules!` that made it (the rest of the
+        // announcement, that makes the item again from what `finish` reads, cannot have
+        // them), so the item has the parentheses they stand for when it starts the query.
+        // Whether the attributes that follow `#[announce]` expand or not does not matter: the
+        // item goes the same way, with the runner (see `runner`) or not, after `finish`.
+        let item = generate::parenthesized(&item).unwrap_or(item);
         check::finish::query(&opts, &attr, &item, random, &opts.checks)
     };
     t.step("emit");
@@ -550,6 +558,70 @@ mod tests {
             "{}",
             out
         );
+    }
+
+    /// `pub type N = (&'static «dyn A + B», [u8; «1 + 2» * 3]);` as a `macro_rules!` makes it
+    /// (the groups without delimiters are between `«` and `»`), after the attributes `attrs`.
+    fn item_with_fragments(attrs: &str) -> TokenStream {
+        use proc_macro2::{Delimiter, Group, TokenTree};
+        let fragment = |tokens: &str| TokenTree::Group(Group::new(Delimiter::None, ts(tokens)));
+        let mut tuple = ts("&'static");
+        tuple.extend([fragment("dyn A + B")]);
+        let mut array = ts("u8;");
+        array.extend([fragment("1 + 2")]);
+        array.extend(ts("* 3"));
+        tuple.extend(ts(","));
+        tuple.extend([TokenTree::Group(Group::new(Delimiter::Bracket, array))]);
+        let mut item = ts(&format!("{} pub type N =", attrs));
+        item.extend([TokenTree::Group(Group::new(Delimiter::Parenthesis, tuple))]);
+        item.extend(ts(";"));
+        item
+    }
+
+    fn has_invisible_group(t: &TokenStream) -> bool {
+        use proc_macro2::{Delimiter, TokenTree};
+        t.clone().into_iter().any(|t| match t {
+            TokenTree::Group(g) => {
+                g.delimiter() == Delimiter::None || has_invisible_group(&g.stream())
+            }
+            _ => false,
+        })
+    }
+
+    #[test]
+    fn the_query_carries_the_item_with_the_parentheses_of_its_fragments() {
+        // The checks read the item from the tokens of the query and forward them, which loses a
+        // group without delimiters. So the parentheses that it stands for are made before the
+        // query is sent, for a trait object and an operand: with nothing after `#[announce]`,
+        // and with attributes that can expand (those go the same way: the runner comes after
+        // `finish`).
+        for attrs in ["", "#[x]", "#[x] #[y]"] {
+            let item = item_with_fragments(attrs);
+            let out = announce(ts("crate = ::l::announce, a::check"), item.clone());
+            assert!(!has_invisible_group(&out), "{}", out);
+            let out = norm(&out);
+            assert!(
+                out.ends_with(&format!(
+                    "{}pubtypeN=(&'static(dynA+B),[u8;(1+2)*3]);}}]}}}}",
+                    attrs.replace(' ', "")
+                )),
+                "{}",
+                out
+            );
+            // Without checks nothing changes: the item is passed on as a whole, with its groups
+            // (the trampoline is made from the item, or by the runner, which keeps them).
+            let out = announce(ts("crate = ::l::announce"), item);
+            assert!(has_invisible_group(&out), "{}", out);
+        }
+        // A group that needs no parentheses, and an item without groups, are passed as they
+        // were: the same tokens, not the printed tree (the groups stay).
+        use proc_macro2::{Delimiter, Group, TokenTree};
+        let mut fields = ts("pub a:");
+        fields.extend([TokenTree::Group(Group::new(Delimiter::None, ts("u8")))]);
+        let mut item = ts("pub struct S");
+        item.extend([TokenTree::Group(Group::new(Delimiter::Brace, fields))]);
+        let out = announce(ts("crate = ::l::announce, a::check"), item);
+        assert!(has_invisible_group(&out), "{}", out);
     }
 
     // ---- several announcements of one item (see `runner`) --------------------------

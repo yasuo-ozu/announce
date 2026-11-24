@@ -3777,8 +3777,9 @@ pub mod defs {
         // pieces to put its own attribute in, and has to keep the group, or
         // `&'static dyn Any + Send` is an error ("ambiguous `+`"); so does the copy that a
         // callback makes (`tests/runner.rs`). The paths are absolute: a type alias takes no
-        // `repeater`, so a relative type in it is an error. An announcement with a check is not
-        // here: the check rebuilds the item from tokens, and the group is lost.
+        // `repeater`, so a relative type in it is an error. An announcement with a check is
+        // here as well: `#[announce]` hands the item to the check as tokens that the checks
+        // forward, which loses a group, so it makes the parentheses first.
 
         /// `#[announce]`, an attribute that can expand (the runner takes the path), and a
         /// type in a fragment.
@@ -3840,6 +3841,82 @@ pub mod defs {
         );
         alias_plain!(FragmentPlain, dyn ::core::any::Any + ::core::marker::Send);
         alias_in_item!(FragmentInItem, dyn ::core::any::Any + ::core::marker::Send);
+
+        /// A check, and nothing after `#[announce]`: the query of the checks carries the item.
+        macro_rules! alias_checked {
+            ($n:ident, $t:ty) => {
+                #[announce(lib_check)]
+                pub type $n = &'static $t;
+            };
+        }
+
+        /// A check, and an attribute that can expand: the item comes back from the query with
+        /// the runner, which makes the trampoline.
+        macro_rules! alias_checked_after_pass {
+            ($n:ident, $t:ty) => {
+                #[announce(lib_check)]
+                #[passthrough]
+                pub type $n = &'static $t;
+            };
+        }
+
+        /// The same when the check is on the second announcement, below the attribute that
+        /// puts the runner on the item and the one that can expand.
+        macro_rules! alias_checked_below_pass {
+            ($n:ident, $t:ty) => {
+                #[announce(meta = runner::a)]
+                #[passthrough]
+                #[announce(lib_check)]
+                pub type $n = &'static $t;
+            };
+        }
+
+        /// An expression that is an operand: `$e * 3` is `(1 + 2) * 3`.
+        macro_rules! array_checked {
+            ($n:ident, $e:expr) => {
+                #[announce(lib_check)]
+                pub type $n = [u8; $e * 3];
+            };
+        }
+
+        macro_rules! array_checked_after_pass {
+            ($n:ident, $e:expr) => {
+                #[announce(lib_check)]
+                #[passthrough]
+                pub type $n = [u8; $e * 3];
+            };
+        }
+
+        /// The attribute is outside the fragment of the whole item (`$i:item`), which holds the
+        /// one of the type. The macro gets the item as one group without delimiters, which has
+        /// the group of the type in it.
+        macro_rules! alias_checked_whole_item {
+            ($n:ident, $t:ty) => {
+                alias_checked_whole_item! {
+                    pub type $n = &'static $t;
+                }
+            };
+            ($i:item) => {
+                #[announce(lib_check)]
+                $i
+            };
+        }
+
+        alias_checked_whole_item!(
+            FragmentCheckedWholeItem,
+            dyn ::core::any::Any + ::core::marker::Send
+        );
+        alias_checked!(FragmentChecked, dyn ::core::any::Any + ::core::marker::Send);
+        alias_checked_after_pass!(
+            FragmentCheckedAfterPass,
+            dyn ::core::any::Any + ::core::marker::Send
+        );
+        alias_checked_below_pass!(
+            FragmentCheckedBelowPass,
+            dyn ::core::any::Any + ::core::marker::Send
+        );
+        array_checked!(ArrayChecked, 1 + 2);
+        array_checked_after_pass!(ArrayCheckedAfterPass, 1 + 2);
     }
     pub mod wire {
         //! The definitions behind the wire format example in the docs of

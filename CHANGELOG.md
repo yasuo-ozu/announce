@@ -40,11 +40,11 @@
 - A check or `meta = ..` entry with the bare name `mock`, `type_leak` or `attrs` is an error at the
   name: announce writes those elements in `META`, and its readers take them for its own. Write a
   path, such as `my_lib::mock`.
-- An item made by a `macro_rules!` that has another attribute after `#[announce]` keeps the
-  invisible groups of its fragments, so `&'static $t` with `$t` = `dyn A + B` no longer fails with
-  "ambiguous `+`". The copies that callbacks get have parentheses for such a trait object and for an
-  operand (`$e * 3` with `$e` = `1 + 2`), and for no other type. An announcement with a check still
-  loses the groups.
+- An item made by a `macro_rules!` keeps the invisible groups of its fragments, with a check or
+  with another attribute after `#[announce]`, so `&'static $t` with `$t` = `dyn A + B` no longer
+  fails with "ambiguous `+`". The copies that callbacks get, and the item that goes through the
+  checks, have parentheses for such a trait object and for an operand (`$e * 3` with `$e` =
+  `1 + 2`), and for no other type.
 - Breaking: announce builds on the `fast-path` API of type-leak (the unreleased 0.9.0 of its
   `fast-path` branch), and `announce::type_leak` is that crate. It is a path dependency on
   `../type-leak` for now: announce cannot be published until type-leak is released. Its errors
