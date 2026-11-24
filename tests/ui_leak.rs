@@ -6,7 +6,8 @@
 //! table reports them (`leak_at_the_consumer`). A const generic of a type that is not a primitive
 //! is one of them: the type that uses it is no entry (`leak_errors`, `leak_unsupported`,
 //! `leak_at_the_consumer`). An entry that names `Self` has an impl, and compiles
-//! (`leak_not_carried`, `prelude_assoc`).
+//! (`leak_not_carried`, `prelude_assoc`), unless the item is a `mock`: it is not emitted, so
+//! the impl would name an item that is not there (`mock_self`).
 
 use subcrate::subcrate;
 
@@ -533,6 +534,117 @@ pub mod repeater_required {
     // Std prelude names count as relative.
     #[announce::announce]
     pub type Prelude = Vec<u8>;
+}
+
+// A `mock` is not emitted, so a `repeater` cannot carry a type that names `Self`: the impl of that
+// entry is for the item, or writes its type for `Self`, and the item is not there. It is an error
+// at the definition, at each such type (once for the same text), for a `pub` struct, a struct that
+// is not `pub`, an enum and a trait. The types that need no `Self` are carried as for any item
+// (`Fine*`), and so is an absolute type that names `Self`, which is no entry.
+#[subcrate(
+    ::announce,
+    should_error = "a `mock` with a `repeater` cannot carry a type that names `Self`, because the mock is not emitted: write this type with an absolute path: `UiOne<Self>`",
+    should_spanned = "UiOne<Self>",
+    should_error = "a `mock` with a `repeater` cannot carry a type that names `Self`, because the mock is not emitted: write this type with an absolute path: `UiTwo<Self>`",
+    should_spanned = "UiTwo<Self>",
+    should_error = "a `mock` with a `repeater` cannot carry a type that names `Self`, because the mock is not emitted: write this type with an absolute path: `UiThree<Self>`",
+    should_spanned = "UiThree<Self>",
+    should_error = "a `mock` with a `repeater` cannot carry a type that names `Self`, because the mock is not emitted: write this type with an absolute path: `UiFour<Self>`",
+    should_spanned = "UiFour<Self>",
+    should_error = "a `mock` with a `repeater` cannot carry a type that names `Self`, because the mock is not emitted: write this type with an absolute path: `UiFive<Self::Out>`",
+    should_spanned = "UiFive<Self::Out>",
+    should_error = "a `mock` with a `repeater` cannot carry a type that names `Self`, because the mock is not emitted: write this type with an absolute path: `UiSix<Self>`",
+    should_spanned = "UiSix<Self>",
+    should_error = "a `mock` with a `repeater` cannot carry a type that names `Self`, because the mock is not emitted: write this type with an absolute path: `UiSeven<Self>`",
+    should_spanned = "UiSeven<Self>",
+    // `PubStruct`, `PrivStruct`, `Choice`, `Trait` and `Assoc` 1 each, `Two` 2.
+    should_error = "aborting due to 7 previous errors\n"
+)]
+pub mod mock_self {
+    ::announce::define_repeater!(crate::__repeater);
+    pub mod inner {
+        pub struct UiLocal;
+        pub struct UiOne<T: ?Sized>(pub ::core::marker::PhantomData<*const T>);
+        pub struct UiTwo<T: ?Sized>(pub ::core::marker::PhantomData<*const T>);
+        pub struct UiThree<T: ?Sized>(pub ::core::marker::PhantomData<*const T>);
+        pub struct UiFour<T: ?Sized>(pub ::core::marker::PhantomData<*const T>);
+        pub struct UiFive<T: ?Sized>(pub ::core::marker::PhantomData<*const T>);
+        pub struct UiSix<T: ?Sized>(pub ::core::marker::PhantomData<*const T>);
+        pub struct UiSeven<T: ?Sized>(pub ::core::marker::PhantomData<*const T>);
+    }
+
+    mod d {
+        // The mocks that fail are not compiled: the names are not used.
+        #[allow(unused_imports)]
+        use super::inner::{UiFive, UiFour, UiLocal, UiOne, UiSeven, UiSix, UiThree, UiTwo};
+
+        // The impl is for `()`, and writes the type of the item for `Self`.
+        #[announce::announce(mock = ::core::option::Option, repeater = crate::__repeater)]
+        pub struct PubStruct {
+            pub a: UiOne<Self>,
+        }
+
+        // The impl is for the item itself.
+        #[announce::announce(mock = ::core::option::Option, repeater = crate::__repeater)]
+        struct PrivStruct {
+            a: UiTwo<Self>,
+        }
+
+        #[announce::announce(mock = ::core::option::Option, repeater = crate::__repeater)]
+        pub enum Choice {
+            A(UiThree<Self>),
+            B,
+        }
+
+        // The impl is for any implementor of the trait.
+        #[announce::announce(mock = ::core::iter::Iterator, repeater = crate::__repeater)]
+        pub trait Trait {
+            fn w(&self) -> UiFour<Self>;
+        }
+
+        #[announce::announce(mock = ::core::iter::Iterator, repeater = crate::__repeater)]
+        pub trait Assoc {
+            type Out;
+            fn w(&self) -> UiFive<Self::Out>;
+        }
+
+        // One error for each type that names `Self` (`UiSix<Self>` once), not for `UiLocal` and
+        // `UiOne<u8>`, which need no `Self`.
+        #[announce::announce(mock = ::core::option::Option, repeater = crate::__repeater)]
+        pub struct Two {
+            pub a: UiLocal,
+            pub b: UiSix<Self>,
+            pub c: UiOne<u8>,
+            pub d: UiSeven<Self>,
+            pub e: UiSix<Self>,
+        }
+
+        // Fine: the entries need no `Self` (the impls are for `()`), or there is none.
+        #[announce::announce(mock = ::core::option::Option, repeater = crate::__repeater)]
+        pub struct FineStruct<T> {
+            pub a: UiLocal,
+            pub b: UiOne<T>,
+        }
+
+        #[announce::announce(mock = ::core::iter::Iterator, repeater = crate::__repeater)]
+        pub trait FineTrait {
+            type Out;
+            fn w(&self) -> UiLocal;
+            fn x(&self) -> ::core::option::Option<Self::Out>;
+        }
+
+        // An absolute type that names `Self` is no entry.
+        #[announce::announce(mock = ::core::option::Option, repeater = crate::__repeater)]
+        pub struct FineAbsolute {
+            pub a: crate::inner::UiOne<Self>,
+        }
+
+        // Without `Self`, and without a `mock`: the same as before.
+        #[announce::announce(repeater = crate::__repeater)]
+        pub struct NotAMock {
+            pub a: UiOne<Self>,
+        }
+    }
 }
 
 #[subcrate(

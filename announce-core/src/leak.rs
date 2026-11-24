@@ -32,11 +32,13 @@
 //! emitted at the definition whenever the item is analysed, with a table or without one:
 //! [`Outcome::assertions`].
 //!
-//! announce has one error of its own at the definition: an item without a `repeater` that has types
-//! that need one (a type alias takes none). The others are type-leak's, in its own words and at its
-//! own tokens. They are the errors of the `Referrer` without a `repeater`. With one, every error
-//! of type-leak is carried, a const generic of a type that is not a primitive too
-//! ([`type_leak::Reason::ConstWithoutSlot`]): none is an error at the definition.
+//! announce has two errors of its own at the definition: an item without a `repeater` that has types
+//! that need one (a type alias takes none), and a `mock` with a `repeater` that has a type that
+//! names `Self` ([`mock_self_error`]): the impl of that entry names the item, which a mock does not
+//! emit. The others are type-leak's, in its own words and at its own tokens. They are the errors of
+//! the `Referrer` without a `repeater`. With one, every error of type-leak is carried, a const
+//! generic of a type that is not a primitive too ([`type_leak::Reason::ConstWithoutSlot`]): none is
+//! an error at the definition.
 //!
 //! The repeater is the module that `define_repeater!` defines in the definer's crate
 //! ([`type_leak::repeater_definition`]): 17 traits and the macro `NAME_proj!` at the root of the
@@ -70,9 +72,9 @@
 use crate::format::TypeLeak;
 use crate::options::Options;
 use proc_macro2::{Span, TokenStream};
-use syn::{Item, ItemImpl, Path, Result};
+use syn::{Item, ItemImpl, Path, Result, Type};
 use template_quote::ToTokens;
-use type_leak::{ContextId, Projection, Referrer, Rules};
+use type_leak::{ContextId, Projection, Referrer, Rules, SelfRequirement};
 
 /// What [`table`] makes of an item: the table, and the check that goes with the definition.
 #[derive(Default)]
@@ -204,13 +206,53 @@ fn types_needing_repeater(referrer: &Referrer) -> Option<Vec<String>> {
     }
     let mut names = Vec::<String>::new();
     for (_, ty, _) in referrer.iter() {
-        // The tokens as the definer reads them.
-        let name = tidy(&ty.to_token_stream().to_string()).replace("$crate", "crate");
+        let name = as_written(ty);
         if !names.contains(&name) {
             names.push(name);
         }
     }
     Some(names)
+}
+
+/// The tokens of `ty` as the definer reads them.
+fn as_written(ty: &Type) -> String {
+    tidy(&ty.to_token_stream().to_string()).replace("$crate", "crate")
+}
+
+/// The errors of a mock with a `repeater`, one at each type (once for the same text) that needs
+/// what `Self` means, in the order of the entries; `None` if there is none.
+///
+/// A mock is not emitted, so what the impl of such an entry names does not exist at the
+/// definition: the impl is for the item itself (a struct, enum or union that is not `pub`, a
+/// trait: for any implementor of it, with the trait as the bound), or it writes the item's type
+/// for `Self` (a `pub` struct, enum or union: for `()`). The entries that need no `Self` have
+/// their impls for `()`, which are fine. So does an entry that needs `Self` of an item that is
+/// nested in the analysed code ([`SelfRequirement::Any`]): its impl is for a parameter that has
+/// the bounds of the nested item, and names none of this item.
+fn mock_self_error(referrer: &Referrer) -> Option<syn::Error> {
+    let mut seen = Vec::<String>::new();
+    let mut error: Option<syn::Error> = None;
+    for (_, ty, context) in referrer.iter() {
+        let names_item = matches!(&context.self_ty, Some(r) if !matches!(r, SelfRequirement::Any));
+        let name = as_written(ty);
+        if !names_item || seen.contains(&name) {
+            continue;
+        }
+        let new = syn::Error::new_spanned(
+            ty,
+            format!(
+                "a `mock` with a `repeater` cannot carry a type that names `Self`, because the \
+                 mock is not emitted: write this type with an absolute path: `{}`",
+                name
+            ),
+        );
+        seen.push(name);
+        match &mut error {
+            Some(error) => error.combine(new),
+            None => error = Some(new),
+        }
+    }
+    error
 }
 
 /// The one error of announce at an item without a `repeater` that has types that need one, at the
@@ -238,7 +280,8 @@ fn needs_repeater_error(item: &Item, names: &[String]) -> Result<syn::Error> {
 ///
 /// With a `repeater` the table has the impls and the META, with the errors of type-leak in it for
 /// the consumer. The impls come first (`Referrer::repeater_impls`); none can fail, and no error of
-/// type-leak is an error at the definition.
+/// type-leak is an error at the definition. A `mock` is an error if an entry needs `Self`
+/// ([`mock_self_error`]), as the mock is not emitted.
 ///
 /// Without a `repeater` nothing is carried, so the item has no table: the errors of type-leak
 /// (`Referrer::finish`, with no visit: all of them) are errors at the definition, in its own words
@@ -297,6 +340,13 @@ pub(crate) fn table(item: &Item, opts: &crate::options::Options, random: u64) ->
             };
         }
     };
+    // A mock is not emitted: an impl that names the item (or writes its type for `Self`) would
+    // not compile, and no copy could reach the type.
+    if opts.mock.is_some() {
+        if let Some(error) = mock_self_error(&referrer) {
+            return Err(error);
+        }
+    }
     let mut impls = TokenStream::new();
     for r in referrer.repeater_impls(&projection) {
         let mut imp: ItemImpl = r.into();
@@ -365,6 +415,13 @@ mod tests {
         Options {
             repeater: Some(syn::parse_quote!(crate::__repeater)),
             ..Options::default()
+        }
+    }
+
+    fn mock_with_repeater() -> Options {
+        Options {
+            mock: Some(syn::parse_quote!(::core::option::Option)),
+            ..with_repeater()
         }
     }
 
@@ -941,6 +998,140 @@ mod tests {
         let outcome = tabled(quote! { struct S { a: Local<Self> } });
         let read: TypeLeak = syn::parse2(outcome.meta).unwrap();
         assert_eq!(entries(&read).len(), 1);
+    }
+
+    /// The text of the error of a mock with a `repeater` for the type `ty`.
+    fn mock_self_text(ty: &str) -> String {
+        format!(
+            "a `mock` with a `repeater` cannot carry a type that names `Self`, because the mock is \
+             not emitted: write this type with an absolute path: `{}`",
+            ty
+        )
+    }
+
+    #[test]
+    fn a_mock_with_a_repeater_cannot_carry_a_type_that_names_self() {
+        let o = mock_with_repeater();
+        // The impl of such an entry names the item, or writes its type for `Self`, and a mock is not
+        // emitted: a struct, an enum and a union that are not `pub`, and the `pub` ones, and a trait.
+        for it in [
+            quote! { struct S { a: Wrap<Self> } },
+            quote! { pub struct S { pub a: Wrap<Self> } },
+            quote! { pub(crate) struct S(Wrap<Self>); },
+            quote! { enum E { A(Wrap<Self>) } },
+            quote! { pub enum E { A(Wrap<Self>) } },
+            quote! { union U { a: ::core::mem::ManuallyDrop<Wrap<Self>> } },
+            quote! { pub union U { a: ::core::mem::ManuallyDrop<Wrap<Self>> } },
+            quote! { trait Tr { fn w(&self) -> Wrap<Self>; } },
+            quote! { pub trait Tr { fn w(&self) -> Wrap<Self>; } },
+        ] {
+            assert_eq!(
+                errors_of_definition(it.clone(), &o),
+                [mock_self_text("Wrap<Self>")],
+                "{}",
+                it
+            );
+        }
+        // An associated type of `Self` is `Self` too.
+        assert_eq!(
+            errors_of_definition(
+                quote! { pub trait Tr { type A; fn f(&self) -> inner::G<Self::A>; } },
+                &o
+            ),
+            [mock_self_text("inner::G<Self::A>")]
+        );
+        // A generic with a bound that names `Self`: the entry is `Wrap<T>`, but its impl needs `Self`.
+        assert_eq!(
+            errors_of_definition(
+                quote! { pub struct S<T: AsRef<Self>> { pub a: Wrap<T> } },
+                &o
+            ),
+            [mock_self_text("Wrap<T>")]
+        );
+    }
+
+    #[test]
+    fn a_mock_reports_each_type_that_names_self_once_and_only_those() {
+        let o = mock_with_repeater();
+        // The types that need no `Self` are fine, and are not in the errors. One error for each of
+        // the others, in the order of the entries, once for the same text.
+        let mut errors = errors_of_definition(
+            quote! {
+                pub struct S<T> {
+                    pub a: Local,
+                    pub b: Wrap<Self>,
+                    pub c: Other<T>,
+                    pub d: Other<Self>,
+                    pub e: Wrap<Self>,
+                }
+            },
+            &o,
+        );
+        errors.sort();
+        assert_eq!(
+            errors,
+            [mock_self_text("Other<Self>"), mock_self_text("Wrap<Self>")]
+        );
+        assert_eq!(
+            errors_of_definition(
+                quote! { trait Tr { fn f(&self) -> Local; fn g(&self) -> Wrap<Self>; } },
+                &o
+            ),
+            [mock_self_text("Wrap<Self>")]
+        );
+    }
+
+    #[test]
+    fn a_mock_with_a_repeater_carries_the_types_that_need_no_self() {
+        let o = mock_with_repeater();
+        // The impls are for `()`: no table is missing, and the item is not named.
+        for it in [
+            quote! { struct S { a: Local, b: Other } },
+            quote! { pub struct S<T> { pub a: Local, pub b: Wrap<T> } },
+            quote! { enum E { A(Local), B } },
+            quote! { union U { a: ::core::mem::ManuallyDrop<Local> } },
+            quote! { pub trait Tr { type A; fn f(&self) -> Local; fn g(&self) -> Wrap<u8>; } },
+        ] {
+            let outcome = table(&item(it.clone()), &o, 42).unwrap();
+            let impls = squash(&outcome.impls);
+            assert!(impls.contains("for()"), "{}: {}", it, impls);
+            assert!(
+                !impls.contains("forS") && !impls.contains("forE"),
+                "{}",
+                impls
+            );
+            assert!(!outcome.meta.is_empty(), "{}", it);
+        }
+        // An absolute type that names `Self` is no entry at all: the copy keeps it as written.
+        for it in [
+            quote! { pub struct S { pub a: ::p::Wrap<Self>, pub b: Local } },
+            quote! { struct S { a: crate::Wrap<Self>, b: Local } },
+            quote! { pub trait Tr { fn f(&self) -> ::p::Wrap<Self>; fn g(&self) -> Local; } },
+        ] {
+            let outcome = table(&item(it.clone()), &o, 42).unwrap();
+            let impls = squash(&outcome.impls);
+            assert_eq!(impls.matches("typeType=").count(), 1, "{}: {}", it, impls);
+            assert!(impls.contains("typeType=Local;"), "{}: {}", it, impls);
+        }
+        // An item without `Self` in any entry has an empty table, as without a mock.
+        let outcome = table(&item(quote! { struct S { a: u8 } }), &o, 42).unwrap();
+        assert!(outcome.impls.is_empty() && !outcome.meta.is_empty());
+    }
+
+    #[test]
+    fn the_same_item_that_is_not_a_mock_keeps_the_impl_that_names_it() {
+        // The error is of the mock: the impl for `S` is what an item that is emitted needs.
+        let it = quote! { struct S { a: Wrap<Self> } };
+        let impls = squash(&tabled(it.clone()).impls);
+        assert!(impls.contains("forS{typeType=Wrap<Self>;}"), "{}", impls);
+        // A mock without a `repeater` has its own error, which lists the type: no new one.
+        let mock = Options {
+            mock: Some(syn::parse_quote!(::core::option::Option)),
+            ..opts()
+        };
+        let errors = errors_of_definition(it, &mock);
+        assert_eq!(errors.len(), 1, "{:?}", errors);
+        assert!(errors[0].contains("add `repeater = ..`"), "{:?}", errors);
     }
 
     #[test]

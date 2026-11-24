@@ -301,7 +301,7 @@ fn an_item_that_is_not_emitted_is_announced_like_the_others() {
     assert_eq!(meta(rows, "NotEmittedBelow"), "paths::a,paths::b");
     assert_eq!(meta(rows, "NotEmittedAbove"), "paths::b,paths::a");
     assert_eq!(meta(rows, "NotEmittedBetween"), "paths::a,paths::b");
-    // A mock is compiled in a hidden module, and nothing else is emitted.
+    // A mock is compiled in place, in a `const _` block, and nothing else is emitted.
     assert_eq!(
         meta(rows, "MockedBelow"),
         "paths::a,paths::b,mock($crate::paths::Real)"

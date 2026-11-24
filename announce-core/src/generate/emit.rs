@@ -225,7 +225,6 @@ pub(crate) fn emit(
 ) -> Result<TokenStream> {
     let item = &prep.item;
     let (ident, vis) = ident_vis(item)?;
-    let h = hex(random);
 
     // What the compiler sees: without the owned attributes, with the docs.
     let real_item = real_item(prep, opts, owned);
@@ -239,17 +238,25 @@ pub(crate) fn emit(
         let a = c.args.clone().unwrap_or_default();
         quote! { #p! { #format (#a), #checks_item } }
     });
+    // A mock is not emitted, but it is type-checked where it is written. A block is no module,
+    // so the names in it resolve as at the item (`super::`, `self::`, private items, the items
+    // of a function body), and nothing can name the item from outside. `const _` is also where
+    // an impl is no `non_local_definitions`. Nothing uses the copy (`dead_code`,
+    // `unused_imports`, `unused_variables`), it is unreachable by design (`unreachable_pub`),
+    // and the name is the item's (`non_camel_case_types`, as a mock of std names it).
     let mock_copy = opts.mock.as_ref().map(|_| {
-        let m = Ident::new(&format!("__announce_mock_{}", h), Span::call_site());
         let compiled = compiled(prep);
         quote! {
-            #[doc(hidden)]
-            #[allow(dead_code, non_camel_case_types, unused_imports, unused_variables)]
-            mod #m {
-                #[allow(unused_imports)]
-                use super::*;
+            #[allow(
+                dead_code,
+                non_camel_case_types,
+                unreachable_pub,
+                unused_imports,
+                unused_variables
+            )]
+            const _: () = {
                 #compiled
-            }
+            };
         }
     });
     t.step("views");
@@ -321,7 +328,7 @@ mod tests {
     /// checks get the item with those attributes, since callbacks and checks read
     /// them. The copies that rustc compiles lose them: the real item (which this
     /// emits, instead of `#[announce]`, whenever there is anything to remove) and
-    /// the hidden copy of a `mock`.
+    /// the copy of a `mock`.
     ///
     /// The payload and the checks also lose the string doc attributes, unless
     /// `opts.docs` is set; they get the same item. The copies that rustc compiles
@@ -629,22 +636,21 @@ mod tests {
     #[test]
     fn owned_attributes_are_not_in_the_copies_that_rustc_compiles() {
         let item = quote! { pub trait T { #[my_lib(m)] fn f(&self); } };
-        // A mock: its hidden copy is compiled, so it has none; the payload does.
+        // A mock: its copy in the `const _` block is compiled, so it has none; the payload does.
         let out = generate_for(
             "crate = ::l::announce, mock = a::T",
             &["my_lib"],
             item.clone(),
         );
-        let hidden = out.split("modsuper").next().unwrap().to_string();
         assert!(
-            out.contains("mod__announce_mock_0000000000000003{"),
+            out.contains("const_:()={pubtraitT{fnf(&self);}};"),
             "{}",
             out
         );
+        assert!(!out.contains("__announce_mock"), "{}", out);
+        assert!(!out.contains("usesuper"), "{}", out);
         assert!(!out.starts_with("pubtrait"), "{}", out);
-        let copy = out.split("usesuper::*;").nth(1).unwrap();
-        assert!(copy.starts_with("pubtraitT{fnf(&self);}}"), "{}", copy);
-        assert!(out.contains("mock(a::T)"), "{}", hidden);
+        assert!(out.contains("mock(a::T)"), "{}", out);
         assert!(
             out.contains("=>[attrs(my_lib),mock(a::T)]{pubtraitT{#[my_lib(m)]fnf(&self);}}"),
             "{}",
@@ -683,17 +689,17 @@ mod tests {
                 pub a: u8,
             }
         };
-        // A mock: the hidden copy that rustc compiles keeps its docs, the
+        // A mock: the copy in the `const _` block that rustc compiles keeps its docs, the
         // payload and the check do not.
         let out = generate_for(
             "crate = ::l::announce, mock = a::S, c::check",
             &[],
             item.clone(),
         );
-        let copy = out.split("usesuper::*;").nth(1).unwrap();
+        let copy = out.split("unused_variables)]const_:()={").nth(1).unwrap();
         assert!(
             copy.starts_with(
-                "#[doc=\"theitem\"]#[my_lib(item)]pubstructS{#[doc=\"afield\"]puba:u8,}}"
+                "#[doc=\"theitem\"]#[my_lib(item)]pubstructS{#[doc=\"afield\"]puba:u8,}};"
             ),
             "{}",
             copy

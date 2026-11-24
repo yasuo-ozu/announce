@@ -193,6 +193,12 @@
   `name_the_attribute_step_of_Tr_<hex>`. A trampoline has one such name, so two of these steps
   of `Tr!` in one module collide, and rustc's error (E0428) now shows the name, which says what
   to do: give each step a name. A list that `announce::format` builds names its steps itself.
+- A `mock` is compiled in place, in an anonymous `const _` block, instead of in a hidden module
+  with `use super::*`. Its names now resolve as at the item: `super::`, `self::`, private items
+  and the local items of a function body work. Nothing can name the mock, as before.
+- A `mock` with a `repeater` that carries a relative type naming `Self` (`Wrap<Self>`) is an
+  error at that type. The impl of such a type names the item, which a mock does not emit, so it
+  did not compile. Write the type with an absolute path (`crate::Wrap<Self>`).
 
 ### Removed
 

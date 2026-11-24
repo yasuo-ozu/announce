@@ -61,8 +61,12 @@
 ///   also listed in `META`. See
 ///   [Checks and attributes of your own](#checks-and-attributes-of-your-own).
 /// - `mock = path`: the item stands in for the item at `path`. `announce-std` uses this
-///   for std items. The item is kept in a hidden module, so it is still type-checked.
-///   `META` gets `mock(path)`.
+///   for std items. The item is not emitted. It is compiled in place, in an anonymous
+///   `const _` block, so it is still type-checked, and its names resolve as written (`super::`,
+///   private items, the local items of a function body), but nothing can name it. `META` gets
+///   `mock(path)`. With a `repeater`, a relative type that names `Self` is an error, because
+///   the item that its impl names is not emitted: write it with an absolute path (see
+///   [Relative types](#relative-types-repeater)).
 /// - `repeater = crate::__repeater`: lets the item use types that do not resolve in other
 ///   crates. It names a module that [`define_repeater!`] defines. See
 ///   [Type context](#type-context).
@@ -254,9 +258,10 @@
 /// item. It is for `()`. For a type that names `Self`, it depends on the item. For a `pub`
 /// struct, enum or union, the impl is for `()` too, and writes the item's type for `Self`. For
 /// another struct, enum or union, it is for the item itself. For a trait, it is for any
-/// implementor of the trait. With a `repeater`, `META` always has one
-/// more element, `type_leak(..)`, with errors in it or without. Without a `repeater` it has none. A
-/// callback reads it with `announce::format::Entry::type_leak`. Its format is in
+/// implementor of the trait. (A `mock` is not emitted, so a type that names `Self` is an error
+/// there: see [Errors at the definition](#errors-at-the-definition).) With a `repeater`, `META`
+/// always has one more element, `type_leak(..)`, with errors in it or without. Without a
+/// `repeater` it has none. A callback reads it with `announce::format::Entry::type_leak`. Its format is in
 /// [`announce::format::TypeLeak`]. `Entry::item_resolved` rewrites each relative type in the
 /// item to a call of the macro of the repeater, `$crate::__repeater_proj!(..)`. The macro expands
 /// to `<HOST as $crate::__repeater::RepeaterN<ARGS, KEY>>::Type`. That resolves in any crate,
@@ -324,6 +329,11 @@
 /// - With a `repeater`, a relative type that is not `pub` is rustc's error E0446 at the type in
 ///   the item, not announce's: the impl of the repeater is `pub`. Make the type `pub` (see
 ///   [Relative types](#relative-types-repeater)).
+/// - With `mock` and a `repeater`, a relative type that names `Self` (`Wrap<Self>`,
+///   `Wrap<Self::Item>`) gets one error, at the type: the mock is not emitted, and the impl of
+///   that type is for the item, or writes its type. Write the type with an absolute path
+///   (`crate::Wrap<Self>`, which is no entry). The types that need no `Self` are carried as for
+///   any item.
 ///
 /// ## What is not checked
 ///

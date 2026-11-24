@@ -2908,7 +2908,7 @@ pub mod defs {
             }
         }
 
-        /// A mock: its hidden copy is compiled too, and must not have the attributes.
+        /// A mock: its copy in the `const _` block is compiled too, and must not have the attributes.
         pub mod mocks {
             use super::announce;
 
@@ -3256,7 +3256,7 @@ pub mod defs {
         #[passthrough]
         pub trait NotEmittedBetween {}
 
-        /// A mock is compiled in a hidden module, and the item is not emitted.
+        /// A mock is compiled in place, in a `const _` block, and the item is not emitted.
         pub trait Real {
             fn f(&self) -> u8;
         }
@@ -4209,10 +4209,249 @@ pub mod defs {
 
         pub struct Local;
 
-        /// A mock whose copy refers to a local type (resolved via `use super::*`).
+        /// A mock whose copy refers to a local type (it resolves as at the item).
         #[announce(mock = crate::mocks::RealTrait)]
         pub trait RealTrait {
             fn f(&self) -> crate::mocks::Local;
+        }
+    }
+
+    /// A mock is compiled in place, in a `const _` block, so the names in it resolve as at the
+    /// item (`super::`, private items, the local items of a function body), and nothing can name
+    /// it. `tests/mock_in_place.rs` reads the trampolines. The module denies the warnings that
+    /// the copy could cause, and it has one mock of each kind of item, in a nested module, in a
+    /// `#[no_implicit_prelude]` module and in a function body: the crate does not compile
+    /// otherwise.
+    // The lints that a toolchain of the MSRV does not know: the `allow` comes first, or the
+    // `deny` of an unknown lint is an error.
+    #[allow(unknown_lints)]
+    #[deny(
+        warnings,
+        unused,
+        dead_code,
+        missing_docs,
+        unreachable_pub,
+        non_local_definitions,
+        nonstandard_style,
+        single_use_lifetimes,
+        unused_qualifications
+    )]
+    pub mod mock_in_place {
+        use super::announce;
+
+        /// The repeater has no docs of its own.
+        #[allow(missing_docs)]
+        pub mod repeater {
+            ::announce::define_repeater!(crate::mock_in_place::repeater::__mock_repeater);
+        }
+
+        /// What the mocks of the nested modules name as `super::Outer`.
+        #[derive(Clone)]
+        pub struct Outer;
+
+        /// Mocks in a nested module, with a `repeater`: `super::Outer` is a relative type, and
+        /// it is `Outer` of the module above. The copy has the same module as the item.
+        pub mod nested {
+            use super::announce;
+
+            /// A `pub` struct.
+            #[announce(
+                mock = ::core::option::Option,
+                repeater = crate::mock_in_place::repeater::__mock_repeater
+            )]
+            pub struct Struct {
+                pub a: super::Outer,
+                pub b: u8,
+            }
+
+            /// A name that is not camel case, as a mock of a primitive type or of std has.
+            #[announce(mock = ::core::primitive::u8)]
+            pub struct lower_case {
+                pub a: u8,
+            }
+
+            /// A private enum: nothing uses it or its variants. Its trampoline is private too.
+            #[announce(
+                mock = ::core::option::Option,
+                repeater = crate::mock_in_place::repeater::__mock_repeater
+            )]
+            enum Private {
+                A(super::Outer),
+                B,
+            }
+
+            #[announce(
+                mock = ::core::option::Option,
+                repeater = crate::mock_in_place::repeater::__mock_repeater
+            )]
+            pub enum Enum {
+                A(super::Outer),
+                B,
+            }
+
+            #[announce(
+                mock = ::core::option::Option,
+                repeater = crate::mock_in_place::repeater::__mock_repeater
+            )]
+            pub union Union {
+                pub a: ::core::mem::ManuallyDrop<super::Outer>,
+                pub b: u8,
+            }
+
+            /// A trait with a provided method, whose parameter is not used.
+            #[announce(
+                mock = ::core::iter::Iterator,
+                repeater = crate::mock_in_place::repeater::__mock_repeater
+            )]
+            pub trait Trait {
+                fn f(&self) -> super::Outer;
+                fn g(&self, unused: u8) {}
+            }
+
+            /// A type alias takes no `repeater`: it names `Outer` by its absolute path.
+            #[announce(mock = ::core::option::Option)]
+            pub type Alias = ::core::option::Option<crate::mock_in_place::Outer>;
+
+            /// An inline module: `super::super` in it is the module above this one, as it would be
+            /// for the item.
+            #[announce(mock = ::core::option)]
+            pub mod inline {
+                // Not used.
+                use super::super::Outer;
+                use ::core::fmt::Debug;
+
+                /// What the module has.
+                pub struct In(pub Outer);
+
+                impl In {
+                    /// Not used.
+                    pub fn outer(&self) -> &Outer {
+                        &self.0
+                    }
+                }
+            }
+        }
+
+        /// In a `#[no_implicit_prelude]` module: the copy needs no prelude, and it is no module.
+        #[no_implicit_prelude]
+        pub mod bare {
+            /// What the mocks of this module name.
+            pub struct Local;
+
+            /// A `pub` struct.
+            #[::announce::announce(
+                mock = ::core::option::Option,
+                repeater = crate::mock_in_place::repeater::__mock_repeater
+            )]
+            pub struct Struct {
+                pub a: Local,
+                pub b: ::core::primitive::u8,
+            }
+
+            #[::announce::announce(
+                mock = ::core::option::Option,
+                repeater = crate::mock_in_place::repeater::__mock_repeater
+            )]
+            pub enum Enum {
+                A(super::Outer),
+                B,
+            }
+
+            #[::announce::announce(
+                mock = ::core::option::Option,
+                repeater = crate::mock_in_place::repeater::__mock_repeater
+            )]
+            pub union Union {
+                pub a: ::core::mem::ManuallyDrop<super::Outer>,
+                pub b: ::core::primitive::u8,
+            }
+
+            #[::announce::announce(
+                mock = ::core::iter::Iterator,
+                repeater = crate::mock_in_place::repeater::__mock_repeater
+            )]
+            pub trait Trait {
+                fn f(&self) -> Local;
+            }
+
+            #[::announce::announce(mock = ::core::option::Option)]
+            pub type Alias = ::core::option::Option<crate::mock_in_place::Outer>;
+
+            #[::announce::announce(mock = ::core::option)]
+            pub mod inline {
+                pub struct In(pub super::Local);
+            }
+        }
+
+        /// A function body: the mock names a `pub` struct of the body. It is announced where it
+        /// is written, so the trampoline is called there. (The impls of the table are not
+        /// the copy of the mock: in a function body they are `non_local_definitions`, as for
+        /// any item with a `repeater` there.)
+        #[allow(non_local_definitions)]
+        pub fn in_a_fn() -> &'static [(&'static str, &'static str, &'static str)] {
+            /// The type of the mock, in the body.
+            pub struct InFn;
+
+            #[announce(
+                mock = ::core::option::Option,
+                repeater = crate::mock_in_place::repeater::__mock_repeater
+            )]
+            pub struct Struct {
+                pub a: InFn,
+            }
+
+            #[announce(
+                mock = ::core::iter::Iterator,
+                repeater = crate::mock_in_place::repeater::__mock_repeater
+            )]
+            pub trait Trait {
+                fn f(&self) -> InFn;
+            }
+
+            #[announce(mock = ::core::option::Option)]
+            pub type Alias = ::core::option::Option<u8>;
+
+            /// An impl in the copy of a module of a function body: it is local to the block.
+            #[announce(mock = ::core::option)]
+            pub mod inline {
+                /// What the module has.
+                #[derive(Clone)]
+                pub struct In;
+
+                impl In {
+                    /// Not used.
+                    pub fn f(&self) {}
+                }
+            }
+
+            Struct! { [Struct!, Trait!, Alias!, inline!, ::announce_test_derive::summary!] ALL }
+            ALL
+        }
+
+        /// Mocks that carry a type that needs no `Self` (the impl is for `()`), also with a
+        /// generic of the item.
+        pub mod no_self {
+            use super::announce;
+
+            #[announce(
+                mock = ::core::option::Option,
+                repeater = crate::mock_in_place::repeater::__mock_repeater
+            )]
+            pub struct Generic<T> {
+                pub a: super::Outer,
+                pub b: ::core::option::Option<T>,
+                pub c: [u8; 2],
+            }
+
+            #[announce(
+                mock = ::core::iter::Iterator,
+                repeater = crate::mock_in_place::repeater::__mock_repeater
+            )]
+            pub trait Trait {
+                type Out;
+                fn f(&self) -> super::Outer;
+                fn g(&self) -> ::core::option::Option<Self::Out>;
+            }
         }
     }
 
