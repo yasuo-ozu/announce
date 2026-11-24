@@ -107,16 +107,23 @@ impl Entry {
         syn::parse2(m.to_token_stream()).map(Some)
     }
 
-    /// The item as a callback emits it: with a table ([`type_leak`](Self::type_leak)) the item
-    /// with its entries written through the repeater, or an error if the table has errors of
-    /// type-leak that remain; without a table, the item as written.
+    /// The item as a callback emits it: without the attributes that the checks own
+    /// ([`item_without_owned_attrs`](Self::item_without_owned_attrs)), and with a table
+    /// ([`type_leak`](Self::type_leak)) with its entries written through the repeater, or an
+    /// error if the table has errors of type-leak that remain; without a table, the item as
+    /// written.
+    ///
+    /// A callback that needs the owned attributes reads them first, from [`item`](Self::item)
+    /// with [`owned_attrs`](Self::owned_attrs) and [`OwnedAttrs::find`].
     ///
     /// Each such type is a call of the macro of the repeater module (`NAME_proj!`), which expands
-    /// to `<HOST as REPEATER::RepeaterN<..>>::Type`. For a type that names `Self`, `HOST` is
-    /// `Self`, which holds where `Self` is the type that the definer's impl is for (the
-    /// definer's own struct, enum or union, or an implementor of its trait). A copy that is
-    /// another type, as one in another crate is, writes the definer's type instead: type-leak's
-    /// `Visitor::with_self` on the table.
+    /// to `<HOST as REPEATER::RepeaterN<..>>::Type`. `HOST` is `()` for a type that does not name
+    /// `Self`, and for one that names it in a `pub` struct, enum or union: that impl is for `()`
+    /// and writes the item's type for `Self`. Otherwise (a trait, or a struct, enum or union
+    /// that is not `pub`) `HOST` is `Self`, which holds where `Self` is the type that the
+    /// definer's impl is for. A copy that is another type, as one in another crate is, writes the
+    /// definer's type instead: type-leak's `Visitor::with_self` on the table. A `pub` struct,
+    /// enum or union needs it only for a bound that names `Self`.
     ///
     /// The errors are those that the copy writes: it visits a copy of the item, then ends with
     /// type-leak's `Referrer::finish`.
@@ -141,7 +148,7 @@ impl Entry {
     /// # Ok::<(), syn::Error>(())
     /// ```
     pub fn item_resolved(&self) -> Result<syn::Item> {
-        let mut item = self.item()?;
+        let mut item = self.item_without_owned_attrs()?;
         if let Some(table) = self.type_leak()? {
             table.resolve_into(&mut item)?;
         }
@@ -273,14 +280,16 @@ impl Entry {
     ///
     /// A callback that emits the item itself must remove them first, because rustc
     /// rejects an attribute that no macro declares. Use
-    /// [`item_without_owned_attrs`](Self::item_without_owned_attrs).
+    /// [`item_resolved`](Self::item_resolved), which also writes the types through the
+    /// repeater, or [`item_without_owned_attrs`](Self::item_without_owned_attrs).
     pub fn owned_attrs(&self) -> OwnedAttrs {
         owned_from_metas(&self.meta)
     }
 
     /// The payload parsed as an item, without the owned attributes: the item as the
     /// definer emitted it. The same as [`item`](Self::item) when the definition has
-    /// no owned attributes.
+    /// no owned attributes. The types are as written: [`item_resolved`](Self::item_resolved)
+    /// does this and writes them through the repeater.
     pub fn item_without_owned_attrs(&self) -> Result<syn::Item> {
         let mut item = self.item()?;
         self.owned_attrs().strip(&mut item)?;
@@ -343,6 +352,46 @@ mod tests {
         // `attrs` is found by its exact name, not as the last segment of a path.
         let input: Input = syn::parse_quote! { [cb!] a::F! => [lib::attrs(x)] { struct F; } };
         assert!(input.entries[0].owned_attrs().is_empty());
+    }
+
+    #[test]
+    fn item_resolved_is_the_item_without_the_owned_attributes() {
+        // Without a table it is `item_without_owned_attrs`; `item` keeps the attributes, for a
+        // callback that reads them.
+        let input: Input = syn::parse_quote! {
+            [cb!] a::S! => [attrs(my_lib)] {
+                #[my_lib(on_item)] #[derive(Debug)]
+                pub struct S { #[my_lib(skip)] pub a: u8, pub b: Local }
+            }
+        };
+        let entry = &input.entries[0];
+        let resolved = s(entry.item_resolved().unwrap());
+        assert_eq!(resolved, s(entry.item_without_owned_attrs().unwrap()));
+        assert_eq!(resolved, "#[derive(Debug)]pubstructS{puba:u8,pubb:Local}");
+        assert_eq!(entry.owned_attrs().find(&entry.item().unwrap()).len(), 2);
+
+        // With a table: the types go through the repeater, and the attributes are gone too.
+        let meta = {
+            let mut leaker = type_leak::Leaker::new();
+            let item: syn::ItemStruct = syn::parse_quote! { pub struct S { a: u8, b: Local } };
+            let context = leaker.intern_struct(&item);
+            let projection = type_leak::Projection::new(syn::parse_quote!(crate::__repeater), 7);
+            TypeLeak::new(projection, context, leaker.into_referrer()).meta()
+        };
+        let input: Input = syn::parse_quote! {
+            [cb!] a::S! => [attrs(my_lib), #meta] {
+                #[my_lib(on_item)] #[derive(Debug)]
+                pub struct S { #[my_lib(skip)] pub a: u8, pub b: Local }
+            }
+        };
+        let resolved = s(input.entries[0].item_resolved().unwrap());
+        assert!(!resolved.contains("my_lib"), "{}", resolved);
+        assert!(
+            resolved.starts_with("#[derive(Debug)]pubstructS"),
+            "{}",
+            resolved
+        );
+        assert!(!resolved.contains("b:Local"), "{}", resolved);
     }
 
     #[test]

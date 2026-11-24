@@ -18,9 +18,10 @@
 //! - Resolve relative types:
 //!   [`Entry::type_leak`] reads the [`TypeLeak`] table of a definition announced with
 //!   `repeater = ..`, which carries the errors of type-leak too (without a `repeater` the
-//!   definition has none: `#[announce]` reports them there). [`Entry::item_resolved`] rewrites an
-//!   item so that its types resolve in any crate, and reports the errors that the copy writes. To
-//!   accept some first, use type-leak's API on the table's [`referrer`](TypeLeak::referrer).
+//!   definition has none: `#[announce]` reports them there). [`Entry::item_resolved`] gives the
+//!   item as a callback emits it: without the owned attributes, its types resolve in any crate,
+//!   and it reports the errors that the copy writes. To accept some first, use type-leak's API on
+//!   the table's [`referrer`](TypeLeak::referrer).
 //! - Require the module of the definition: [`TypeLeak::resolve`] visits an item and returns the
 //!   errors of its `type_leak(..)`, whose parts stay as written. [`Entry::same_context_check`]
 //!   makes the check that compiles only where the call is in the module of the definition.

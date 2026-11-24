@@ -51,7 +51,8 @@ use type_leak::{ContextId, Projection, Referrer};
 ///
 /// `referrer` is the `type_leak::Referrer` of the item in type-leak's own token format. It is
 /// opaque to announce: do not parse it yourself. A version of type-leak with another
-/// [format version](Referrer::FORMAT_VERSION) is an error. `context` is the top-level
+/// [format version](Referrer::FORMAT_VERSION) is an error that says by which `announce` the
+/// definition was announced (the format of `announce` 0.2 is 14). `context` is the top-level
 /// `ContextId` of the item in it, where a callback rewrites the item. The element is there for
 /// every definition with `repeater = ..`, with errors in the `referrer` or without. A definition
 /// without a `repeater` has no such element. Other keys are ignored when reading with
@@ -192,6 +193,7 @@ impl Parse for TypeLeak {
                 "referrer" => {
                     let content;
                     syn::bracketed!(content in input);
+                    check_format(&content)?;
                     referrer = Some(content.parse::<Referrer>()?);
                     if !content.is_empty() {
                         return Err(content.error("unexpected tokens after the referrer"));
@@ -201,16 +203,24 @@ impl Parse for TypeLeak {
             }
             Ok(true)
         })?;
-        let old = || {
-            Error::new(
-                name.span(),
-                "announce: the `type_leak(..)` META has no `context` and `referrer`: the \
-                 definition was announced by an older `announce`, whose output this version \
-                 cannot read",
-            )
+        let (context, referrer) = match (context, referrer) {
+            (Some(context), Some(referrer)) => (context, referrer),
+            (context, referrer) => {
+                let lacks = match (context.is_some(), referrer.is_some()) {
+                    (false, true) => "`context`",
+                    (true, false) => "`referrer`",
+                    _ => "`context` and `referrer`",
+                };
+                return Err(Error::new(
+                    name.span(),
+                    format!(
+                        "announce: the `type_leak(..)` META has no {}: the definition was \
+                         announced by an older `announce`, whose output this version cannot read",
+                        lacks
+                    ),
+                ));
+            }
         };
-        let referrer = referrer.ok_or_else(old)?;
-        let context = context.ok_or_else(old)?;
         // `Referrer::visitor` and `complete_args` panic for a context that is not one of its own.
         if !referrer.has_context(context) {
             return Err(Error::new(
@@ -237,6 +247,44 @@ impl Parse for TypeLeak {
             Projection::new(need(repeater, &name, "repeater")?, need(id, &name, "id")?);
         Ok(TypeLeak::new(projection, context, referrer))
     }
+}
+
+/// The format of type-leak that `announce` 0.2 writes in `referrer` (type-leak 0.8).
+const FORMAT_OF_ANNOUNCE_0_2: u32 = 14;
+
+/// Fails with an error of announce if the `referrer` starts with the format tag of another version
+/// of type-leak, which is the tag of another version of `announce`: type-leak's own error says
+/// "incompatible type-leak" and never names announce. It leaves the tag for the parse of the
+/// `Referrer`, which also says what it does with a missing or an unknown tag.
+fn check_format(referrer: ParseStream) -> Result<()> {
+    let tag = match referrer.fork().parse::<Option<syn::LitStr>>() {
+        Ok(Some(tag)) => tag,
+        _ => return Ok(()),
+    };
+    let found: u32 = match tag
+        .value()
+        .strip_prefix("type-leak-format-")
+        .and_then(|number| number.parse().ok())
+    {
+        Some(found) if found != Referrer::FORMAT_VERSION => found,
+        _ => return Ok(()),
+    };
+    let by = if found == FORMAT_OF_ANNOUNCE_0_2 {
+        "`announce` 0.2"
+    } else {
+        "another version of `announce`"
+    };
+    Err(Error::new(
+        tag.span(),
+        format!(
+            "announce: the `type_leak(..)` META has the format {} of type-leak, and this version \
+             reads {}: the definition was announced by {}, whose output this version cannot \
+             read",
+            found,
+            Referrer::FORMAT_VERSION,
+            by
+        ),
+    ))
 }
 
 /// Reads the META element `name(key = value, ..)`. `value` reads the value of a key and tells
@@ -452,6 +500,74 @@ mod tests {
     }
 
     #[test]
+    fn an_old_meta_gets_an_error_that_names_what_is_missing_and_announce() {
+        let tl = table_of(&syn::parse_quote! { struct S { a: Local } });
+        let meta = format!(
+            "type_leak(repeater = ::my::__repeater, id = 7u64, context = {}, referrer = [{}])",
+            tl.context,
+            s(&tl.referrer)
+        );
+        let err = |src: &str| syn::parse_str::<TypeLeak>(src).unwrap_err().to_string();
+        // The error names the keys that are missing: one or both.
+        let message = err(&meta.replace(&format!("context = {}, ", tl.context), ""));
+        assert!(message.contains("has no `context`:"), "{}", message);
+        assert!(message.contains("older `announce`"), "{}", message);
+        let message = err(&meta.replace("referrer = [", "other = ["));
+        assert!(message.contains("has no `referrer`:"), "{}", message);
+        let message = err("type_leak(repeater = ::my::R, id = 7u64, generics = [()])");
+        assert!(
+            message.contains("has no `context` and `referrer`:"),
+            "{}",
+            message
+        );
+
+        // The META of announce 0.2.0 has all the keys, with the table in format 14 of type-leak.
+        // Reading it is an error of announce, not the one of type-leak ("incompatible type-leak").
+        let v02 = "type_leak(repeater = ::my::wire::Repeater, id = 42u64, context = 0, \
+                   referrer = [\"type-leak-format-14\" (Meters)])";
+        let message = err(v02);
+        assert!(
+            message.contains("announced by `announce` 0.2"),
+            "{}",
+            message
+        );
+        assert!(
+            message.contains("the format 14 of type-leak"),
+            "{}",
+            message
+        );
+        assert!(
+            message.contains(&format!("reads {}:", Referrer::FORMAT_VERSION)),
+            "{}",
+            message
+        );
+        assert!(message.contains("cannot read"), "{}", message);
+        assert!(!message.contains("incompatible"), "{}", message);
+        // Another format, older or newer, is the output of another `announce`.
+        let current = Referrer::FORMAT_VERSION;
+        for other in [3, current - 1, current + 1] {
+            let message = err(&v02.replace("format-14", &format!("format-{}", other)));
+            assert!(
+                message.contains("announced by another version of `announce`"),
+                "{}",
+                message
+            );
+            assert!(
+                message.contains(&format!("format {} of", other)),
+                "{}",
+                message
+            );
+        }
+        // The tag of this version is read as before, and so are the other errors of the tag: a
+        // missing tag and a tag that is none are the errors of type-leak.
+        assert!(syn::parse_str::<TypeLeak>(&meta).is_ok());
+        let message = err(&v02.replace("\"type-leak-format-14\"", "\"other\""));
+        assert!(message.contains("an unrecognized tag"), "{}", message);
+        let message = err(&v02.replace("\"type-leak-format-14\" ", ""));
+        assert!(message.contains("no format tag"), "{}", message);
+    }
+
+    #[test]
     fn the_keys_and_the_name_of_the_element_are_checked() {
         let tl = table_of(&syn::parse_quote! { struct S { a: Local } });
         let (referrer, context) = (s(&tl.referrer), tl.context);
@@ -476,7 +592,7 @@ mod tests {
         assert!(msg.contains("expected `type_leak(..)`, found `other_element`"));
         // Without a context.
         let src = meta(r, i, "").replace(&format!("context = {},", context), "");
-        assert!(err(src).contains("older `announce`"));
+        assert!(err(src).contains("has no `context`: the definition was announced by an older"));
         // The repeater is a module without arguments.
         let src = meta("repeater = ::my::__repeater<u8>,", i, "");
         assert!(err(src).contains("without arguments"));

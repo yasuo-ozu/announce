@@ -2,6 +2,7 @@
 #![doc(html_logo_url = "https://raw.githubusercontent.com/yasuo-ozu/announce/main/logo.png")]
 #![doc(html_favicon_url = "https://raw.githubusercontent.com/yasuo-ozu/announce/main/logo.png")]
 #![no_std]
+#![cfg_attr(docsrs, feature(doc_cfg))]
 
 /// Makes an item readable by macros in any crate.
 ///
@@ -76,10 +77,10 @@
 ///   crates. It names a module that [`define_repeater!`] defines. See
 ///   [Type context](#type-context).
 /// - `allow_primitive = bool`: primitive types need no repeater
-///   ([`Rules::primitive`](type_leak::Rules::primitive)). Default: `true`. The type of a
+///   (`Rules::primitive` of type-leak). Default: `true`. The type of a
 ///   const parameter (`const N: u8`) is copied as written either way.
 /// - `allow_std_prelude = bool`: bare names of the std prelude need no repeater
-///   ([`Rules::prelude`](type_leak::Rules::prelude)). Default: `false`.
+///   (`Rules::prelude` of type-leak). Default: `false`.
 /// - `emit_item = bool`: with `false`, emit only the trampoline, not the item.
 ///   Default: `true`. See [Inline modules](#inline-modules).
 /// - `layout = auto | single | direct` (advanced): how the trampoline holds the item.
@@ -178,8 +179,9 @@
 /// - `#[announce]` **removes** the owned attributes from the item it emits, so rustc never
 ///   sees them.
 /// - The item that callbacks receive **keeps** them. `META` lists the names as
-///   `attrs(my_lib, other)`. A callback that emits the item itself must remove them
-///   first, with `announce::format::Entry::item_without_owned_attrs`.
+///   `attrs(my_lib, other)`. A callback reads them with `announce::format::Entry::owned_attrs`
+///   (`OwnedAttrs::find` on `Entry::item`). A callback that emits the item itself must remove
+///   them first: `announce::format::Entry::item_resolved` and `item_without_owned_attrs` do.
 /// - The check gets the item **with** them. It can validate them, and its `compile_error!`
 ///   points at the attribute.
 ///
@@ -231,11 +233,11 @@
 /// # Type context
 ///
 /// Callbacks use the item's tokens in another crate. So every path in them must mean the
-/// same thing there. [type-leak](type_leak) does the analysis. Without a `repeater`, every
-/// path must resolve everywhere, and `#[announce]` reports at the definition each one that
-/// does not, in type-leak's words. With a `repeater`, the relative types are carried, and the
-/// parts that no repeater can carry go to the callback, which decides. Most items need
-/// nothing.
+/// same thing there. [type-leak](https://docs.rs/type-leak) does the analysis. Without a
+/// `repeater`, every path must resolve everywhere, and `#[announce]` reports at the definition
+/// each one that does not, in type-leak's words. With a `repeater`, the relative types are
+/// carried, and the parts that no repeater can carry go to the callback, which decides. Most
+/// items need nothing.
 ///
 /// ## What resolves everywhere
 ///
@@ -280,8 +282,9 @@
 /// type that names `Self` is an error there: see [Errors at the definition](#errors-at-the-definition).) With a `repeater`, `META`
 /// always has one more element, `type_leak(..)`, with errors in it or without. Without a
 /// `repeater` it has none. A callback reads it with `announce::format::Entry::type_leak`. Its format is in
-/// [`announce::format::TypeLeak`]. `Entry::item_resolved` rewrites each relative type in the
-/// item to a call of the macro of the repeater, `$crate::__repeater_proj!(..)`. The macro expands
+/// [`announce::format::TypeLeak`]. `Entry::item_resolved` is the item as a callback emits it:
+/// without the owned attributes, and with each relative type rewritten to a call of the macro of
+/// the repeater, `$crate::__repeater_proj!(..)`. The macro expands
 /// to `<HOST as $crate::__repeater::RepeaterN<ARGS, KEY>>::Type`. That resolves in any crate,
 /// because `$crate` is the defining crate. `HOST` is `()` where the impl is for `()`, else `Self`.
 /// With `HOST` = `Self`, the type resolves where `Self` is the type of the impl. A copy in another
@@ -518,7 +521,14 @@ pub use announce_macros::signature_only;
 ///
 /// A consumer can require `T: Announce` next to a trampoline call. That gives a
 /// clear error when the callee was not announced.
-/// [`check::check_type`] and [`check::check_trait`] write that bound.
+#[cfg_attr(
+    feature = "proc-macro-api",
+    doc = "[`check::check_type`] and [`check::check_trait`] write that bound."
+)]
+#[cfg_attr(
+    not(feature = "proc-macro-api"),
+    doc = "`announce::check::check_type` and `announce::check::check_trait` write that bound. They need the feature `proc-macro-api`."
+)]
 #[cfg_attr(
     announce_diagnostic,
     diagnostic::on_unimplemented(
@@ -543,15 +553,18 @@ pub trait Announce {}
 /// let _leaker = announce::type_leak::Leaker::new();
 /// ```
 #[cfg(feature = "proc-macro-api")]
+#[cfg_attr(docsrs, doc(cfg(feature = "proc-macro-api")))]
 pub use type_leak;
 
 // The docs of the modules are those of `announce_core::check`, `announce_core::format` and
 // `announce_core::transform`, inlined here.
 #[cfg(feature = "proc-macro-api")]
+#[cfg_attr(docsrs, doc(cfg(feature = "proc-macro-api")))]
 #[doc(inline)]
 pub use announce_core::{check, format, transform};
 
 #[cfg(feature = "proc-macro-api")]
+#[cfg_attr(docsrs, doc(cfg(feature = "proc-macro-api")))]
 pub mod machinery;
 
 /// The attributes of an item are replaced by new ones, and the item is kept as it is: what the

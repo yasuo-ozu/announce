@@ -88,6 +88,11 @@ fn input_entries_and_conts() {
     assert_eq!(squash(args), "k=v");
     assert!(matches!(entry.item().unwrap(), syn::Item::Trait(_)));
     assert!(entry.item_without_owned_attrs().is_ok());
+    // Without a table, `item_resolved` is the item without the owned attributes.
+    assert_eq!(
+        squash(entry.item_resolved().unwrap()),
+        squash(entry.item_without_owned_attrs().unwrap())
+    );
     assert_eq!(input.entries_in_order().count(), 1);
 
     // Continuations.

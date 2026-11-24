@@ -19,8 +19,8 @@
   items to the module (a probe, the type of a module, a hash of a module path, `module_path!`), and
   a definition with a `repeater` and errors in its table gets a private marker next to it, which
   answers with the hash of its module.
-- `announce::format::Entry::item_resolved()`, the item as a callback emits it: rewritten through
-  the table of its `type_leak(..)` (an error for the errors of type-leak that remain), or as
+- `announce::format::Entry::item_resolved()`, the item as a callback emits it: without the owned
+  attributes, and written through its `type_leak(..)` table (an error for type-leak's errors), or as
   written where it has none.
 - `#[announce]` emits type-leak's check (`Leaker::assertions()`) that the primitive names a
   callback copies as written (`u8`) are the primitives in the definition's module: a
@@ -227,6 +227,11 @@
 - Breaking: an option that is given twice in one `#[announce(..)]` is an error at the second key
   (``announce: `macro_name` is given twice``). Before, the last value won silently:
   `emit_item = false, emit_item = true` emitted the item. `meta` and the checks may repeat.
+- Reading the `type_leak(..)` META of an older announce: the error names what is missing
+  (`context`, `referrer` or both), and a META of announce 0.2 gets an error that names announce
+  (before, type-leak's "incompatible type-leak").
+- The docs on docs.rs show which items need the feature `proc-macro-api` (announce) or `std`
+  (announce-std).
 
 ### Removed
 

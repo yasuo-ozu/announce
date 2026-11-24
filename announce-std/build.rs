@@ -43,6 +43,11 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 
+// rustdoc shows "Available on crate feature `std` only" next to an item with it (docs.rs
+// builds with `--cfg docsrs`). It goes next to each `#[cfg(feature = "std")]` of an item
+// that the docs show.
+const DOC_CFG_STD: &str = "#[cfg_attr(docsrs, doc(cfg(feature = \"std\")))]\n";
+
 struct Item {
     since: u32,
     provided: bool,
@@ -209,6 +214,7 @@ pub fn generate(data: &str, minor: u32) -> String {
         );
         if std_only {
             out.push_str("#[cfg(feature = \"std\")]\n");
+            out.push_str(DOC_CFG_STD);
         }
         let _ = writeln!(out, "pub mod {} {{", module);
         out.push_str("    #[allow(unused_imports)]\n    use announce::announce;\n");
@@ -219,6 +225,8 @@ pub fn generate(data: &str, minor: u32) -> String {
             } else {
                 ""
             };
+            // The same, for the items that rustdoc shows.
+            let doc_cfg = if r.std && !std_only { DOC_CFG_STD } else { "" };
             // The trampoline gets a hidden name; the public name is the plain `use` below,
             // which carries the docs (the mock item itself is hidden by announce).
             let tramp = format!("__announce_std_{}", r.name);
@@ -246,6 +254,7 @@ pub fn generate(data: &str, minor: u32) -> String {
             }
             out.push_str("}\n");
             out.push_str(cfg);
+            out.push_str(doc_cfg);
             let _ = writeln!(
                 out,
                 "/// announce mock of [`{}`]: invoke `{}!` to receive its definition.",
@@ -291,6 +300,7 @@ pub fn generate(data: &str, minor: u32) -> String {
             );
             if !r.derive {
                 out.push_str(cfg);
+                out.push_str(doc_cfg);
                 let _ = writeln!(out, "#[doc(no_inline)]\npub use {};", r.path);
             } else if minor < glob_since {
                 // The glob re-export of the real trait does not work yet: a blanket subtrait
@@ -301,6 +311,7 @@ pub fn generate(data: &str, minor: u32) -> String {
                 };
                 out.push('\n');
                 out.push_str(cfg);
+                out.push_str(doc_cfg);
                 let _ = writeln!(
                     out,
                     "/// Fallback for rustc < 1.{}: a blanket subtrait of [`{}`], usable in bounds.\n\
@@ -332,6 +343,8 @@ pub fn generate(data: &str, minor: u32) -> String {
             for r in derived {
                 if r.std && !std_only {
                     out.push_str("        #[cfg(feature = \"std\")]\n");
+                    out.push_str("        ");
+                    out.push_str(DOC_CFG_STD);
                 }
                 let _ = writeln!(
                     out,

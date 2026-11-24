@@ -48,6 +48,7 @@
 //! rustc has, and writes the mocks to `OUT_DIR`, where this file includes them.
 
 #![cfg_attr(not(feature = "std"), no_std)]
+#![cfg_attr(docsrs, feature(doc_cfg))]
 #![allow(clippy::all)]
 
 include!(concat!(env!("OUT_DIR"), "/mocks.rs"));

@@ -26,6 +26,11 @@ autotests = false
 default = ["proc-macro-api"]
 proc-macro-api = ["announce-core", "type-leak"]
 
+# docs.rs builds with all features and shows which items need which feature.
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
 [dependencies]
 announce-macros = { path = "announce-macros", version = "0.2.0" }
 # Re-exported as `announce::machinery` (the generation code behind `#[announce]`
