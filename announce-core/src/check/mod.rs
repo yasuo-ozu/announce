@@ -72,7 +72,7 @@
 //! # Writing a check
 //!
 //! A proc-macro check calls [`check()`] with its input. The function
-//! answers the query with the names the check owns. It parses the check's own input,
+//! answers the query with the names the check owns (identifiers). It parses the check's own input,
 //! `(ARGS), ITEM` ([`CheckInput`]), and runs a closure on it.
 //! (By hand, parse a [`CheckCall`] and answer its [`Query`] with [`Query::answer`].)
 //!
@@ -84,7 +84,8 @@
 //! # use announce_core as announce;
 //! # use proc_macro2 as proc_macro;
 //! pub fn my_check(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
-//!     announce::check::check(input.into(), &["my_lib", "other"], |c| {
+//!     let attributes = [syn::parse_quote!(my_lib), syn::parse_quote!(other)];
+//!     announce::check::check(input.into(), &attributes, |c| {
 //!         for attr in c.owned_attributes() { /* validate */ }
 //!         Ok(proc_macro2::TokenStream::new())
 //!     })

@@ -1,5 +1,5 @@
-use crate::format::Meta;
-use proc_macro2::{Ident, TokenStream};
+use crate::format::{Meta, META_NAME};
+use proc_macro2::{Ident, Span, TokenStream};
 use syn::parse::{Parse, ParseStream};
 use syn::{Error, LitBool, Path, Result, Token};
 use template_quote::{quote, ToTokens};
@@ -39,6 +39,9 @@ pub enum Layout {
 /// [`ToTokens`] (`opts.to_token_stream()`), for example to hand it to
 /// [`announce()`](crate::announce).
 ///
+/// An option is given at most once in an attribute: a second `macro_name = ..` is an
+/// error. `meta` and the checks may repeat.
+///
 /// The most useful field for a library is `krate`: the path to the `announce`
 /// crate that the generated code uses (see [`Options::krate()`]). Without it the
 /// path is read from the `Cargo.toml` of the crate being compiled, which only
@@ -73,9 +76,12 @@ pub struct Options {
     /// `false`: they are removed there, which makes the trampoline smaller.
     /// The item that is compiled keeps its docs either way.
     pub docs: bool,
-    /// Checks: bare `path` / `path(args)` entries. They run at the definition.
+    /// Checks: bare `path` / `path(args)` entries. They run at the definition. The bare names
+    /// `mock`, `type_leak` and `attrs` are reserved (see `metas`).
     pub checks: Vec<Check>,
-    /// `meta = path(args)`: listed in META like a check, but never invoked.
+    /// `meta = path(args)`: listed in META like a check, but never invoked. The bare names
+    /// `mock`, `type_leak` and `attrs` are the elements that announce writes in META, so they
+    /// are an error here and in `checks`: write a path, such as `my_lib::mock`.
     pub metas: Vec<Check>,
 }
 
@@ -97,6 +103,12 @@ impl Default for Options {
     }
 }
 
+/// The bare names of the elements that announce writes in `META` itself: `mock(..)`,
+/// `type_leak(..)` and `attrs(..)`. The readers of `META` (`Entry::mock`, `Entry::type_leak`
+/// and `OwnedAttrs`) take an element with one of these names, with no path, for announce's own,
+/// so a check or `meta` entry of the definer cannot have them.
+const RESERVED_META: [&str; 3] = ["mock", "type_leak", META_NAME];
+
 impl Options {
     /// The path to the `announce` crate that the generated code uses.
     ///
@@ -108,6 +120,35 @@ impl Options {
         self.krate
             .clone()
             .unwrap_or_else(crate::cratepath::default_crate_path)
+    }
+
+    /// Refuses a check or `meta` entry whose path is one of the bare names that announce
+    /// writes in `META` ([`RESERVED_META`]): an error at each such path. A path with more than
+    /// one segment, or with a leading `::`, is the definer's own and is fine.
+    ///
+    /// [`Options::parse`] calls it, and so does `generate::emit`, for the `Options` that are
+    /// built by hand (the fields are public), as `leak::table` does with the `repeater`.
+    pub(crate) fn check_reserved(&self) -> Result<()> {
+        let mut errors: Option<Error> = None;
+        for c in self.checks.iter().chain(&self.metas) {
+            let name = match RESERVED_META.iter().find(|n| c.path.is_ident(n)) {
+                Some(name) => name,
+                None => continue,
+            };
+            let e = Error::new_spanned(
+                &c.path,
+                format!(
+                    "announce: `{}` is the name of an element that announce writes in META; \
+                     use a path, such as `my_lib::{}`",
+                    name, name
+                ),
+            );
+            match &mut errors {
+                Some(all) => all.combine(e),
+                None => errors = Some(e),
+            }
+        }
+        errors.map_or(Ok(()), Err)
     }
 }
 
@@ -291,18 +332,50 @@ impl ToTokens for Options {
     }
 }
 
+/// The options that stand once in an attribute. `meta` is a list, and the checks are no
+/// keys.
+const ONCE: [&str; 8] = [
+    "macro_name",
+    "mock",
+    "repeater",
+    "emit_item",
+    "layout",
+    "docs",
+    "allow_primitive",
+    "allow_std_prelude",
+];
+
+/// An error at `span` if `name` is in `given`, else `name` is added to it.
+fn given_once(given: &mut Vec<String>, name: &str, span: Span) -> Result<()> {
+    if given.iter().any(|g| g == name) {
+        return Err(Error::new(
+            span,
+            format!("announce: `{}` is given twice", name),
+        ));
+    }
+    given.push(name.to_string());
+    Ok(())
+}
+
 impl Parse for Options {
     fn parse(input: ParseStream) -> Result<Self> {
         let mut opts = Options::default();
+        // The keys that are given so far, but `meta`: a second one is an error at its key.
+        let mut given: Vec<String> = Vec::new();
         while !input.is_empty() {
             if input.peek(Token![crate]) && input.peek2(Token![=]) {
-                input.parse::<Token![crate]>()?;
+                let key = input.parse::<Token![crate]>()?;
+                given_once(&mut given, "crate", key.span)?;
                 input.parse::<Token![=]>()?;
                 opts.krate = Some(Path::parse_mod_style(input)?);
             } else if input.peek(syn::Ident) && input.peek2(Token![=]) && !input.peek2(Token![==]) {
                 let key: Ident = input.parse()?;
+                let name = key.to_string();
+                if ONCE.contains(&name.as_str()) {
+                    given_once(&mut given, &name, key.span())?;
+                }
                 input.parse::<Token![=]>()?;
-                match key.to_string().as_str() {
+                match name.as_str() {
                     "macro_name" => opts.macro_name = Some(input.parse()?),
                     "mock" => opts.mock = Some(Path::parse_mod_style(input)?),
                     "repeater" => {
@@ -345,6 +418,7 @@ impl Parse for Options {
             }
             input.parse::<Token![,]>()?;
         }
+        opts.check_reserved()?;
         Ok(opts)
     }
 }
@@ -649,8 +723,203 @@ mod tests {
         );
     }
 
+    /// The error of `src`, as text.
+    fn parse_error(src: &str) -> String {
+        syn::parse2::<Options>(src.parse().unwrap())
+            .err()
+            .unwrap_or_else(|| panic!("{}: parsed", src))
+            .to_string()
+    }
+
+    #[test]
+    fn a_key_given_twice_in_one_attribute_is_an_error() {
+        // Also with the same value, and with other options between them. (The span of the
+        // error is the second key: `tests/ui_options.rs` checks it, as the span of a
+        // `proc_macro2` token has no position here.)
+        for (src, key) in [
+            ("macro_name = A, macro_name = B", "macro_name"),
+            ("macro_name = A, macro_name = A", "macro_name"),
+            ("macro_name = A, docs = true, macro_name = B", "macro_name"),
+            ("mock = a::A, mock = a::B", "mock"),
+            ("repeater = crate::R, repeater = crate::S", "repeater"),
+            ("emit_item = false, emit_item = true", "emit_item"),
+            ("emit_item = true, emit_item = false", "emit_item"),
+            ("layout = single, layout = direct", "layout"),
+            ("docs = true, docs = false", "docs"),
+            (
+                "allow_primitive = false, allow_primitive = true",
+                "allow_primitive",
+            ),
+            (
+                "allow_std_prelude = true, allow_std_prelude = false",
+                "allow_std_prelude",
+            ),
+            ("crate = ::a::announce, crate = ::b::announce", "crate"),
+            (
+                "crate = ::a::announce, meta = m::x, a::c, crate = ::a::announce",
+                "crate",
+            ),
+        ] {
+            assert_eq!(
+                parse_error(src),
+                format!("announce: `{}` is given twice", key),
+                "{}",
+                src
+            );
+        }
+        // The first error stops the parse: a bad value of the second key is not reported.
+        assert_eq!(
+            parse_error("layout = single, layout = fast"),
+            "announce: `layout` is given twice"
+        );
+    }
+
+    #[test]
+    fn meta_and_checks_may_repeat_in_one_attribute() {
+        assert_eq!(
+            text(&opts(
+                "meta = a::m, meta = b::m, meta = a::m, a::c, a::c(1), a::c"
+            )),
+            "meta=a::m,meta=b::m,meta=a::m,a::c,a::c(1),a::c"
+        );
+        // Every key once is fine.
+        let all = "crate = ::l::announce, macro_name = N, mock = a::B, repeater = crate::R, \
+                   allow_primitive = false, allow_std_prelude = true, emit_item = false, \
+                   layout = single, docs = true";
+        assert!(syn::parse2::<Options>(all.parse().unwrap()).is_ok());
+    }
+
+    #[test]
+    fn a_key_given_once_in_each_of_two_attributes_is_merged() {
+        // The same key in two announcements is the business of `merge`, not an error of the
+        // parse: equal values agree, `emit_item` is the AND, and other differing values are a
+        // conflict.
+        assert_eq!(merged("macro_name = S", "macro_name = S"), "macro_name=S");
+        assert_eq!(merged("mock = a::A", "mock = a::A"), "mock=a::A");
+        assert_eq!(
+            merged("layout = single", "layout = single"),
+            "layout=single"
+        );
+        assert_eq!(merged("docs = true", "docs = false"), "docs=true");
+        assert_eq!(
+            merged("emit_item = true", "emit_item = false"),
+            "emit_item=false"
+        );
+        assert_eq!(
+            merged("emit_item = false", "emit_item = true"),
+            "emit_item=false"
+        );
+        assert_eq!(conflict("mock = a::A", "mock = a::B").option, "mock");
+        assert_eq!(
+            conflict("layout = single", "layout = direct").option,
+            "layout"
+        );
+        assert_eq!(
+            conflict("macro_name = A", "macro_name = B").option,
+            "macro_name"
+        );
+    }
+
     #[test]
     fn default_options_print_nothing() {
         assert!(Options::default().to_token_stream().is_empty());
+    }
+
+    /// The messages of the errors of parsing `src`, in the order they are reported.
+    fn refused(src: &str) -> Vec<String> {
+        let e = syn::parse2::<Options>(ts(src))
+            .err()
+            .unwrap_or_else(|| panic!("{}: parsed", src));
+        e.into_iter().map(|e| e.to_string()).collect()
+    }
+
+    fn reserved_message(name: &str) -> String {
+        format!(
+            "announce: `{0}` is the name of an element that announce writes in META; use a \
+             path, such as `my_lib::{0}`",
+            name
+        )
+    }
+
+    #[test]
+    fn the_names_of_the_elements_of_announce_are_no_check_and_no_meta_entry() {
+        for name in ["mock", "type_leak", "attrs"] {
+            // As a `meta` entry and as a check, with arguments and without.
+            for src in [
+                format!("meta = {}(x)", name),
+                format!("meta = {}", name),
+                format!("{}(x)", name),
+                name.to_string(),
+                // After other options, and last.
+                format!(
+                    "crate = ::l::announce, my_lib::check, meta = {}(x), docs = true",
+                    name
+                ),
+                format!("meta = my_lib::info, {}", name),
+            ] {
+                assert_eq!(refused(&src), [reserved_message(name)], "{}", src);
+            }
+        }
+    }
+
+    #[test]
+    fn every_reserved_name_is_reported_at_once() {
+        // The checks first, then the `meta` entries, each in the order they are written.
+        assert_eq!(
+            refused(
+                "meta = mock(my_lib::Thing), my_lib::ok, attrs, \
+                 meta = type_leak(v1), meta = my_lib::info"
+            ),
+            [
+                reserved_message("attrs"),
+                reserved_message("mock"),
+                reserved_message("type_leak"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_path_is_not_the_name_of_an_element_of_announce() {
+        for src in [
+            "meta = my_lib::mock(x), my_lib::type_leak(y), my_lib::attrs",
+            "meta = my_lib::attrs",
+            "meta = ::mock(x), ::type_leak, ::attrs(y)",
+            "meta = self::mock, crate::type_leak(1), super::attrs",
+            // Other names, and the options of the same names.
+            "meta = mocks, type_leak_, attr, Mock, r#mock(x)",
+            "mock = a::B, repeater = crate::__repeater",
+        ] {
+            let o = opts(src);
+            assert_eq!(norm(&o.to_token_stream()), src.replace(' ', ""), "{}", src);
+        }
+    }
+
+    #[test]
+    fn options_built_by_hand_are_checked_by_check_reserved() {
+        let built = |name: &str| Check {
+            path: syn::parse_str(name).unwrap(),
+            args: Some(ts("x")),
+        };
+        for name in ["mock", "type_leak", "attrs"] {
+            let as_meta = Options {
+                metas: vec![built(name)],
+                ..Options::default()
+            };
+            let as_check = Options {
+                checks: vec![built(name)],
+                ..Options::default()
+            };
+            for o in [as_meta, as_check] {
+                let e = o.check_reserved().unwrap_err();
+                assert_eq!(e.to_string(), reserved_message(name));
+            }
+            let path = Options {
+                metas: vec![built(&format!("my_lib::{}", name))],
+                checks: vec![built(&format!("my_lib::{}", name))],
+                ..Options::default()
+            };
+            assert!(path.check_reserved().is_ok(), "{}", name);
+        }
+        assert!(Options::default().check_reserved().is_ok());
     }
 }

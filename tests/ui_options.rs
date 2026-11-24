@@ -108,6 +108,53 @@ pub mod removed_options {
     pub struct B;
 }
 
+// An option given twice in one attribute is an error at the second key. The last value used to win
+// silently: `emit_item = false, emit_item = true` emitted the item.
+#[subcrate(
+    ::announce,
+    should_error = "announce: `macro_name` is given twice",
+    should_spanned = "macro_name",
+    should_error = "announce: `emit_item` is given twice",
+    should_spanned = "emit_item",
+    should_error = "aborting due to 2 previous errors\n"
+)]
+pub mod key_given_twice {
+    #[announce::announce(macro_name = A, macro_name = B)]
+    pub struct S;
+
+    #[announce::announce(emit_item = false, emit_item = true)]
+    pub struct T;
+}
+
+// A `meta` entry (or a check) with the bare name of an element that announce writes in META
+// (`mock`, `type_leak`, `attrs`) is an error at the name: the readers of META would take it for
+// announce's own. A path (`my_lib::mock`) is the definer's own and is fine.
+#[subcrate(
+    ::announce,
+    should_error = "announce: `mock` is the name of an element that announce writes in META; use a path, such as `my_lib::mock`",
+    should_spanned = "mock",
+    should_error = "announce: `type_leak` is the name of an element that announce writes in META; use a path, such as `my_lib::type_leak`",
+    should_spanned = "type_leak",
+    should_error = "announce: `attrs` is the name of an element that announce writes in META; use a path, such as `my_lib::attrs`",
+    should_spanned = "attrs",
+    should_error = "aborting due to 3 previous errors\n"
+)]
+pub mod reserved_meta_names {
+    #[announce::announce(meta = mock(my_lib::Thing))]
+    pub struct A;
+
+    #[announce::announce(meta = type_leak(v1))]
+    pub struct B;
+
+    #[announce::announce(meta = attrs(must_use))]
+    #[must_use]
+    pub struct C;
+
+    // A path is fine.
+    #[announce::announce(meta = my_lib::mock(x), meta = my_lib::attrs)]
+    pub struct D;
+}
+
 // Errors of `announce::machinery` come back as `compile_error!` tokens.
 #[subcrate(
     announce_test_machinery_lib = machinery_lib,

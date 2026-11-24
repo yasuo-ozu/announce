@@ -45,7 +45,8 @@
 /// # Options
 ///
 /// Options go in the attribute, separated by commas:
-/// `#[announce(macro_name = Name, my_lib::check)]`.
+/// `#[announce(macro_name = Name, my_lib::check)]`. An option is given at most once in an
+/// attribute (a second one is an error); `meta` and the checks may repeat.
 ///
 /// - `macro_name = Ident`: the name of the trampoline. Default: the item's name. Set it
 ///   when a derive or attribute macro owns that name. The derive can then call the
@@ -54,11 +55,13 @@
 ///   from the `Cargo.toml` of the crate being compiled, so a renamed dependency works.
 ///   A proc-macro library whose users do not depend on `announce` must set it.
 /// - `meta = path(args)`: adds `path(args)` to `META`. It is never called. You can repeat
-///   it.
+///   it. The bare names `mock`, `type_leak` and `attrs` are reserved: they are the elements
+///   that announce writes in `META`. Write a path, such as `my_lib::mock`.
 /// - `path` or `path(args)`, without `=`: a check. It runs at the definition, as
 ///   `path! { @announce_format "1" (args), ITEM }`, with `()` for a bare `path`. So its
 ///   `compile_error!` shows where the item is defined, not where it is used. A check is
-///   also listed in `META`. See
+///   also listed in `META`. The bare names `mock`, `type_leak` and `attrs` are reserved, as
+///   for `meta`. See
 ///   [Checks and attributes of your own](#checks-and-attributes-of-your-own).
 /// - `mock = path`: the item stands in for the item at `path`. `announce-std` uses this
 ///   for std items. The item is not emitted. It is compiled in place, in an anonymous

@@ -37,7 +37,7 @@ pub mod macros {
     /// order.
     #[proc_macro]
     pub fn record_attrs(input: TokenStream) -> TokenStream {
-        announce::check::check(input.into(), &["my_lib"], |ci| {
+        announce::check::check(input.into(), &[syn::parse_quote!(my_lib)], |ci| {
             let name = match &ci.item {
                 syn::Item::Struct(s) => s.ident.to_string(),
                 syn::Item::Enum(s) => s.ident.to_string(),
@@ -74,17 +74,21 @@ pub mod macros {
     /// so a check that ran twice for one item would define the constant twice.
     #[proc_macro]
     pub fn tick(input: TokenStream) -> TokenStream {
-        announce::check::check(input.into(), &["other", "tag"], |ci| {
-            let name = match &ci.item {
-                syn::Item::Struct(s) => s.ident.to_string(),
-                other => return Err(syn::Error::new_spanned(other, "tick: a struct only")),
-            };
-            let id = syn::Ident::new(
-                &format!("TICK_{}", name.to_uppercase()),
-                proc_macro2::Span::call_site(),
-            );
-            Ok(quote! { pub const #id: u8 = 0; })
-        })
+        announce::check::check(
+            input.into(),
+            &[syn::parse_quote!(other), syn::parse_quote!(tag)],
+            |ci| {
+                let name = match &ci.item {
+                    syn::Item::Struct(s) => s.ident.to_string(),
+                    other => return Err(syn::Error::new_spanned(other, "tick: a struct only")),
+                };
+                let id = syn::Ident::new(
+                    &format!("TICK_{}", name.to_uppercase()),
+                    proc_macro2::Span::call_site(),
+                );
+                Ok(quote! { pub const #id: u8 = 0; })
+            },
+        )
         .into()
     }
 
@@ -105,7 +109,8 @@ pub mod macros {
                         .to_compile_error()
                         .into();
                 }
-                q.answer(&OwnedAttrs::from_strs(&["probed"])).into()
+                q.answer(&OwnedAttrs::from_idents([syn::parse_quote!(probed)]))
+                    .into()
             }
             Ok(CheckCall::Run(_)) => TokenStream::new(),
             Err(e) => e.to_compile_error().into(),

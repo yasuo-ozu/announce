@@ -261,7 +261,7 @@ pub mod derive {
     /// Owns the attribute `my_lib`, and rejects `#[my_lib(bad)]` anywhere in the item.
     #[proc_macro]
     pub fn lib_check(input: TokenStream) -> TokenStream {
-        announce::check::check(input.into(), &["my_lib"], |ci| {
+        announce::check::check(input.into(), &[syn::parse_quote!(my_lib)], |ci| {
             for attr in ci.owned_attributes() {
                 if matches!(attr.parse_args::<syn::Ident>(), Ok(i) if i == "bad") {
                     return Err(syn::Error::new_spanned(
@@ -278,21 +278,25 @@ pub mod derive {
     /// Owns the attributes `other` and `tag`, and rejects `#[other(forbidden)]`.
     #[proc_macro]
     pub fn other_check(input: TokenStream) -> TokenStream {
-        announce::check::check(input.into(), &["other", "tag"], |ci| {
-            for attr in ci.owned_attributes() {
-                if attr.path().is_ident("other")
-                    && attr
-                        .parse_args::<syn::Ident>()
-                        .map_or(false, |i| i == "forbidden")
-                {
-                    return Err(syn::Error::new_spanned(
-                        &attr,
-                        "`#[other(forbidden)]` is not allowed",
-                    ));
+        announce::check::check(
+            input.into(),
+            &[syn::parse_quote!(other), syn::parse_quote!(tag)],
+            |ci| {
+                for attr in ci.owned_attributes() {
+                    if attr.path().is_ident("other")
+                        && attr
+                            .parse_args::<syn::Ident>()
+                            .map_or(false, |i| i == "forbidden")
+                    {
+                        return Err(syn::Error::new_spanned(
+                            &attr,
+                            "`#[other(forbidden)]` is not allowed",
+                        ));
+                    }
                 }
-            }
-            Ok(TokenStream2::new())
-        })
+                Ok(TokenStream2::new())
+            },
+        )
         .into()
     }
 
@@ -300,7 +304,7 @@ pub mod derive {
     /// string for each owned attribute (without spaces), in source order.
     #[proc_macro]
     pub fn record_attrs(input: TokenStream) -> TokenStream {
-        announce::check::check(input.into(), &["my_lib"], |ci| {
+        announce::check::check(input.into(), &[syn::parse_quote!(my_lib)], |ci| {
             let name = match &ci.item {
                 syn::Item::Struct(s) => s.ident.to_string(),
                 syn::Item::Enum(s) => s.ident.to_string(),
@@ -336,7 +340,10 @@ pub mod derive {
     /// Owns an attribute that rustc uses: always an error where it is used.
     #[proc_macro]
     pub fn doc_owner(input: TokenStream) -> TokenStream {
-        announce::check::check(input.into(), &["doc"], |_| Ok(TokenStream2::new())).into()
+        announce::check::check(input.into(), &[syn::parse_quote!(doc)], |_| {
+            Ok(TokenStream2::new())
+        })
+        .into()
     }
 
     /// A check that reads the attribute query by hand and asserts that the list is
@@ -369,7 +376,8 @@ pub mod derive {
                         .to_compile_error()
                         .into();
                 }
-                q.answer(&OwnedAttrs::from_strs(&["probed"])).into()
+                q.answer(&OwnedAttrs::from_idents([syn::parse_quote!(probed)]))
+                    .into()
             }
             Ok(CheckCall::Run(_)) => TokenStream::new(),
             Err(e) => e.to_compile_error().into(),
@@ -1002,8 +1010,11 @@ pub mod derive {
                     *n += 1;
                     *n - 1
                 });
-                q.answer(&OwnedAttrs::from_strs(&[&format!("queried_{}", n)]))
-                    .into()
+                q.answer(&OwnedAttrs::from_idents([syn::Ident::new(
+                    &format!("queried_{}", n),
+                    proc_macro2::Span::call_site(),
+                )]))
+                .into()
             }
             Ok(CheckCall::Run(_)) => TokenStream::new(),
             Err(e) => e.to_compile_error().into(),
@@ -5126,7 +5137,7 @@ pub mod machinery {
     /// machinery sends the same query as `#[announce]`.
     #[proc_macro]
     pub fn owner(input: TokenStream) -> TokenStream {
-        announce::check::check(input.into(), &["field_attr"], |ci| {
+        announce::check::check(input.into(), &[syn::parse_quote!(field_attr)], |ci| {
             for attr in ci.owned_attributes() {
                 if matches!(attr.parse_args::<syn::Ident>(), Ok(i) if i == "bad") {
                     return Err(syn::Error::new_spanned(

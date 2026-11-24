@@ -172,7 +172,7 @@ fn checks_and_attributes() {
     // `check` answers the query and runs the closure for its own input.
     let q = check(
         syn::parse_quote! { @__announce_attrs [ me!, next! ] { st } },
-        &["my_lib"],
+        &[syn::parse_quote!(my_lib)],
         |_| unreachable!("a query is answered without running the check"),
     );
     assert!(squash(q).contains("attrs(my_lib)"));
@@ -194,7 +194,7 @@ fn checks_and_attributes() {
         CheckCall::Run(_) => panic!("a query"),
     };
     assert_eq!(query.list.0.len(), 2);
-    let owned = OwnedAttrs::from_strs(&["my_lib"]);
+    let owned = OwnedAttrs::from_idents([syn::parse_quote!(my_lib)]);
     assert!(
         squash(query.answer(&owned)).starts_with("next!{@announce_format\"1\"@__announce_attrs")
     );
@@ -206,7 +206,7 @@ fn checks_and_attributes() {
     assert!(input.owned.is_empty());
 
     // The names, found and stripped.
-    let owned = OwnedAttrs::from_strs(&["my_lib"]);
+    let owned = OwnedAttrs::from_idents([syn::parse_quote!(my_lib)]);
     assert!(!owned.is_empty());
     assert_eq!(owned.names().len(), 1);
     let mut item: syn::Item = syn::parse_quote! { struct S { #[my_lib(skip)] a: u8 } };

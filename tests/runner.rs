@@ -419,7 +419,7 @@ pub mod macros {
     /// Owns the attribute `my_lib`.
     #[proc_macro]
     pub fn lib_check(input: TokenStream) -> TokenStream {
-        announce::check::check(input.into(), &["my_lib"], |_| {
+        announce::check::check(input.into(), &[syn::parse_quote!(my_lib)], |_| {
             Ok(proc_macro2::TokenStream::new())
         })
         .into()
@@ -428,9 +428,11 @@ pub mod macros {
     /// Owns the attributes `other` and `tag`.
     #[proc_macro]
     pub fn other_check(input: TokenStream) -> TokenStream {
-        announce::check::check(input.into(), &["other", "tag"], |_| {
-            Ok(proc_macro2::TokenStream::new())
-        })
+        announce::check::check(
+            input.into(),
+            &[syn::parse_quote!(other), syn::parse_quote!(tag)],
+            |_| Ok(proc_macro2::TokenStream::new()),
+        )
         .into()
     }
 

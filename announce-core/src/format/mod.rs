@@ -103,6 +103,11 @@
 //!   It is there for every definition with a `repeater`, and for no other: without a `repeater`
 //!   nothing is carried, and an error of type-leak is an error at the definition.
 //!
+//! The bare names `mock`, `type_leak` and `attrs` (one segment, no leading `::`) belong to
+//! announce. A check or `meta` entry of the definer cannot have them: `#[announce]` refuses
+//! them at the definition, and a path such as `my_lib::mock` is fine. So a reader that finds
+//! one of these names knows that announce wrote it.
+//!
 //! Ignore elements you do not know.
 //!
 //! ```
@@ -509,7 +514,7 @@ mod tests {
         starts(q.answer(&OwnedAttrs::new()));
         starts(check(
             template_quote::quote! { @__announce_attrs [ me!, f! ] { st } },
-            &["a"],
+            &[syn::parse_quote!(a)],
             |_| unreachable!(),
         ));
     }
@@ -613,7 +618,7 @@ mod tests {
             CheckCall::Run(_)
         ));
         syn::parse2::<CheckInput>(own.clone()).unwrap();
-        let answered = s(check(query, &["x"], |_| unreachable!()));
+        let answered = s(check(query, &[syn::parse_quote!(x)], |_| unreachable!()));
         no_error("check (query)", &answered);
         assert!(
             answered.starts_with(&format!("f!{{{}", PREFIX)),
@@ -621,7 +626,7 @@ mod tests {
             answered
         );
         let mut ran = false;
-        let out = check(own, &["x"], |_| {
+        let out = check(own, &[syn::parse_quote!(x)], |_| {
             ran = true;
             Ok(TokenStream::new())
         });
@@ -645,7 +650,13 @@ mod tests {
 
     #[test]
     fn check_answers_a_query_with_the_prefix_and_without_it() {
-        let answer = |tokens: TokenStream| s(check(tokens, &["my_lib"], |_| unreachable!()));
+        let answer = |tokens: TokenStream| {
+            s(check(
+                tokens,
+                &[syn::parse_quote!(my_lib)],
+                |_| unreachable!(),
+            ))
+        };
         let with = answer(template_quote::quote! {
             @announce_format "1" @__announce_attrs [ me!, f! ] { st }
         });

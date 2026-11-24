@@ -2,7 +2,7 @@
 
 use crate::check::CheckCall;
 use crate::format::{parse_format, OwnedAttrs};
-use proc_macro2::{Span, TokenStream};
+use proc_macro2::{Ident, TokenStream};
 use syn::parse::{Parse, ParseStream};
 use syn::{Attribute, Result, Token};
 
@@ -12,9 +12,11 @@ use syn::{Attribute, Result, Token};
 /// - `input` is the input of the proc macro: either the attribute query
 ///   `@__announce_attrs [..] { .. }` or the check's own input, `(ARGS), ITEM`
 ///   ([`CheckCall`]), each after the prefix `@announce_format "1"` that announce writes.
-/// - `attributes` lists the attribute names that the check owns:
+/// - `attributes` lists the attribute names that the check owns, as identifiers:
 ///   `#[announce(my_lib::my_check)]` then lets the item carry `#[my_lib]`,
-///   `#[my_lib(..)]` and `#[my_lib::..]` attributes. It may be empty, for a check that
+///   `#[my_lib(..)]` and `#[my_lib::..]` attributes. Write them with `syn::parse_quote!(my_lib)`,
+///   or with `Ident::new("my_lib", Span::call_site())` or `quote::format_ident!`. A raw
+///   identifier (`r#type`) is its plain name. The list may be empty, for a check that
 ///   owns none: the check still answers the query. See the [module docs](crate::check) for the query,
 ///   and [`OwnedAttrs`] for what a name matches.
 /// - `f` is the check itself. It gets the parsed [`CheckInput`] (`args`, `item` with
@@ -23,7 +25,7 @@ use syn::{Attribute, Result, Token};
 ///
 /// The query is answered with `attributes` ([`Query::answer`](crate::check::Query::answer)) and `f` is not called.
 /// For the check's own input, the result is what `f` returns. A `syn::Error` (the
-/// input does not parse, a name in `attributes` is not an identifier or is reserved (a name
+/// input does not parse, a name in `attributes` is reserved (a name
 /// that rustc, a standard tool or announce uses), or `f` fails) becomes a `compile_error!`, like in
 /// [`callback()`](crate::format::callback). So the result can be returned from the proc macro as it is.
 ///
@@ -36,7 +38,8 @@ use syn::{Attribute, Result, Token};
 /// # use proc_macro2 as proc_macro;
 /// /// Rejects `#[my_lib(bad)]`.
 /// pub fn my_check(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
-///     announce::check::check(input.into(), &["my_lib", "other"], |c| {
+///     let attributes = [syn::parse_quote!(my_lib), syn::parse_quote!(other)];
+///     announce::check::check(input.into(), &attributes, |c| {
 ///         // `c` is an `announce::check::CheckInput`.
 ///         for attr in c.owned_attributes() {
 ///             if attr.path().is_ident("my_lib") && attr.parse_args::<syn::Ident>().map_or(false, |i| i == "bad") {
@@ -65,7 +68,7 @@ use syn::{Attribute, Result, Token};
 /// use proc_macro2::TokenStream;
 ///
 /// let run = |input: TokenStream| {
-///     check(input, &["my_lib"], |c| {
+///     check(input, &[syn::parse_quote!(my_lib)], |c| {
 ///         match &c.item {
 ///             syn::Item::Struct(s) if matches!(s.fields, syn::Fields::Unnamed(_)) => {
 ///                 Err(syn::Error::new_spanned(&s.fields, "tuple structs are not supported"))
@@ -84,22 +87,11 @@ use syn::{Attribute, Result, Token};
 /// ```
 pub fn check(
     input: TokenStream,
-    attributes: &[&str],
+    attributes: &[Ident],
     f: impl FnOnce(&mut CheckInput) -> Result<TokenStream>,
 ) -> TokenStream {
     let run = || -> Result<TokenStream> {
-        for name in attributes {
-            if !is_attribute_name(name) {
-                return Err(syn::Error::new(
-                    Span::call_site(),
-                    format!(
-                        "announce: `{}` is not an identifier: it cannot be an owned attribute name",
-                        name
-                    ),
-                ));
-            }
-        }
-        let owned = OwnedAttrs::from_strs(attributes);
+        let owned = OwnedAttrs::from_idents(attributes.iter().cloned());
         match syn::parse2::<CheckCall>(input)? {
             // `answer` reports a reserved name where the check answers.
             CheckCall::Query(q) => Ok(q.answer(&owned)),
@@ -110,15 +102,6 @@ pub fn check(
         }
     };
     run().unwrap_or_else(|e| e.to_compile_error())
-}
-
-/// Whether `name` (or `r#name`) can be turned into an `Ident` without a panic.
-fn is_attribute_name(name: &str) -> bool {
-    let name = name.strip_prefix("r#").unwrap_or(name);
-    let mut chars = name.chars();
-    matches!(chars.next(), Some(c) if c == '_' || c.is_alphabetic())
-        && chars.all(|c| c == '_' || c.is_alphanumeric())
-        && name != "_"
 }
 
 /// What a check receives: `(ARGS), ITEM`, after the prefix `@announce_format "1"` when
@@ -181,6 +164,8 @@ impl Parse for CheckInput {
 mod tests {
     use super::*;
     use crate::test_util::s;
+    use proc_macro2::Span;
+    use syn::parse_quote;
     use template_quote::quote;
 
     #[test]
@@ -198,7 +183,7 @@ mod tests {
         );
         let ok: CheckInput = syn::parse_quote! { (x, y), struct S; };
         assert!(ok.owned.is_empty() && ok.owned_attributes().is_empty());
-        let ok = ok.with_owned(OwnedAttrs::from_strs(&["a"]));
+        let ok = ok.with_owned(OwnedAttrs::from_idents([parse_quote!(a)]));
         assert!(ok.owned.contains("a"));
     }
 
@@ -208,7 +193,7 @@ mod tests {
             syn::parse_quote! { @__announce_attrs [ a::check!, b::check!, f::finish! ] { st } }
         };
         let mut ran = false;
-        let out = check(q(), &["my_lib", "other"], |_| {
+        let out = check(q(), &[parse_quote!(my_lib), parse_quote!(other)], |_| {
             ran = true;
             Ok(TokenStream::new())
         });
@@ -223,8 +208,24 @@ mod tests {
             s(out),
             "b::check!{@announce_format\"1\"@__announce_attrs[b::check!,f::finish!]{st}}"
         );
-        // Names are written as text: a raw identifier is its plain name.
-        let out = check(q(), &["r#type", "type"], |_| unreachable!());
+        // A raw identifier is its plain name, also when it comes first, and a repeated name
+        // is kept once, in the order of first use.
+        let plain_type = Ident::new("type", Span::call_site());
+        let out = check(
+            q(),
+            &[
+                parse_quote!(r#type),
+                plain_type,
+                parse_quote!(a),
+                parse_quote!(r#a),
+            ],
+            |_| unreachable!(),
+        );
+        assert_eq!(
+            s(out),
+            "b::check!{@announce_format\"1\"@__announce_attrs[b::check!,f::finish!]{stattrs(type,a)}}"
+        );
+        let out = check(q(), &[parse_quote!(r#type)], |_| unreachable!());
         assert_eq!(
             s(out),
             "b::check!{@announce_format\"1\"@__announce_attrs[b::check!,f::finish!]{stattrs(type)}}"
@@ -243,7 +244,7 @@ mod tests {
         let mut seen = None;
         let out = check(
             syn::parse_quote! { (x, y), #[my_lib(a)] struct S { #[other] a: u8, #[kept] b: u8 } },
-            &["my_lib", "other"],
+            &[parse_quote!(my_lib), parse_quote!(other)],
             |c| {
                 seen = Some((
                     s(&c.args),
@@ -302,26 +303,27 @@ mod tests {
             syn::parse_quote! { @__announce_attrs [ a!, f::finish! ] { st } },
             syn::parse_quote! { (), struct S; },
         ] {
-            let out = s(check(input, &["my_lib", "doc"], |_| unreachable!()));
+            let out = s(check(
+                input,
+                &[parse_quote!(my_lib), parse_quote!(doc)],
+                |_| unreachable!(),
+            ));
             assert!(
                 out.contains("compile_error") && out.contains("`doc`cannotbeanownedattributename"),
                 "{}",
                 out
             );
         }
-        // A name that is not an identifier is an error, not a panic.
-        for bad in ["", "my-lib", "1st", "_", "a b", "r#"] {
-            let out = s(check(
-                syn::parse_quote! { (), struct S; },
-                &[bad],
-                |_| unreachable!(),
-            ));
-            assert!(
-                out.contains("compile_error") && out.contains("isnotanidentifier"),
-                "{:?}: {}",
-                bad,
-                out
-            );
-        }
+        // A raw identifier is its plain name: `r#doc` is `doc`, which is reserved.
+        let out = s(check(
+            syn::parse_quote! { (), struct S; },
+            &[parse_quote!(r#doc)],
+            |_| unreachable!(),
+        ));
+        assert!(
+            out.contains("compile_error") && out.contains("`doc`cannotbeanownedattributename"),
+            "{}",
+            out
+        );
     }
 }

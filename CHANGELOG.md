@@ -31,6 +31,9 @@
 - `#[announce]` on a `pub` item in a proc-macro crate no longer fails with "cannot export
   macro_rules! macros from a `proc-macro` crate type currently". There the trampoline is
   `pub(crate)`, as for a `pub(crate)` item, and elsewhere it is exported as before.
+- A check or `meta = ..` entry with the bare name `mock`, `type_leak` or `attrs` is an error at the
+  name: announce writes those elements in `META`, and its readers take them for its own. Write a
+  path, such as `my_lib::mock`.
 - An item made by a `macro_rules!` that has another attribute after `#[announce]` keeps the
   invisible groups of its fragments, so `&'static $t` with `$t` = `dyn A + B` no longer fails with
   "ambiguous `+`". The copies that callbacks get have parentheses for such a trait object and for an
@@ -188,6 +191,10 @@
   `CheckInput`, `Query`, `CheckCall`, `check_type` and `check_trait`, with the docs of the
   attribute query (`announce::helper::attrs`, which is gone). `announce::transform` has
   `transformer` and `signature_only`.
+- Breaking: `check::check` takes the names of the attributes it owns as `&[Ident]`
+  (`&[syn::parse_quote!(my_lib)]`), where 0.2.0's `announce::helper::check` took `&[&str]`. A name
+  that is not an identifier (`"a²"`) can no longer reach it and panic. `OwnedAttrs::from_strs` is
+  replaced by `OwnedAttrs::from_idents`.
 - A `$` in the META of a trampoline no longer breaks the macro. The META is escaped like the item
   is: a `meta = my_lib::p($r:expr)` of the author, and a `$` in an error of type-leak in the
   `type_leak(..)` of an item with a `repeater`, come out as written. Before, they were read as
@@ -211,6 +218,9 @@
 - A `mock` with a `repeater` that carries a relative type naming `Self` (`Wrap<Self>`) is an
   error at that type. The impl of such a type names the item, which a mock does not emit, so it
   did not compile. Write the type with an absolute path (`crate::Wrap<Self>`).
+- Breaking: an option that is given twice in one `#[announce(..)]` is an error at the second key
+  (``announce: `macro_name` is given twice``). Before, the last value won silently:
+  `emit_item = false, emit_item = true` emitted the item. `meta` and the checks may repeat.
 
 ### Removed
 
@@ -224,8 +234,8 @@
   `announce-core` alone adds `type-leak` itself).
 - These are not public any more: `announce::helper::gensym`, `payload` and `remove_attributes`,
   `ContList::name_dummies`, `Input::option_items`, `newest` and `forward_transformed`,
-  `CheckInput::with_owned`, and `OwnedAttrs::from_idents`, `extend`, `parse_names` and
-  `check_names`. The rest of `OwnedAttrs` stays.
+  `CheckInput::with_owned`, and `OwnedAttrs::extend`, `parse_names` and `check_names`. The rest
+  of `OwnedAttrs` stays, except `from_strs` (see Changed).
 - `announce::machinery::finish`, `try_finish` and `SINGLE_COPY_THRESHOLD`. `finish` is the code
   behind the hidden `finish!` macro, which a library does not call. `layout = auto` holds an item
   once when it has more than 300 tokens with its `META`.

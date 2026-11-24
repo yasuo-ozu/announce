@@ -147,6 +147,7 @@ fn reserved(name: &str) -> Option<&'static str> {
 /// them in the payload that callbacks receive. What the definer writes and gets is
 /// described in [`#[announce]`][announce-checks].
 ///
+/// - Names are identifiers: [`from_idents`](Self::from_idents) makes the set.
 /// - A check owns names by answering the attribute query with them
 ///   ([`Query::answer`](crate::check::Query::answer); [`check()`](crate::check::check)
 ///   does it for a proc-macro check).
@@ -177,7 +178,7 @@ fn reserved(name: &str) -> Option<&'static str> {
 /// ```
 /// # use announce_core as announce;
 /// use announce::format::OwnedAttrs;
-/// let owned = OwnedAttrs::from_strs(&["my_lib"]);
+/// let owned = OwnedAttrs::from_idents([syn::parse_quote!(my_lib)]);
 /// let mut item: syn::Item = syn::parse_quote! {
 ///     #[derive(Debug)]
 ///     struct S { #[my_lib(skip)] a: u8, #[my_lib::tag = "x"] #[doc = "kept"] b: u8 }
@@ -207,16 +208,30 @@ impl OwnedAttrs {
         Self::default()
     }
 
-    /// From identifiers; a repeated name is kept once, in the order of first use.
-    pub(crate) fn from_idents(names: impl IntoIterator<Item = Ident>) -> Self {
+    /// From identifiers. A repeated name is kept once, in the order of first use. A raw
+    /// identifier (`r#type`) is its plain name.
+    ///
+    /// ```
+    /// # use announce_core as announce;
+    /// use announce::format::OwnedAttrs;
+    /// let owned = OwnedAttrs::from_idents([
+    ///     syn::parse_quote!(b),
+    ///     syn::parse_quote!(a),
+    ///     syn::parse_quote!(b),
+    ///     syn::parse_quote!(r#a),
+    /// ]);
+    /// assert_eq!(owned.names().len(), 2);
+    /// assert!(owned.contains("a") && owned.contains("b"));
+    /// ```
+    pub fn from_idents(names: impl IntoIterator<Item = Ident>) -> Self {
         let mut out = OwnedAttrs::new();
         out.extend(names);
         out
     }
 
-    /// From names written as text (`"my_lib"`; a raw identifier `"r#type"` is its
-    /// plain name).
-    pub fn from_strs(names: &[&str]) -> Self {
+    /// From names written as text, for the unit tests of this crate.
+    #[cfg(test)]
+    pub(crate) fn from_strs(names: &[&str]) -> Self {
         Self::from_idents(
             names
                 .iter()
@@ -224,10 +239,12 @@ impl OwnedAttrs {
         )
     }
 
-    /// Adds names; a name that is already present is skipped.
+    /// Adds names; a name that is already present is skipped. A raw identifier is added
+    /// as its plain name.
     pub(crate) fn extend(&mut self, names: impl IntoIterator<Item = Ident>) {
         for n in names {
-            if !self.contains(&n.unraw().to_string()) {
+            let n = n.unraw();
+            if !self.contains(&n.to_string()) {
                 self.names.push(n);
             }
         }
@@ -580,8 +597,19 @@ mod tests {
 
     #[test]
     fn names_are_unique_ordered_and_printed() {
-        let o = OwnedAttrs::from_strs(&["b", "a", "b", "r#a"]);
+        let o = OwnedAttrs::from_idents([
+            syn::parse_quote!(b),
+            syn::parse_quote!(a),
+            syn::parse_quote!(b),
+            syn::parse_quote!(r#a),
+        ]);
         assert_eq!(s(&o), "attrs(b,a)");
+        // A raw identifier is its plain name, also the first time.
+        let plain = Ident::new("type", Span::call_site());
+        let raw = OwnedAttrs::from_idents([syn::parse_quote!(r#type), plain.clone()]);
+        assert_eq!(s(&raw), "attrs(type)");
+        assert!(raw.contains("type") && raw.names().len() == 1);
+        assert_eq!(raw, OwnedAttrs::from_idents([plain]));
         assert_eq!(s(OwnedAttrs::new()), "");
         let back = OwnedAttrs::parse_names(quote! { b, a }).unwrap();
         assert_eq!(back, o);
@@ -602,11 +630,15 @@ mod tests {
             "announce",
             "clippy",
         ] {
-            let e = OwnedAttrs::from_strs(&[bad]).check_names().unwrap_err();
+            let e = OwnedAttrs::from_idents([Ident::new(bad, Span::call_site())])
+                .check_names()
+                .unwrap_err();
             assert!(e.to_string().contains(bad), "{}: {}", bad, e);
         }
         for ok in ["my_lib", "skip", "sumtype", "serde", "doc_hidden"] {
-            OwnedAttrs::from_strs(&[ok]).check_names().unwrap();
+            OwnedAttrs::from_idents([Ident::new(ok, Span::call_site())])
+                .check_names()
+                .unwrap();
         }
     }
 }

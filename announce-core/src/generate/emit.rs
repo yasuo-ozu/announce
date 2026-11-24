@@ -225,6 +225,10 @@ pub(crate) fn emit(
 ) -> Result<TokenStream> {
     let item = &prep.item;
     let (ident, vis) = ident_vis(item)?;
+    // The options were checked when they were parsed. `Options` can be built by hand too
+    // (`announce::machinery`), and the trampoline would list a check or `meta` entry named
+    // `mock`, `type_leak` or `attrs` as an element of announce's.
+    opts.check_reserved()?;
 
     // What the compiler sees: without the owned attributes, with the docs.
     let real_item = real_item(prep, opts, owned);
@@ -659,6 +663,47 @@ mod tests {
         // `emit_item = false`: nothing is emitted for rustc at all.
         let out = generate_for("emit_item = false", &["my_lib"], item.clone());
         assert!(out.starts_with("#[doc(hidden)]"), "{}", out);
+    }
+
+    #[test]
+    fn a_check_or_meta_of_the_name_of_an_element_of_announce_is_refused_by_hand_too() {
+        // `Options` has public fields: the options that parsing refuses are refused here too.
+        let item: Item = syn::parse2(quote! { pub struct S; }).unwrap();
+        let built = |name: &str| crate::options::Check {
+            path: syn::parse_str(name).unwrap(),
+            args: None,
+        };
+        for name in ["mock", "type_leak", "attrs"] {
+            let as_meta = Options {
+                metas: vec![built(name)],
+                ..Options::default()
+            };
+            let as_check = Options {
+                checks: vec![built(name)],
+                ..Options::default()
+            };
+            for opts in [as_meta, as_check] {
+                let e = generate(item.clone(), &opts, 1, &OwnedAttrs::new())
+                    .err()
+                    .unwrap()
+                    .to_string();
+                assert!(
+                    e.contains(&format!(
+                        "`{}` is the name of an element that announce writes",
+                        name
+                    )),
+                    "{}: {}",
+                    name,
+                    e
+                );
+            }
+            // A path is the definer's own.
+            let path = Options {
+                metas: vec![built(&format!("my_lib::{}", name))],
+                ..Options::default()
+            };
+            assert!(generate(item.clone(), &path, 1, &OwnedAttrs::new()).is_ok());
+        }
     }
 
     #[test]
