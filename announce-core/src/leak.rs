@@ -55,9 +55,12 @@
 //! ```
 //!
 //! `KEY` and `ARGS` are those of [`type_leak::Projection`]; announce gives it the `id` of the
-//! table. Each impl has `#[allow(deprecated)]`: it names the item and the types that it carries,
-//! which may be `#[deprecated]`, and the author wrote no use of them there. The payload stays the
-//! original item. The META of the entry is
+//! table. Each impl has `#[allow(deprecated, unknown_lints, non_local_definitions)]`: it names the
+//! item and the types that it carries, which may be `#[deprecated]`, and the author wrote no use of
+//! them there; and where the item is in a function body, the trait and the self type of the impl
+//! are not the item's, which is a `non_local_definitions` of rustc (an anonymous `const _` around
+//! the impls does not help: rustc takes what is in it as written where the `const` is). The
+//! payload stays the original item. The META of the entry is
 //!
 //! ```text
 //! type_leak(repeater = .., id = .., context = .., referrer = [..])
@@ -352,8 +355,15 @@ pub(crate) fn table(item: &Item, opts: &crate::options::Options, random: u64) ->
         let mut imp: ItemImpl = r.into();
         imp.attrs.push(syn::parse_quote!(#[doc(hidden)]));
         // The impl names the item (for `Self`) and the types that it carries, which may be
-        // deprecated: it is no use of them that the author wrote.
-        imp.attrs.push(syn::parse_quote!(#[allow(deprecated)]));
+        // deprecated: it is no use of them that the author wrote. In a function body the trait
+        // and the self type (`()`, or a type parameter) are not the item's, so rustc's
+        // `non_local_definitions` would warn, and a crate that denies warnings would not build. It
+        // is the same in an anonymous `const _` (rustc takes its items as written where the
+        // `const` is), so the impls are not wrapped. `unknown_lints` is in the list for a
+        // toolchain that does not know the lint (before 1.79), which would warn.
+        imp.attrs.push(syn::parse_quote!(
+            #[allow(deprecated, unknown_lints, non_local_definitions)]
+        ));
         imp.to_tokens(&mut impls);
     }
     let has_errors = !referrer.errors().is_empty();
@@ -956,14 +966,14 @@ mod tests {
         assert_eq!(
             impls(quote! { struct S { a: Local<Self> } }),
             format!(
-                "#[doc(hidden)]#[allow(deprecated)]implcrate::__repeater::RepeaterN<(),{}>forS{{typeType=Local<Self>;}}",
+                "#[doc(hidden)]#[allow(deprecated,unknown_lints,non_local_definitions)]implcrate::__repeater::RepeaterN<(),{}>forS{{typeType=Local<Self>;}}",
                 k0
             )
         );
         assert_eq!(
             impls(quote! { enum E { A(Local<Self>) } }),
             format!(
-                "#[doc(hidden)]#[allow(deprecated)]implcrate::__repeater::RepeaterN<(),{}>forE{{typeType=Local<Self>;}}",
+                "#[doc(hidden)]#[allow(deprecated,unknown_lints,non_local_definitions)]implcrate::__repeater::RepeaterN<(),{}>forE{{typeType=Local<Self>;}}",
                 k0
             )
         );
@@ -971,9 +981,9 @@ mod tests {
         assert_eq!(
             impls(quote! { struct S<T> { a: Local<Self>, b: Other<T> } }),
             format!(
-                "#[doc(hidden)]#[allow(deprecated)]impl<T>crate::__repeater::RepeaterN<(T,),{}>forS<T>\
+                "#[doc(hidden)]#[allow(deprecated,unknown_lints,non_local_definitions)]impl<T>crate::__repeater::RepeaterN<(T,),{}>forS<T>\
                  {{typeType=Local<Self>;}}\
-                 #[doc(hidden)]#[allow(deprecated)]impl<T>crate::__repeater::RepeaterN<(T,),{}>for()\
+                 #[doc(hidden)]#[allow(deprecated,unknown_lints,non_local_definitions)]impl<T>crate::__repeater::RepeaterN<(T,),{}>for()\
                  {{typeType=Other<T>;}}",
                 k0, k1
             )
@@ -981,7 +991,7 @@ mod tests {
         assert_eq!(
             impls(quote! { trait Tr { fn f(&self) -> inner::G<Self>; } }),
             format!(
-                "#[doc(hidden)]#[allow(deprecated)]impl<__S:?::core::marker::Sized+Tr>crate::__repeater::RepeaterN<(),{}>for__S\
+                "#[doc(hidden)]#[allow(deprecated,unknown_lints,non_local_definitions)]impl<__S:?::core::marker::Sized+Tr>crate::__repeater::RepeaterN<(),{}>for__S\
                  {{typeType=inner::G<__S>;}}",
                 k0
             )
@@ -989,7 +999,7 @@ mod tests {
         assert_eq!(
             impls(quote! { trait Tr { type A; fn f(&self) -> inner::G<Self::A>; } }),
             format!(
-                "#[doc(hidden)]#[allow(deprecated)]impl<__S:?::core::marker::Sized+Tr>crate::__repeater::RepeaterN<(),{}>for__S\
+                "#[doc(hidden)]#[allow(deprecated,unknown_lints,non_local_definitions)]impl<__S:?::core::marker::Sized+Tr>crate::__repeater::RepeaterN<(),{}>for__S\
                  {{typeType=inner::G<<__S>::A>;}}",
                 k0
             )
@@ -998,6 +1008,34 @@ mod tests {
         let outcome = tabled(quote! { struct S { a: Local<Self> } });
         let read: TypeLeak = syn::parse2(outcome.meta).unwrap();
         assert_eq!(entries(&read).len(), 1);
+    }
+
+    #[test]
+    fn every_impl_allows_non_local_definitions() {
+        // In a function body the trait of the repeater and the self type of an impl (`()`, a type
+        // parameter, or an item that is not the one of the body) are not local, which rustc's
+        // `non_local_definitions` reports for each impl; an anonymous `const _` around the impls
+        // does not help (rustc takes it as written where it is). So each impl, of each of the three
+        // kinds (for `()`, for the item and for a trait's implementors), allows the lint, and the
+        // impls are not wrapped. `unknown_lints` is for a toolchain that does not know the lint.
+        let allow = "#[allow(deprecated,unknown_lints,non_local_definitions)]impl";
+        for (it, impls) in [
+            (quote! { struct S { a: Local } }, 1),
+            (quote! { struct S { a: Local<Self> } }, 1),
+            (quote! { struct S<T> { a: Local<Self>, b: Other<T> } }, 2),
+            (
+                quote! { trait Tr { fn f(&self) -> inner::G<Self>; fn g(&self) -> Local; } },
+                2,
+            ),
+        ] {
+            let text = squash(&tabled(it.clone()).impls);
+            assert_eq!(
+                text.matches("implcrate").count() + text.matches("impl<").count(),
+                impls
+            );
+            assert_eq!(text.matches(allow).count(), impls, "{}: {}", it, text);
+            assert!(!text.contains("const_"), "{}: {}", it, text);
+        }
     }
 
     /// The text of the error of a mock with a `repeater` for the type `ty`.

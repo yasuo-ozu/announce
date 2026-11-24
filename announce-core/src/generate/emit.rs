@@ -582,6 +582,28 @@ mod tests {
     }
 
     #[test]
+    fn the_impls_of_a_table_allow_the_lint_and_are_not_in_a_block() {
+        let opts: Options =
+            syn::parse_str("crate = ::l::announce, repeater = crate::__repeater").unwrap();
+        // An entry with `Self` and a relative trait path (the marker): the impls are items of the
+        // module, as the marker is (its trait must be in scope by name there). A `const _` block
+        // would not stop rustc's `non_local_definitions` in a function body (it takes what is in
+        // it as written where it is), so each impl allows the lint itself.
+        let item =
+            quote! { pub trait Tr: Base { fn f(&self) -> Local<Self>; fn g(&self) -> Other; } };
+        let out =
+            squash(generate(syn::parse2(item).unwrap(), &opts, 3, &OwnedAttrs::new()).unwrap());
+        let allow = "#[allow(deprecated,unknown_lints,non_local_definitions)]impl";
+        assert_eq!(out.matches(allow).count(), 2, "{}", out);
+        assert!(
+            out.contains("trait__AnnounceHere_0000000000000003{"),
+            "{}",
+            out
+        );
+        assert!(!out.contains("const_:()"), "{}", out);
+    }
+
+    #[test]
     fn owned_attributes_stay_in_the_payload_and_the_checks_only() {
         let item = quote! {
             #[my_lib(item)]

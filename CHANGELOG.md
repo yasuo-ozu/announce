@@ -30,6 +30,8 @@
 
 - A `mock` with `#[derive(..)]` (or a `cfg_attr` that has one) is an error at the derive, where
   rustc reported "cannot find type" twice: a mock is not emitted, so the derive's impls name nothing.
+- The impls of the table of a `repeater` have `#[allow(non_local_definitions)]`, so an item with a
+  `repeater` in a function body no longer warns (a crate with `deny(warnings)` builds).
 - `#[announce]` on a `pub` item in a proc-macro crate no longer fails with "cannot export
   macro_rules! macros from a `proc-macro` crate type currently". There the trampoline is
   `pub(crate)`, as for a `pub(crate)` item, and elsewhere it is exported as before.

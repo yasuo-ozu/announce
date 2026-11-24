@@ -699,6 +699,41 @@ pub mod derive {
         .into()
     }
 
+    /// `apply_leak_copy! { [..] COPY TYPE }`: a copy named `COPY` of the item of every entry, with
+    /// its table applied and `Self` written as `TYPE` (as `apply_leak_as!`). The copy has a name
+    /// of its own, so it can be made where the item is, in the same function body: its entries
+    /// resolve through the impls of the table, which are for the item (or an implementor of a
+    /// trait) that `TYPE` is.
+    #[proc_macro]
+    pub fn apply_leak_copy(input: TokenStream) -> TokenStream {
+        use syn::visit_mut::VisitMut;
+        announce::format::callback(input.into(), |input| {
+            struct Rest(syn::Ident, syn::Type);
+            impl syn::parse::Parse for Rest {
+                fn parse(input: syn::parse::ParseStream) -> syn::Result<Self> {
+                    Ok(Rest(input.parse()?, input.parse()?))
+                }
+            }
+            let Rest(name, ty) = input.rest_as()?;
+            let mut out = TokenStream2::new();
+            for e in input.entries_in_order() {
+                let table = e
+                    .type_leak()?
+                    .ok_or_else(|| syn::Error::new_spanned(&ty, "an entry without a table"))?;
+                let referrer = table.referrer.clone();
+                let mut item = renamed(e.item()?, &name)?;
+                referrer
+                    .visitor(table.context, &table.projection)
+                    .with_self(ty.clone())?
+                    .visit_item_mut(&mut item);
+                referrer.finish()?;
+                out.extend(quote! { #item });
+            }
+            Ok(out)
+        })
+        .into()
+    }
+
     /// Reads the `type_leak(..)` META through `Entry::type_leak` and records,
     /// for every entry in visiting order, `pub const <REST>: &[&str]` with
     /// `"-"` when the entry has no table, else `"[Type@Args,..]"`: each
@@ -4298,6 +4333,95 @@ pub mod defs {
         }
     }
 
+    /// Items with a `repeater` in a function body. The impls of their table have the trait of the
+    /// repeater, and `()` (or a type parameter) for `Self`, both outside of the body, which is
+    /// rustc's `non_local_definitions`: the impls allow the lint, and the module denies it (and all
+    /// the warnings), so the crate does not compile otherwise (`tests/repeater_in_fn.rs`). The
+    /// copies of the items are made in the body as well: the trampoline of an item of a body is
+    /// local to it, and so are the copies.
+    // The lint that a toolchain of the MSRV does not know: the `allow` comes first, or the `deny`
+    // of an unknown lint is an error.
+    #[allow(unknown_lints)]
+    #[deny(warnings, non_local_definitions)]
+    pub mod repeater_in_fn {
+        use super::announce;
+        use ::core::marker::PhantomData;
+
+        ::announce::define_repeater!(crate::repeater_in_fn::__in_fn_repeater);
+
+        pub mod inner {
+            pub struct Local;
+            pub struct Wrap<T: ?Sized>(pub ::core::marker::PhantomData<*const T>);
+        }
+        use inner::{Local, Wrap};
+
+        /// What the trampolines of the body say: the key, the META and the item of each.
+        pub fn body() -> &'static [(&'static str, &'static str, &'static str)] {
+            /// A `pub` struct with a relative field type: the impl is for `()`.
+            #[allow(dead_code)]
+            #[announce(repeater = crate::repeater_in_fn::__in_fn_repeater)]
+            pub struct Open {
+                pub a: Local,
+            }
+
+            /// Not `pub`, and its type names `Self`: the impl is for the struct itself.
+            #[allow(dead_code)]
+            #[announce(repeater = crate::repeater_in_fn::__in_fn_repeater)]
+            struct Closed {
+                a: Wrap<Self>,
+                b: Local,
+            }
+
+            /// A trait: the impl is for any implementor, `impl<__S: Tr> .. for __S`.
+            #[allow(dead_code)]
+            #[announce(repeater = crate::repeater_in_fn::__in_fn_repeater)]
+            trait Tr {
+                fn f(&self) -> Wrap<Self>;
+                fn g(&self) -> Local;
+            }
+
+            // The copies. Each entry of a copy is a projection of the repeater, which the impls
+            // above answer: `Local` for `()`, `Wrap<Closed>` for `Closed`, `Wrap<Impl>` for `Impl`.
+            Open! { [Open!, ::announce_test_derive::resolved_copy!] OpenCopy }
+            Closed! { [Closed!, ::announce_test_derive::apply_leak_copy!] ClosedCopy Closed }
+            struct Implementor;
+            impl Tr for Implementor {
+                fn f(&self) -> Wrap<Self> {
+                    Wrap(PhantomData)
+                }
+                fn g(&self) -> Local {
+                    Local
+                }
+            }
+            Tr! { [Tr!, ::announce_test_derive::apply_leak_copy!] TrCopy Implementor }
+
+            let open = OpenCopy { a: Local };
+            let closed = ClosedCopy {
+                a: Wrap::<Closed>(PhantomData),
+                b: Local,
+            };
+            impl TrCopy for Implementor {
+                fn f(&self) -> Wrap<Implementor> {
+                    Wrap(PhantomData)
+                }
+                fn g(&self) -> Local {
+                    Local
+                }
+            }
+            let _ = (
+                open.a,
+                closed.a,
+                closed.b,
+                <Implementor as Tr>::f(&Implementor),
+                <Implementor as TrCopy>::f(&Implementor),
+                <Implementor as TrCopy>::g(&Implementor),
+            );
+
+            Open! { [Open!, Closed!, Tr!, ::announce_test_derive::summary!] ALL }
+            ALL
+        }
+    }
+
     /// A mock is compiled in place, in a `const _` block, so the names in it resolve as at the
     /// item (`super::`, private items, the local items of a function body), and nothing can name
     /// it. `tests/mock_in_place.rs` reads the trampolines. The module denies the warnings that
@@ -4466,10 +4590,9 @@ pub mod defs {
         }
 
         /// A function body: the mock names a `pub` struct of the body. It is announced where it
-        /// is written, so the trampoline is called there. (The impls of the table are not
-        /// the copy of the mock: in a function body they are `non_local_definitions`, as for
-        /// any item with a `repeater` there.)
-        #[allow(non_local_definitions)]
+        /// is written, so the trampoline is called there. (The impls of the table are not the
+        /// copy of the mock: they are impls of a trait of the repeater, that the table allows to be
+        /// non-local, as for any item with a `repeater` in a function body.)
         pub fn in_a_fn() -> &'static [(&'static str, &'static str, &'static str)] {
             /// The type of the mock, in the body.
             pub struct InFn;

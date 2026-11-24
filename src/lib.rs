@@ -272,11 +272,12 @@
 /// ```
 ///
 /// For each relative type, `#[announce]` emits an impl of a trait of the repeater next to the
-/// item. It is for `()`. For a type that names `Self`, it depends on the item. For a `pub`
-/// struct, enum or union, the impl is for `()` too, and writes the item's type for `Self`. For
-/// another struct, enum or union, it is for the item itself. For a trait, it is for any
-/// implementor of the trait. (A `mock` is not emitted, so a type that names `Self` is an error
-/// there: see [Errors at the definition](#errors-at-the-definition).) With a `repeater`, `META`
+/// item (with `#[allow(non_local_definitions)]`: where the item is in a function body, the trait
+/// and `()` are not the body's, and rustc would warn). It is for `()`. For a type that names
+/// `Self`, it depends on the item. For a `pub` struct, enum or union, the impl is for `()` too,
+/// and writes the item's type for `Self`. For another struct, enum or union, it is for the item
+/// itself. For a trait, it is for any implementor of the trait. (A `mock` is not emitted, so a
+/// type that names `Self` is an error there: see [Errors at the definition](#errors-at-the-definition).) With a `repeater`, `META`
 /// always has one more element, `type_leak(..)`, with errors in it or without. Without a
 /// `repeater` it has none. A callback reads it with `announce::format::Entry::type_leak`. Its format is in
 /// [`announce::format::TypeLeak`]. `Entry::item_resolved` rewrites each relative type in the
