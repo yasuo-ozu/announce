@@ -211,3 +211,32 @@ fn the_emitted_items_keep_their_docs() {
         d::KeptWithDerive { a: 1 },
     );
 }
+
+#[test]
+fn the_repeater_module_needs_no_docs() {
+    // `defs::strict_docs` calls `define_repeater!` directly, in a module that denies
+    // `missing_docs`: the crate would not build if the module of the repeater lacked
+    // `#[allow(missing_docs)]`. Here its traits are used.
+    use announce_tests::defs::strict_docs::__strict_docs_repeater::{Repeater0, Repeater16};
+
+    struct Host;
+    impl Repeater0<u8, 0> for Host {
+        type Type = u16;
+    }
+    impl Repeater16<u8, 0> for Host {
+        type Type = [u8; 3];
+    }
+    fn size_0<H: Repeater0<u8, 0>>() -> usize
+    where
+        H::Type: Sized,
+    {
+        std::mem::size_of::<H::Type>()
+    }
+    fn size_16<H: Repeater16<u8, 0>>() -> usize
+    where
+        H::Type: Sized,
+    {
+        std::mem::size_of::<H::Type>()
+    }
+    assert_eq!((size_0::<Host>(), size_16::<Host>()), (2, 3));
+}

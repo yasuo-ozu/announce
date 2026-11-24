@@ -202,6 +202,12 @@ pub fn try_define_repeater(input: TokenStream) -> syn::Result<TokenStream> {
                  copy them. Defined by `announce::define_repeater!`; do not implement its traits \
                  or write its paths yourself."]
     });
+    // The 17 traits and their `type Type` have no docs, and a crate that denies `missing_docs`
+    // would need a wrapper module around the call to allow it. The hidden items are skipped by
+    // the lint already; the check after the module is private.
+    definition
+        .attrs
+        .push(syn::parse_quote! { #[allow(missing_docs)] });
     if let Some((_, items)) = &mut definition.content {
         items.extend(module_probe_items());
     }
@@ -279,9 +285,9 @@ mod tests {
 
     #[test]
     fn define_repeater_is_type_leaks_definition() {
-        // The tokens are `type_leak::repeater_definition()`'s, with the docs on top, the items
-        // of the check of `Entry::same_context_check` at the end of the module, and the check
-        // that the path is the module after it.
+        // The tokens are `type_leak::repeater_definition()`'s, with the docs and
+        // `#[allow(missing_docs)]` on top, the items of the check of `Entry::same_context_check`
+        // at the end of the module, and the check that the path is the module after it.
         let probe: TokenStream = module_probe_items()
             .iter()
             .map(|item| item.to_token_stream())
@@ -306,9 +312,16 @@ mod tests {
                 check
             );
             assert!(got.starts_with("#[doc="), "{}", got);
-            // A module, always `pub`, and its macro, named after it.
+            // A module, always `pub`, and its macro, named after it. `missing_docs` is allowed on
+            // the module, right in front of it: its traits have no docs.
             let name = path.rsplit("::").next().unwrap();
             assert!(got.contains(&format!("pubmod{}{{", name)), "{}", got);
+            assert!(
+                got.contains(&format!("#[allow(missing_docs)]pubmod{}{{", name)),
+                "{}",
+                got
+            );
+            assert_eq!(got.matches("missing_docs").count(), 1, "{}", got);
             assert!(
                 got.contains(&format!("macro_rules!{}_proj", name)),
                 "{}",

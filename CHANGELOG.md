@@ -35,6 +35,8 @@
 - `#[announce]` on a `pub` item in a proc-macro crate no longer fails with "cannot export
   macro_rules! macros from a `proc-macro` crate type currently". There the trampoline is
   `pub(crate)`, as for a `pub(crate)` item, and elsewhere it is exported as before.
+- The module of `define_repeater!` has `#[allow(missing_docs)]`, so a crate that denies
+  `missing_docs` needs no wrapper around the call.
 - A check or `meta = ..` entry with the bare name `mock`, `type_leak` or `attrs` is an error at the
   name: announce writes those elements in `META`, and its readers take them for its own. Write a
   path, such as `my_lib::mock`.

@@ -4314,6 +4314,17 @@ pub mod defs {
         pub struct NotEmitted<'a, T>(pub &'a T);
     }
 
+    /// `define_repeater!` called directly in a module that denies `missing_docs` (and every other
+    /// warning), with no wrapper module that allows it: the module that the macro writes has
+    /// `#[allow(missing_docs)]`, so its 17 traits and their `type Type` need no docs
+    /// (`tests/docs.rs`). The crate does not compile otherwise.
+    pub mod strict_docs {
+        //! The module of a repeater, defined where `missing_docs` is denied.
+        #![deny(warnings, missing_docs)]
+
+        ::announce::define_repeater!(crate::strict_docs::__strict_docs_repeater);
+    }
+
     pub mod derived {
         #[derive(announce_test_derive::Announced)]
         pub struct ByDerive {
