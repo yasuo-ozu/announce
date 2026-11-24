@@ -169,6 +169,41 @@ pub mod define_repeater_misuse {
     ::announce::define_repeater!(crate::__repeater<u8>);
 }
 
+// The path is the module where the macro is called: the macro `NAME_proj!` of the module reaches
+// the traits by that path, and a copy in another crate calls it. A path to nothing is an error at
+// the path (the first name that is missing), and not in a copy, far from here.
+#[subcrate(
+    ::announce,
+    should_error = "E0433",
+    should_spanned = "detail",
+    should_error = "aborting due to 1 previous error\n"
+)]
+pub mod define_repeater_path_to_nothing {
+    // The module is `crate::other::__repeater`, and `crate::detail` is not there.
+    pub mod other {
+        ::announce::define_repeater!(crate::detail::__repeater);
+    }
+}
+
+// The path of another repeater module is a mismatch of types, at the last name of the path. (The
+// second module has the macro of the first as well, so rustc says that, too.)
+#[subcrate(
+    ::announce,
+    should_error = "mismatched types",
+    should_error = "`__repeater_proj` is defined multiple times",
+    should_spanned = "__repeater",
+    should_error = "aborting due to 2 previous errors\n"
+)]
+pub mod define_repeater_path_of_another {
+    pub mod first {
+        ::announce::define_repeater!(crate::first::__repeater);
+    }
+
+    pub mod second {
+        ::announce::define_repeater!(crate::first::__repeater);
+    }
+}
+
 #[subcrate(
     ::announce,
     should_error = "`repeater` is not supported on type aliases",

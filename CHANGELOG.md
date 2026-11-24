@@ -61,6 +61,10 @@
   than the path of the module. `#[announce(repeater = crate::__repeater)]` names the module, and
   an error says so for a path that is no module of this crate (no `crate::` or `$crate::`, only
   `crate`, or with arguments).
+- `define_repeater!` checks that its path is the module where it is called. A wrong path
+  (`mod other { define_repeater!(crate::detail::__repeater); }`) compiled in the defining crate,
+  and every copy in a consumer failed with E0433 on `$crate::detail`. Now it is an error at the
+  call: E0433 at the path, or a mismatch of types for the path of another repeater module.
 - A crate that defines a repeater with `define_repeater!` and also copies its own announced items
   (a callback in the same crate, `Entry::item_resolved`) hits the deny-by-default lint
   `macro_expanded_macro_exports_accessed_by_absolute_paths`, because a proc macro writes the macro

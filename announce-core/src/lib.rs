@@ -159,12 +159,18 @@ pub fn run_announce(args: TokenStream, item: TokenStream) -> TokenStream {
 ///
 /// `$path` is the path of the module in the crate that expands the macro: `crate::__repeater`, or
 /// `crate::detail::__repeater` where the macro is in `pub mod detail`. `$crate::..` is accepted
-/// too, for a `macro_rules!` that calls it. The module is always `pub`. The output is the module,
-/// with 17 traits whose const parameters with defaults need Rust 1.59 in the crate that expands
-/// it, and the macro `NAME_proj!` (`NAME` is the name of the module), which `#[macro_export]`
-/// puts at the root of the crate. It also has a few hidden items for the check of
-/// `Entry::same_context_check` (`format::Entry`): a probe, the type of a module, the hash of a
-/// module path and `module_path!`. An error comes back as a `compile_error!` invocation; see
+/// too, for a `macro_rules!` that calls it. The path must be the module where the macro is
+/// called: the macro of the module reaches the traits by that path, and a copy in another crate
+/// calls it. A wrong path is a compile error at the call: the output has a check after the module.
+/// A path to nothing is an error at the path, and the path of another repeater module is a
+/// mismatch of types.
+///
+/// The module is always `pub`. It has 17 traits whose const parameters with defaults need Rust
+/// 1.59 in the crate that expands it, and the macro `NAME_proj!` (`NAME` is the name of the
+/// module), which `#[macro_export]` puts at the root of the crate. It also has a few hidden items
+/// for the check of `Entry::same_context_check` (`format::Entry`): a probe, the type of a module,
+/// the hash of a module path and `module_path!`. The check of the path is a hidden `const _`
+/// item after the module. An error in the input comes back as a `compile_error!` invocation; see
 /// [`try_define_repeater`] for a [`syn::Error`].
 pub fn define_repeater(input: TokenStream) -> TokenStream {
     try_define_repeater(input).unwrap_or_else(|e| e.to_compile_error())
@@ -199,7 +205,34 @@ pub fn try_define_repeater(input: TokenStream) -> syn::Result<TokenStream> {
     if let Some((_, items)) = &mut definition.content {
         items.extend(module_probe_items());
     }
-    Ok(quote! { #definition })
+    let check = path_is_here_check(&definition.ident, &path);
+    Ok(quote! { #definition #check })
+}
+
+/// The check that `path` names the module just written, in the scope of the call. The macro
+/// `NAME_proj!` of the module reaches the traits by the whole `path` (`crate` as `$crate`), and a
+/// copy in another crate calls it, so a path that is not the module breaks the copies, far from
+/// its cause. The probe of the module has the type of the module at both ends of a function that
+/// returns its argument: the left names the module by its bare name, which resolves where the
+/// macro was called (a `self::` path would miss it in a function body), and the right is `path`
+/// as given, with its spans and `$crate`. A path to nothing is an error at the argument, and the
+/// path of another repeater module is a mismatch of types, at the last name of `path` (the
+/// argument carries that span). A re-export of the module passes: it is the module. No prelude
+/// is needed.
+fn path_is_here_check(module: &syn::Ident, path: &syn::Path) -> syn::Item {
+    let last = path.segments.last().expect("a repeater path has a name");
+    let probe = syn::Ident::new("probe", last.ident.span());
+    syn::parse_quote! {
+        #[doc(hidden)]
+        const _: () = {
+            #[allow(dead_code)]
+            fn __announce_repeater_is_here(#probe: #module::__AnnounceProbe<0>)
+                -> #path::__AnnounceProbe<0>
+            {
+                #probe
+            }
+        };
+    }
 }
 
 /// The items that the check of `Entry::same_context_check` names through the repeater, so that it
@@ -246,8 +279,9 @@ mod tests {
 
     #[test]
     fn define_repeater_is_type_leaks_definition() {
-        // The tokens are `type_leak::repeater_definition()`'s, with the docs on top and the items
-        // of the check of `Entry::same_context_check` at the end of the module.
+        // The tokens are `type_leak::repeater_definition()`'s, with the docs on top, the items
+        // of the check of `Entry::same_context_check` at the end of the module, and the check
+        // that the path is the module after it.
         let probe: TokenStream = module_probe_items()
             .iter()
             .map(|item| item.to_token_stream())
@@ -258,11 +292,19 @@ mod tests {
             "crate::a::b::__my_repeater",
         ] {
             let out = try_define_repeater(ts(path)).unwrap();
-            let def = type_leak::repeater_definition(&syn::parse_str::<syn::Path>(path).unwrap());
+            let parsed = syn::parse_str::<syn::Path>(path).unwrap();
+            let def = type_leak::repeater_definition(&parsed);
             let expected = norm(&def.to_token_stream());
             let expected = format!("{}{}}}", expected.strip_suffix('}').unwrap(), norm(&probe));
+            let check = norm(&path_is_here_check(&def.ident, &parsed).to_token_stream());
             let got = norm(&out);
-            assert!(got.ends_with(&expected), "{}\n{}", got, expected);
+            assert!(
+                got.ends_with(&format!("{}{}", expected, check)),
+                "{}\n{}\n{}",
+                got,
+                expected,
+                check
+            );
             assert!(got.starts_with("#[doc="), "{}", got);
             // A module, always `pub`, and its macro, named after it.
             let name = path.rsplit("::").next().unwrap();
@@ -273,6 +315,36 @@ mod tests {
                 got
             );
         }
+    }
+
+    #[test]
+    fn define_repeater_checks_that_the_path_is_the_module() {
+        // After the module: a hidden `const _` with a function whose argument is the probe of the
+        // module by its bare name, and whose result is the probe at the path as given.
+        for (path, name) in [
+            ("crate::__repeater", "__repeater"),
+            ("crate::detail::__repeater", "__repeater"),
+            ("crate::a::b::__my_repeater", "__my_repeater"),
+        ] {
+            let got = norm(&define_repeater(ts(path)));
+            let check = format!(
+                "#[doc(hidden)]const_:()={{#[allow(dead_code)]fn__announce_repeater_is_here\
+                 (probe:{name}::__AnnounceProbe<0>)->{path}::__AnnounceProbe<0>{{probe}}}};",
+                name = name,
+                path = path
+            );
+            let module = got.find(&format!("pubmod{}{{", name)).unwrap();
+            let at = got
+                .find(&check)
+                .unwrap_or_else(|| panic!("{} in {}", check, got));
+            assert!(module < at, "{}", got);
+            // Nothing else follows the check, and it is there once.
+            assert!(got.ends_with(&check), "{}", got);
+            assert_eq!(got.matches("__announce_repeater_is_here").count(), 1);
+        }
+        // A bad input has the error only.
+        let bad = norm(&define_repeater(ts("crate")));
+        assert!(!bad.contains("__announce_repeater_is_here"), "{}", bad);
     }
 
     #[test]

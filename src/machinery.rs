@@ -131,7 +131,8 @@
 //! does: it takes the path of the module (`crate::__repeater`) and gives the module. Use it in a
 //! library whose own macro defines the repeater module in the users' crates. It needs Rust 1.59
 //! where it is expanded. The macro `NAME_proj!` of the module is at the root of that crate, so a
-//! crate can have one module of each name.
+//! crate can have one module of each name. The path must be the module where the output is
+//! expanded: the output checks it, and a wrong path is a compile error at the call.
 //!
 //! # Errors
 //!

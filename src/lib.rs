@@ -406,6 +406,13 @@ pub use announce_macros::announce;
 /// `NAME_proj!` (`NAME` is the name of the module, `__repeater_proj!` here). Do not write or
 /// implement them: `#[announce]` writes the impls, and callbacks in other crates call the macro.
 ///
+/// The path must be the module where the macro is called. The module is written there, and the
+/// macro `NAME_proj!` reaches the traits by that path. A callback in another crate calls the
+/// macro, so a wrong path would fail in the callback, far from the cause. The macro checks the
+/// path where it is called: a path to nothing is an error at the path (E0433), and the path of
+/// another repeater module is a mismatch of types (E0308). The check is a hidden `const _` item
+/// after the module.
+///
 /// The module must be:
 ///
 /// - reachable from the crate root, so that callers name it as `$crate::path::to::__repeater`
