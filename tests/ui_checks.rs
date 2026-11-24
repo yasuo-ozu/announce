@@ -115,8 +115,8 @@ pub mod owned_bad {
 #[subcrate(
     ::announce,
     announce_test_derive = derive,
-    should_error = "`Local` cannot be named outside its module",
-    should_spanned = "Local",
+    should_error = "add `repeater = ..` to the `#[announce]`, or write these types with absolute paths: `Local`",
+    should_spanned = "S",
     should_error = "aborting due to 1 previous error\n"
 )]
 pub mod owned_error_keeps_item {
@@ -125,7 +125,7 @@ pub mod owned_error_keeps_item {
     }
     use m::Local;
 
-    // The type-context error is the only error: the item (without its owned
+    // The error of the type context is the only error: the item (without its owned
     // attributes) is still emitted, so the use of `S` below is fine.
     #[announce::announce(announce_test_derive::lib_check)]
     pub struct S {

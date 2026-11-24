@@ -36,7 +36,7 @@ use subcrate::subcrate;
     should_error = "aborting due to 14 previous errors\n",
 )]
 pub mod same_context {
-    ::announce::define_repeater!(pub Repeater);
+    ::announce::define_repeater!(crate::__repeater);
 
     #[macro_use]
     mod m {
@@ -45,19 +45,19 @@ pub mod same_context {
 
         const ONE: isize = 1;
 
-        #[announce::announce(repeater = crate::Repeater)]
+        #[announce::announce(repeater = crate::__repeater)]
         pub struct Item<T: UiBase> {
             pub t: T,
             pub a: UiLocal,
         }
 
-        #[announce::announce(repeater = crate::Repeater)]
+        #[announce::announce(repeater = crate::__repeater)]
         pub enum Choice {
             A = ONE,
         }
 
         // Nothing to accept: it passes anywhere.
-        #[announce::announce(repeater = crate::Repeater)]
+        #[announce::announce(repeater = crate::__repeater)]
         pub struct Plain(pub UiLocal);
 
         macro_rules! through_the_check {
@@ -151,7 +151,7 @@ pub mod same_context {
         pub trait UiBase {}
         pub mod diagnostic {}
 
-        #[announce::announce(repeater = crate::Repeater)]
+        #[announce::announce(repeater = crate::__repeater)]
         pub struct Item<T: UiBase>(pub T);
 
         Item! { [Item!, announce::same_context!] }
@@ -188,7 +188,7 @@ pub mod same_context {
     should_error = "aborting due to 6 previous errors\n"
 )]
 pub mod same_context_errors {
-    ::announce::define_repeater!(pub Repeater);
+    ::announce::define_repeater!(crate::__repeater);
     pub mod inner {
         pub trait UiBase {}
         pub struct UiLocal;
@@ -202,17 +202,17 @@ pub mod same_context_errors {
 
         // A trait path in the supertrait and in a bound, a value path in a default, and a relative
         // type with an elided lifetime.
-        #[announce::announce(repeater = crate::Repeater)]
+        #[announce::announce(repeater = crate::__repeater)]
         pub trait Many: UiBase {
             const M: usize = LEN;
             fn f<T: UiBase>(&self, a: UiWrap<'_>, t: T);
         }
 
         // A name of the prelude, which a caller may shadow.
-        #[announce::announce(repeater = crate::Repeater)]
+        #[announce::announce(repeater = crate::__repeater)]
         pub struct InPrelude<T: Clone>(pub T);
 
-        #[announce::announce(repeater = crate::Repeater)]
+        #[announce::announce(repeater = crate::__repeater)]
         pub struct InWhere<T>
         where
             T: UiBase,
@@ -220,11 +220,11 @@ pub mod same_context_errors {
             pub t: T,
         }
 
-        #[announce::announce(repeater = crate::Repeater)]
+        #[announce::announce(repeater = crate::__repeater)]
         pub struct Twice<T: UiBase, U: UiBase>(pub T, pub U);
 
         // The relative type is carried by the repeater: no error, no check.
-        #[announce::announce(repeater = crate::Repeater)]
+        #[announce::announce(repeater = crate::__repeater)]
         pub struct Carried(pub UiLocal);
 
         // Fine inside the module.
@@ -250,12 +250,12 @@ pub mod same_context_errors {
     should_error = "aborting due to 2 previous errors"
 )]
 pub mod same_context_then_callback {
-    ::announce::define_repeater!(pub Repeater);
+    ::announce::define_repeater!(crate::__repeater);
 
     mod m {
         const ONE: isize = 1;
 
-        #[announce::announce(repeater = crate::Repeater)]
+        #[announce::announce(repeater = crate::__repeater)]
         pub enum Choice {
             A = ONE,
         }

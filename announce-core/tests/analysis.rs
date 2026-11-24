@@ -41,8 +41,13 @@ const PRIMITIVES: &[&str] = &[
     "u128", "usize", "f32", "f64",
 ];
 
-/// The fix that the error at the definition proposes for a relative type.
-const FIX: &str = "add `repeater = ..` to the `#[announce]`, or write the path absolutely";
+/// The sentence of the error at the definition of an item without a `repeater` that has types
+/// that need one: what the definer can do. The types follow, ``: `A`, `B` ``.
+const FIX: &str =
+    "add `repeater = ..` to the `#[announce]`, or write these types with absolute paths";
+
+/// The same for a type alias, which takes no `repeater`.
+const FIX_ALIAS: &str = "a type alias takes no `repeater`: write these types with absolute paths";
 
 /// What the attribute and the derive made of an item.
 #[derive(Default)]
@@ -83,7 +88,7 @@ impl std::fmt::Debug for Answer {
                 "{} entries {:?}, {} errors",
                 entries(t).len(),
                 entries(t),
-                t.result.errors().len()
+                t.referrer.errors().len()
             ),
         };
         write!(
@@ -104,7 +109,7 @@ impl std::fmt::Debug for Answer {
     }
 }
 
-/// An option combination. `repeater` is always `crate::R`.
+/// An option combination. `repeater` is always `crate::__repeater`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Opts {
     primitive: bool,
@@ -131,7 +136,7 @@ impl Opts {
             v.push("allow_std_prelude = true");
         }
         if self.repeater {
-            v.push("repeater = crate::R");
+            v.push("repeater = crate::__repeater");
         }
         v.join(", ")
     }
@@ -400,23 +405,24 @@ fn tidy(ts: impl ToTokens) -> String {
         .collect()
 }
 
-/// The entries of a table, as written: the table with its errors ignored.
+/// The entries of a table, as written.
 fn entries(t: &TypeLeak) -> Vec<String> {
-    t.result
-        .clone()
-        .ignore_if(|_| true)
-        .finish()
-        .unwrap()
-        .iter()
-        .map(|(_, ty, _)| tidy(ty))
-        .collect()
+    t.referrer.iter().map(|(_, ty, _)| tidy(ty)).collect()
 }
 
-/// An error of announce itself (`definition_error`: the cause of a relative or carried type).
-/// Everything else is an error of type-leak, passed through.
+/// The one error of announce itself at the definition: types that need a repeater, where there is
+/// none. Everything else is an error of type-leak.
 fn is_own(m: &str) -> bool {
-    m.starts_with('`')
-        && (m.contains("` cannot be named outside its module") || m.contains("` cannot be carried"))
+    m.starts_with(FIX) || m.starts_with(FIX_ALIAS)
+}
+
+/// The types that an error of announce's lists: the sentence alone, or followed by ``: `A`, `B` ``.
+fn is_listed(m: &str) -> bool {
+    let list = m
+        .strip_prefix(FIX)
+        .or_else(|| m.strip_prefix(FIX_ALIAS))
+        .unwrap_or("");
+    list.is_empty() || (list.starts_with(": `") && list.ends_with('`'))
 }
 
 /// What a callback gets: `entry` as the one entry of an `Input`.
@@ -445,7 +451,7 @@ enum Want {
     Accepted(Acc),
     /// Rejected at the definition, with exactly these messages.
     Exact(Vec<String>),
-    /// Rejected with one cause of announce's, that ends with the fix. The type text in it is
+    /// Rejected with the one error of announce's (the fix, and the types). The type text in it is
     /// type-leak's entry: it is not pinned.
     Own,
     /// Rejected with one error of type-leak's, that contains the text.
@@ -456,10 +462,7 @@ const U8: Option<&[&str]> = Some(&["u8"]);
 
 /// The error of a relative type that needs a repeater.
 fn cannot_name(ty: &str) -> Want {
-    Want::Exact(vec![format!(
-        "`{}` cannot be named outside its module: {}",
-        ty, FIX
-    )])
+    Want::Exact(vec![format!("{}: `{}`", FIX, ty)])
 }
 
 /// Accepted with the check of `u8` and no META.
@@ -501,11 +504,11 @@ fn verify(a: &Answer, want: &Want) -> Result<(), String> {
                 (None, None) => {}
                 (Some(Ok(t)), Some((n, e))) => {
                     let got = entries(t);
-                    if (got.len(), t.result.errors().len()) != (n, e) {
+                    if (got.len(), t.referrer.errors().len()) != (n, e) {
                         return Err(format!(
                             "the META has {:?} entries and {} errors, want {:?}",
                             got,
-                            t.result.errors().len(),
+                            t.referrer.errors().len(),
                             (n, e)
                         ));
                     }
@@ -558,10 +561,10 @@ fn verify(a: &Answer, want: &Want) -> Result<(), String> {
                 }
                 Want::Own
                     if a.errors.len() != 1
-                        || !is_own(&a.errors[0])
-                        || !a.errors[0].ends_with(FIX) =>
+                        || !a.errors[0].starts_with(FIX)
+                        || !is_listed(&a.errors[0]) =>
                 {
-                    return Err(format!("want one own cause with the fix: {:?}", a.errors));
+                    return Err(format!("want one own error with the fix: {:?}", a.errors));
                 }
                 Want::Foreign(text)
                     if a.errors.len() != 1
@@ -600,13 +603,9 @@ fn every_analysed_kind_gets_the_primitive_check() {
     const MODULE: &str = "`repeater` is supported on struct, enum, union and trait items";
     let alias = || Want::Exact(vec![ALIAS.to_string()]);
     let with_table = |entries, errors| Want::Accepted(table(entries, errors));
-    // (item, without `repeater`, with `repeater = crate::R`)
+    // (item, without `repeater`, with `repeater = crate::__repeater`)
     let rows: Vec<(&str, Want, Want)> = vec![
-        (
-            "pub struct S { pub a: u8 }",
-            checked(),
-            with_table(0, 0),
-        ),
+        ("pub struct S { pub a: u8 }", checked(), with_table(0, 0)),
         ("pub enum E { A(u8), B }", checked(), with_table(0, 0)),
         ("pub union U { pub a: u8 }", checked(), with_table(0, 0)),
         (
@@ -642,11 +641,40 @@ fn every_analysed_kind_gets_the_primitive_check() {
         ),
         (
             "pub type A = (u8, Local);",
-            Want::Exact(vec![
-                "`Local` cannot be named outside its module (a relative path in a type alias): write the path absolutely"
-                    .to_string(),
-            ]),
+            Want::Exact(vec![format!("{}: `Local`", FIX_ALIAS)]),
             alias(),
+        ),
+        // A const generic of a type that is no primitive: the type that uses it is no entry, but
+        // an error of type-leak's (`ConstWithoutSlot`). Without a `repeater` it is an error at the
+        // definition, and with one it is carried in the table.
+        (
+            "pub struct S<const N: crate::Idx> { pub a: Wrap<N> }",
+            Want::Foreign("Wrap<N>"),
+            Want::Accepted(Acc {
+                meta: Some((0, 1)),
+                marker: true,
+                ..Acc::default()
+            }),
+        ),
+        // An entry that names `Self` has an impl for what `Self` means: with a `repeater` it is
+        // fine, and its impl, for `()`, writes the `pub` item's type for `Self`.
+        (
+            "pub struct S { pub a: Local<Self>, pub b: Other<Self> }",
+            Want::Own,
+            Want::Accepted(Acc {
+                meta: Some((2, 0)),
+                impls: 2,
+                ..Acc::default()
+            }),
+        ),
+        (
+            "pub trait Tr { fn f(&self) -> Local<Self>; }",
+            Want::Own,
+            Want::Accepted(Acc {
+                meta: Some((1, 0)),
+                impls: 1,
+                ..Acc::default()
+            }),
         ),
         (
             "pub struct S<T: Base> { pub a: u8, pub t: T }",
@@ -850,41 +878,38 @@ fn check_rejected(cx: &Case, a: &Answer, bad: &mut Vec<String>) {
     if a.trampoline || a.check_items > 0 || a.repeater_impls > 0 || a.marker {
         bad.push(format!("rejected, and yet it emits: {:?}", a));
     }
-    // announce's causes come first, then type-leak's errors.
+    // announce's error comes first, then type-leak's errors, and announce has one at most.
     let own: Vec<bool> = a.errors.iter().map(|m| is_own(m)).collect();
     if own.windows(2).any(|w| !w[0] && w[1]) {
         bad.push(format!(
-            "a cause of announce's after an error: {:?}",
+            "an error of announce's after an error: {:?}",
             a.errors
         ));
+    }
+    if own.iter().filter(|o| **o).count() > 1 {
+        bad.push(format!("more than one error of announce's: {:?}", a.errors));
     }
     for (m, own) in a.errors.iter().zip(&own) {
         if m.trim().is_empty() {
             bad.push("an empty message".into());
         }
-        if *own
-            && !(m.ends_with(&format!(": {}", FIX))
-                || m.ends_with(": write the path absolutely")
-                || m.ends_with(": use a primitive type for the const parameter"))
-        {
-            bad.push(format!("a cause without a known fix: {}", m));
+        if *own && !is_listed(m) {
+            bad.push(format!("an error that does not list the types: {}", m));
         }
-        if rep && m.contains("add `repeater = ..`") {
+        if *own && rep {
             bad.push(format!("asks for the repeater that is there: {}", m));
         }
-        if !rep && m.contains("cannot be carried") {
-            bad.push(format!("an encode cause without a table: {}", m));
-        }
-        if cx.alias && m.contains("add `repeater = ..`") {
+        if *own && cx.alias && !m.starts_with(FIX_ALIAS) {
             bad.push(format!("an alias is told to add a repeater: {}", m));
         }
-        if !cx.alias && m.contains("in a type alias") {
-            bad.push(format!("the reason of an alias on another kind: {}", m));
+        if *own && !cx.alias && !m.starts_with(FIX) {
+            bad.push(format!("a type alias text on another kind: {}", m));
         }
-        if rep && !cx.alias && !cx.module && !own {
-            // The errors of type-leak's go to the META.
-            bad.push(format!("an error of type-leak's at the definition: {}", m));
-        }
+    }
+    if rep && !cx.alias && !cx.module {
+        // The errors of type-leak go to the META, and its entries all get an impl: nothing is
+        // left to report at the definition.
+        bad.push(format!("an error with a repeater: {:?}", a.errors));
     }
     if rep && (cx.alias || cx.module) {
         let want = if cx.alias {
@@ -901,11 +926,11 @@ fn check_rejected(cx: &Case, a: &Answer, bad: &mut Vec<String>) {
 /// I6 (the META with a repeater), I7 (the consumer) and I8 (`same_context`).
 fn check_meta(a: &Answer, t: &TypeLeak, st: &mut Stats, bad: &mut Vec<String>) {
     let n = entries(t).len();
-    let errors = t.result.errors().len();
+    let errors = t.referrer.errors().len();
     if errors > 0 {
         st.metas_with_errors += 1;
     }
-    if tidy(&t.projection.path) != "crate::R" {
+    if tidy(&t.projection.path) != "crate::__repeater" {
         bad.push(format!("the projection is {}", tidy(&t.projection.path)));
     }
     if a.repeater_impls != n {
@@ -1007,10 +1032,10 @@ fn run_item(item: &Item, combos: &[Opts], st: &mut Stats) {
         accepted.insert(o, a.refused.is_none() && a.errors.is_empty());
     }
     // I9: more allowed names never turn an accepted item into a rejected one. Not asserted
-    // with a repeater: there a relative type that names `Self` is rejected at the definition, but
-    // once another bound of the item has an entry, type-leak makes the same part one of its
-    // errors, which the META carries, and the item is accepted. Turning an option off can
-    // make that happen.
+    // with a repeater: there an entry that has no impl is rejected at the definition, but once
+    // another bound of the item has an entry, type-leak makes the same part one of its errors,
+    // which the META carries, and the item is accepted. Turning an option off can make that
+    // happen.
     for (&p, &pa) in &accepted {
         for (&q, &qa) in &accepted {
             if !p.repeater

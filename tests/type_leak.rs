@@ -8,16 +8,9 @@ fn table_of(meta: &str) -> TypeLeak {
     syn::parse_str(&meta.replace("$crate", "crate")).unwrap_or_else(|e| panic!("{}: {}", e, meta))
 }
 
-/// How many entries a table has: its errors are ignored in a copy.
+/// How many entries a table has.
 fn entries_of(table: &TypeLeak) -> usize {
-    table
-        .result
-        .clone()
-        .ignore_if(|_| true)
-        .finish()
-        .unwrap()
-        .iter()
-        .count()
+    table.referrer.iter().count()
 }
 
 fn norm(s: &str) -> String {
@@ -52,7 +45,7 @@ fn repeater_with_only_absolute_types_has_an_empty_table() {
     let meta = without_id(empty::re::M[0]);
     assert!(
         meta.starts_with(
-            "type_leak(repeater=$crate::empty_table::Repeater,id=ID,context=0,result=["
+            "type_leak(repeater=$crate::empty_table::__empty_table_repeater,id=ID,context=0,referrer=["
         ),
         "{}",
         meta
@@ -60,7 +53,7 @@ fn repeater_with_only_absolute_types_has_an_empty_table() {
     // No entry and no error.
     let table = table_of(empty::re::M[0]);
     assert_eq!(entries_of(&table), 0);
-    assert!(table.result.errors().is_empty());
+    assert!(table.referrer.errors().is_empty());
     // `Entry::type_leak()` is `Some`, with no entry.
     assert_eq!(empty::ty::T, ["[]"]);
     // The item is unchanged.
@@ -97,11 +90,13 @@ fn repeater_table_keeps_bounds() {
     // Only the relative types are carried; `::std::vec::Vec<T>` is left as written.
     let m = without_id(bounds::bounded::M[0]);
     assert!(
-        m.starts_with("type_leak(repeater=$crate::table_bounds::Repeater,id=ID,context="),
+        m.starts_with(
+            "type_leak(repeater=$crate::table_bounds::__table_bounds_repeater,id=ID,context="
+        ),
         "{}",
         m
     );
-    assert!(m.contains(",result=[\"type-leak-format-"), "{}", m);
+    assert!(m.contains(",referrer=[\"type-leak-format-"), "{}", m);
     assert!(!m.contains("Vec"), "{}", m);
 }
 
@@ -204,27 +199,31 @@ fn the_errors_of_type_leak_are_in_the_table_for_the_consumer() {
 #[test]
 fn a_repeater_table_has_the_errors_and_the_entries() {
     // The META of an item with a `repeater` always has the repeater and the `id`, the context and
-    // the result: with the error only (`OnlyErrors`), with the entry and the error (`Mixed`) and
+    // the referrer: with the error only (`OnlyErrors`), with the entry and the error (`Mixed`) and
     // with the entry alone (`Clean`).
     let m = errors::meta::META;
     assert_eq!(m.len(), 4);
     let only = without_id(m[0]);
     assert!(
-        only.starts_with("type_leak(repeater=$crate::table_errors::Repeater,id=ID,context="),
+        only.starts_with(
+            "type_leak(repeater=$crate::table_errors::__table_errors_repeater,id=ID,context="
+        ),
         "{}",
         only
     );
-    assert!(only.contains(",result=[\"type-leak-format-"), "{}", only);
-    assert!(!table_of(m[0]).result.errors().is_empty());
+    assert!(only.contains(",referrer=[\"type-leak-format-"), "{}", only);
+    assert!(!table_of(m[0]).referrer.errors().is_empty());
     let mixed = without_id(m[1]);
     assert!(
-        mixed.starts_with("type_leak(repeater=$crate::table_errors::Repeater,id=ID,context="),
+        mixed.starts_with(
+            "type_leak(repeater=$crate::table_errors::__table_errors_repeater,id=ID,context="
+        ),
         "{}",
         mixed
     );
-    assert!(!table_of(m[1]).result.errors().is_empty());
+    assert!(!table_of(m[1]).referrer.errors().is_empty());
     // No error.
-    assert!(table_of(m[2]).result.errors().is_empty());
+    assert!(table_of(m[2]).referrer.errors().is_empty());
     // The entries: `OnlyErrors` has none, `Mixed` has one (`Local`, and not `Wrap<'_>`).
     assert_eq!(errors::only::T, ["[]"]);
     assert_eq!(entries_of(&table_of(m[1])), 1);
@@ -238,4 +237,93 @@ fn without_a_repeater_and_with_nothing_to_report_there_is_no_type_leak_element()
     assert_eq!(m[3], "");
     assert!(!m[3].contains("type_leak"), "{}", m[3]);
     assert_eq!(errors::rows::ROWS[3], "-");
+}
+
+// An entry that names `Self`: its impl is for what `Self` means (the item itself for a struct, any
+// implementor for a trait), so the definition compiles (`defs::self_entries`). A copy resolves the
+// entry as a call of the macro of the repeater with the host `Self`, which expands to
+// `<Self as REPEATER::RepeaterN<..>>::Type` (`Entry::item_resolved`) and holds where `Self` is the
+// definer's type. The host of a `pub` struct is `()`: its impl names the type itself. In another
+// crate the copy is another type: the consumer writes the definer's type for `Self` (type-leak's
+// `Visitor::with_self`).
+mod self_entries {
+    pub mod text {
+        ::announce_tests::defs::self_entries::Holder! {
+            [
+                ::announce_tests::defs::self_entries::Holder!,
+                ::announce_tests::defs::self_entries::Shape!,
+                ::announce_tests::derive::resolved_text!
+            ] T
+        }
+    }
+    pub mod holder {
+        ::announce_tests::defs::self_entries::Holder! {
+            [::announce_tests::defs::self_entries::Holder!, ::announce_tests::derive::apply_leak_as!]
+            N ::announce_tests::defs::self_entries::Holder
+        }
+    }
+    // A trait: `Self` is any implementor of the definer's trait, here `Square`.
+    pub mod shape {
+        ::announce_tests::defs::self_entries::Shape! {
+            [::announce_tests::defs::self_entries::Shape!, ::announce_tests::derive::apply_leak_as!]
+            N ::announce_tests::defs::self_entries::Square
+        }
+    }
+}
+
+#[test]
+fn an_entry_that_names_self_resolves_with_self() {
+    // The entries are written through the repeater: `Wrap<Self>` and `Wrap<u8>` are relative, and
+    // both are replaced by a call of the macro of the repeater.
+    let rows = self_entries::text::T;
+    assert_eq!(rows.len(), 2, "{:?}", rows);
+    // Newest first in the chain, oldest first in the rows: `Holder`, `Shape`.
+    let call = "__self_entries_repeater_proj!(";
+    let holder = rows[0];
+    assert!(holder.starts_with("pubstructHolder{pub"), "{}", holder);
+    assert_eq!(holder.matches(call).count(), 2, "{}", holder);
+    assert!(!holder.contains("Wrap"), "{}", holder);
+    // The struct is `pub`: its impl is for its own type, so no call has the host `Self`.
+    assert!(!holder.contains("Self"), "{}", holder);
+    let shape = rows[1];
+    assert_eq!(shape.matches(call).count(), 2, "{}", shape);
+    assert!(!shape.contains("Wrap"), "{}", shape);
+    // The trait: both entries name `Self`, which is the host of each call.
+    assert_eq!(shape.matches("Self").count(), 2, "{}", shape);
+    assert!(shape.contains("typeOut;"), "{}", shape);
+}
+
+#[test]
+fn a_consumer_writes_the_definers_type_for_self() {
+    use announce_tests::defs::self_entries::inner::Wrap;
+    use announce_tests::defs::self_entries::Holder as Definer;
+    // The copy compiles in this crate: its field is the type that the impl of the definer gives,
+    // `Wrap<Definer>`, and the other `Wrap<u8>`.
+    let copy = self_entries::holder::Holder {
+        a: Wrap::<Definer>(core::marker::PhantomData),
+        b: Wrap::<u8>(core::marker::PhantomData),
+    };
+    let _ = (copy.a, copy.b);
+    assert_eq!(self_entries::holder::N, 1);
+}
+
+#[test]
+fn a_consumer_writes_an_implementor_for_self_of_a_trait() {
+    use announce_tests::defs::self_entries::inner::Wrap;
+    use announce_tests::defs::self_entries::Square;
+    use self_entries::shape::Shape;
+    // The copy is a trait of this crate whose methods return what the definer's impl gives for
+    // `Square`: `Wrap<Square>` and `Wrap<u8>`.
+    struct Mine;
+    impl Shape for Mine {
+        type Out = u8;
+        fn f(&self) -> Wrap<Square> {
+            Wrap(core::marker::PhantomData)
+        }
+        fn g(&self) -> Wrap<u8> {
+            Wrap(core::marker::PhantomData)
+        }
+    }
+    let _ = (Mine.f(), Mine.g());
+    assert_eq!(self_entries::shape::N, 1);
 }

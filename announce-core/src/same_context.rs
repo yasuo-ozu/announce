@@ -2,7 +2,7 @@
 //! call to be in the module of the items it passes on, where the errors of type-leak of a
 //! definition with a `repeater` can be accepted.
 //!
-//! A definition with a `repeater` and errors in the `result` of its `type_leak(..)` META has
+//! A definition with a `repeater` and errors in the `referrer` of its `type_leak(..)` META has
 //! parts that a callback copies as written (a relative trait path in a bound, a relative value
 //! path, ..). They resolve in the item's module only, where the definer also put the marker
 //! (`generate::here_marker`) that only that module sees. For each such entry [`same_context`]
@@ -10,8 +10,10 @@
 //! - emits one check for each distinct error, a `const _` item that compiles where the marker is
 //!   in scope and fails elsewhere, worded from the error and underlining its part of the
 //!   definition, and
-//! - accepts the errors in the entry it forwards: `LeakerResult::ignore`, so that the next
-//!   callback's `Entry::item_resolved` copies those parts as written, instead of failing.
+//! - accepts the errors in the entry it forwards: `Referrer::assume` with a rule that vouches for
+//!   everything, so that the next callback's `Entry::item_resolved` copies those parts as
+//!   written, instead of failing. The same rule removes the entries that need no `Self`: the
+//!   copy is in the module of the item, so it writes them as the item does.
 //!
 //! An entry without a `type_leak(..)`, or without errors in it, passes through unchanged.
 
@@ -21,7 +23,7 @@ use syn::ext::IdentExt;
 use syn::parse::{ParseStream, Parser};
 use syn::{LitStr, Path, Result, Token};
 use template_quote::{quote, ToTokens};
-use type_leak::{ErrorItem, LeakerResult, Reason};
+use type_leak::{Assumption, ErrorItem, Place, Referrer};
 
 /// The body of `announce::same_context!`, the only public face of this module: for each entry
 /// whose `type_leak(..)` has errors it emits their checks and forwards the entry with the errors
@@ -38,8 +40,8 @@ use type_leak::{ErrorItem, LeakerResult, Reason};
 /// # let mut leaker = type_leak::Leaker::new();
 /// # let item: syn::ItemStruct = syn::parse_quote! { struct S<T: Base>(T); };
 /// # let context = leaker.intern_struct(&item);
-/// # let projection = announce::format::TypeLeak::projection_of(syn::parse_quote!(crate::R), 7);
-/// # let meta = announce::format::TypeLeak::new(projection, context, leaker.result()).meta();
+/// # let projection = type_leak::Projection::new(syn::parse_quote!(crate::__repeater), 7);
+/// # let meta = announce::format::TypeLeak::new(projection, context, leaker.into_referrer()).meta();
 /// let input: proc_macro2::TokenStream = syn::parse_quote! {
 ///     ::announce, [sc!, cb!] a::S! => [#meta] { struct S<T: Base>(T); }
 /// };
@@ -69,14 +71,14 @@ pub fn try_same_context(input: TokenStream) -> Result<TokenStream> {
     // In the order of the definitions, the oldest entry first.
     for entry in input.entries.iter_mut().rev() {
         let table = match entry.type_leak()? {
-            Some(table) if !table.result.errors().is_empty() => table,
+            Some(table) if !table.referrer.errors().is_empty() => table,
             _ => continue,
         };
         let call = Call::new(entry, &table);
-        for error in distinct(table.result.errors()) {
+        for error in distinct(table.referrer.errors()) {
             out.extend(call.check(&krate, error));
         }
-        accept_errors(entry, table.result);
+        accept_errors(entry, table.referrer);
     }
     out.extend(input.forward());
     // In expression position the checks are statements of a block.
@@ -101,30 +103,35 @@ fn distinct(errors: &[ErrorItem]) -> Vec<&ErrorItem> {
     distinct
 }
 
-/// Accepts every error of `result`, as type-leak's `LeakerResult::ignore` does, in the entry's
-/// `type_leak(..)`: the next callback's `Entry::item_resolved` copies those parts as written. Only
-/// `result = [..]` is rewritten; the other keys stay as the definer wrote them.
-fn accept_errors(entry: &mut Entry, result: LeakerResult) {
-    let accepted = result.ignore_if(|_| true).to_token_stream();
+/// Accepts every error of `referrer` with `Referrer::assume` and a rule that vouches for all, in
+/// the entry's `type_leak(..)`: the next callback's `Entry::item_resolved` copies those parts as
+/// written. The call is in the module of the item, where the item's own names resolve. `assume`
+/// removes the entries that need no `Self` too: the copy writes them as the item does, so they
+/// need no impl. Only `referrer = [..]` is rewritten; the other keys stay as the definer wrote
+/// them.
+fn accept_errors(entry: &mut Entry, referrer: Referrer) {
+    let accepted = referrer
+        .assume(|_: &Assumption, _: Place| true)
+        .to_token_stream();
     let table = entry.meta.iter_mut().find(|m| m.path.is_ident("type_leak"));
     if let Some(args) = table.and_then(|m| m.args.as_mut()) {
-        *args = with_result(args.clone(), &accepted);
+        *args = with_referrer(args.clone(), &accepted);
     }
 }
 
-/// `args` of a `type_leak(..)` with the content of `result = [..]` replaced by `result`.
-fn with_result(args: TokenStream, result: &TokenStream) -> TokenStream {
+/// `args` of a `type_leak(..)` with the content of `referrer = [..]` replaced by `referrer`.
+fn with_referrer(args: TokenStream, referrer: &TokenStream) -> TokenStream {
     let tokens: Vec<TokenTree> = args.into_iter().collect();
     let mut out = TokenStream::new();
     let mut at = 0;
     while at < tokens.len() {
         match (&tokens[at], tokens.get(at + 1), tokens.get(at + 2)) {
             (TokenTree::Ident(key), Some(TokenTree::Punct(eq)), Some(TokenTree::Group(list)))
-                if key == "result"
+                if key == "referrer"
                     && eq.as_char() == '='
                     && list.delimiter() == Delimiter::Bracket =>
             {
-                let mut list = Group::new(Delimiter::Bracket, result.clone());
+                let mut list = Group::new(Delimiter::Bracket, referrer.clone());
                 list.set_span(tokens[at + 2].span());
                 out.extend(vec![
                     tokens[at].clone(),
@@ -187,7 +194,9 @@ impl Call {
             Some(m) => format!("`{}` is used outside its module `{}`", path, m),
             None => format!("`{}` is used outside its module", path),
         };
-        let label = if error.reason == Reason::RelativePath {
+        // A relative path that the copy writes as written: it names something of the item's module.
+        let relative = (error.assumptions.iter()).any(|a| matches!(a, Assumption::Resolves(_)));
+        let label = if relative {
             format!("relative path, not in scope where `{}!` is called", path)
         } else {
             let module = module.map_or("its module".to_string(), |m| format!("`{}`", m));
@@ -201,7 +210,7 @@ impl Call {
 
     /// The check for one error: a `const _` item that compiles where the item's own names resolve
     /// (its module, function bodies and `use super::*` submodules) and fails elsewhere, with an
-    /// error that underlines all of the cause in the definition. The texts need Rust 1.78
+    /// error that underlines all of the error's syntax in the definition. The texts need Rust 1.78
     /// (`#[diagnostic::on_unimplemented]`); 1.85 keeps the error short
     /// (`#[diagnostic::do_not_recommend]`). Those attributes do not resolve in a
     /// `#[no_implicit_prelude]` module, where the check does not compile.
@@ -238,12 +247,12 @@ impl Call {
         let not_recommended =
             cfg!(announce_do_not_recommend).then(|| quote! { #[diagnostic::do_not_recommend] });
         // Every token has the caller's span, so rustc's note about the bound points at the call,
-        // except the call itself: its first tokens are located at the start of the cause and its
+        // except the call itself: its first tokens are located at the start of the syntax and its
         // last at the end, so the error underlines all of it. `located_at` keeps the caller's
         // hygiene, so names still resolve there.
         let respan = crate::tokens::respan;
-        let (first, last) = cause_extent(&error.cause.to_token_stream())
-            .or_else(|| cause_extent(&self.path.to_token_stream()))
+        let (first, last) = syntax_extent(&error.syntax)
+            .or_else(|| syntax_extent(&self.path.to_token_stream()))
             .map_or((span, span), |(a, b)| {
                 (span.located_at(a.span()), span.located_at(b.span()))
             });
@@ -267,7 +276,7 @@ impl Call {
                     pub(super) trait #tr {}
                     #not_recommended
                     impl #tr for #krate::__private::ThisCallInTheModule {}
-                    // Associated: the callee's path can then span the cause (a free fn adds a
+                    // Associated: the callee's path can then span the syntax (a free fn adds a
                     // second span, "required by a bound introduced by this call").
                     #[allow(dead_code)]
                     pub(super) struct Check;
@@ -290,9 +299,9 @@ impl Call {
     }
 }
 
-/// The first and last token of a cause, where its error starts and ends: all of it. `None`
+/// The first and last token of the syntax of an error, where it starts and ends: all of it. `None`
 /// without tokens.
-fn cause_extent(ts: &TokenStream) -> Option<(TokenTree, TokenTree)> {
+fn syntax_extent(ts: &TokenStream) -> Option<(TokenTree, TokenTree)> {
     let mut all = ts.clone().into_iter();
     let first = all.next()?;
     let last = all.last().unwrap_or_else(|| first.clone());
@@ -302,7 +311,7 @@ fn cause_extent(ts: &TokenStream) -> Option<(TokenTree, TokenTree)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use type_leak::{Leaker, Rules};
+    use type_leak::{Leaker, Projection, Reason, Rules};
 
     fn tokens(s: &str) -> TokenStream {
         s.parse().unwrap()
@@ -321,8 +330,8 @@ mod tests {
         }
     }
 
-    /// The `type_leak(..)` META of `item` as announce writes it, with the repeater `crate::R` and
-    /// the id 7 (the rules of announce: `crate` paths, primitives and absolute paths are fine).
+    /// The `type_leak(..)` META of `item` as announce writes it, with the repeater
+    /// `crate::__repeater` and the id 7 (the rules of announce: `crate` paths, primitives and absolute paths are fine).
     fn meta_of(item: &syn::Item) -> TokenStream {
         let mut leaker =
             Leaker::with_rule(Rules::new().crate_paths().primitive().external_crates());
@@ -332,8 +341,8 @@ mod tests {
             syn::Item::Enum(i) => leaker.intern_enum(i),
             _ => panic!("struct, enum or trait"),
         };
-        let projection = TypeLeak::projection_of(syn::parse_quote!(crate::R), 7);
-        TypeLeak::new(projection, context, leaker.result()).meta()
+        let projection = Projection::new(syn::parse_quote!(crate::__repeater), 7);
+        TypeLeak::new(projection, context, leaker.into_referrer()).meta()
     }
 
     /// The call `a::NAME! => [META] { ITEM }` for an item written with `ts`.
@@ -351,8 +360,8 @@ mod tests {
     }
 
     #[test]
-    fn the_extent_of_a_cause_is_all_of_it() {
-        for (cause, first, last) in [
+    fn the_extent_of_the_syntax_is_all_of_it() {
+        for (syntax, first, last) in [
             ("Base", "Base", "Base"),
             ("&'static Local", "&", "Local"),
             ("dyn Base", "dyn", "Base"),
@@ -364,15 +373,15 @@ mod tests {
             ("'_", "'", "_"),
             ("()", "()", "()"),
         ] {
-            let (start, end) = cause_extent(&tokens(cause)).unwrap();
+            let (start, end) = syntax_extent(&tokens(syntax)).unwrap();
             assert_eq!(
                 (start.to_string(), end.to_string()),
                 (first.to_string(), last.to_string()),
                 "{}",
-                cause
+                syntax
             );
         }
-        assert!(cause_extent(&TokenStream::new()).is_none());
+        assert!(syntax_extent(&TokenStream::new()).is_none());
     }
 
     #[test]
@@ -382,7 +391,7 @@ mod tests {
             struct S<T: Base, U: Base>(Wrap<'_>, Wrap<'_>, T, U);
         };
         let table: TypeLeak = syn::parse2(meta_of(&item)).unwrap();
-        let all = table.result.errors();
+        let all = table.referrer.errors();
         assert_eq!(all.len(), 4, "{:?}", all);
         let messages: Vec<&str> = distinct(all).iter().map(|e| e.message.as_str()).collect();
         assert_eq!(
@@ -399,7 +408,7 @@ mod tests {
     fn the_texts_are_type_leaks_with_the_way_in() {
         let item: syn::Item = syn::parse_quote! { struct S<T: Base>(T); };
         let table: TypeLeak = syn::parse2(meta_of(&item)).unwrap();
-        let error = &table.result.errors()[0];
+        let error = &table.referrer.errors()[0];
         let call = |path: &str| Call {
             path: syn::parse_str(path).unwrap(),
             id: 7,
@@ -428,9 +437,11 @@ mod tests {
             call("::a::S").texts(),
             ("::a::S".to_string(), Some("::a".to_string()))
         );
-        // An error that is not about a name gets the other label.
+        // An error that is not about a path that must resolve (it assumes none) gets the other
+        // label.
         let mut elsewhere = error.clone();
-        elsewhere.reason = Reason::UnconstrainedLifetime;
+        elsewhere.reason = Reason::Unreadable;
+        elsewhere.assumptions.clear();
         assert_eq!(
             call("a::S").texts_of(&elsewhere).1,
             "cannot be carried, so `a::S!` works only in `a`"
@@ -445,7 +456,7 @@ mod tests {
     fn a_check_is_a_block_with_the_texts_and_the_probe() {
         let item: syn::Item = syn::parse_quote! { struct S<T: Base>(T); };
         let table: TypeLeak = syn::parse2(meta_of(&item)).unwrap();
-        let mut error = table.result.errors()[0].clone();
+        let mut error = table.referrer.errors()[0].clone();
         error.message = "use absolute path: '{ N }'".to_string();
         let call = Call {
             path: syn::parse_quote!(deflib::lm::S),
@@ -518,7 +529,7 @@ mod tests {
         )
     }
 
-    /// The `result` of the `type_leak(..)` META of an entry, read.
+    /// The `type_leak(..)` META of an entry, read.
     fn table(entry: &Entry) -> TypeLeak {
         entry.type_leak().unwrap().unwrap()
     }
@@ -550,7 +561,7 @@ mod tests {
         assert_eq!(squash(&next.rest), "REST");
         // The errors of the failing entries are accepted, and `item_resolved` is fine with them.
         for entry in [&next.entries[0], &next.entries[2]] {
-            assert!(table(entry).result.errors().is_empty());
+            assert!(table(entry).referrer.errors().is_empty());
             let item = entry.item_resolved().unwrap();
             assert_eq!(squash(&item), squash(&entry.item));
         }
@@ -559,47 +570,54 @@ mod tests {
     }
 
     #[test]
-    fn the_accepted_table_is_the_table_with_its_errors_ignored() {
-        let item: syn::Item = syn::parse_quote! { pub struct S<T: Base>(pub T, pub Local); };
+    fn the_accepted_table_is_the_table_with_its_errors_assumed() {
+        let item: syn::Item = syn::parse_quote! {
+            struct S<T: Base>(T, Local, Other<Self>);
+        };
         let meta = meta_of(&item);
         let entry = quote! { a::S! => [#meta, my::info(1), type_leak_note] { #item } };
         let out = same_context_out(quote! { [sc!, cb!] #entry });
         let (_, next) = split(out);
         let (before, after): (TypeLeak, TypeLeak) =
             (syn::parse2(meta).unwrap(), table(&next.entries[0]));
-        assert_eq!(before.result.errors().len(), 1);
-        assert!(after.result.errors().is_empty());
-        // The same table, apart from the error: type-leak's `ignore` makes the part whole.
-        let accepted = before.result.clone().ignore_if(|_| true);
-        assert_eq!(squash(&after.result), squash(&accepted));
-        assert_ne!(squash(&after.result), squash(&before.result));
+        assert_eq!(before.referrer.errors().len(), 1);
+        assert!(after.referrer.errors().is_empty());
+        // The same table, apart from the error and the entries that need no `Self`: type-leak's
+        // `assume` with a rule that vouches for all drops the error, and the entry `Local` goes.
+        // The copy is in the module of the item, and writes both as written. `Other<Self>` stays.
+        let accepted = before
+            .referrer
+            .clone()
+            .assume(|_: &Assumption, _: Place| true);
+        assert_eq!(squash(&after.referrer), squash(&accepted));
+        assert_ne!(squash(&after.referrer), squash(&before.referrer));
+        assert_eq!(before.referrer.iter().count(), 2);
+        assert_eq!(after.referrer.iter().count(), 1);
         assert_eq!(after.context, before.context);
         assert_eq!(after.projection.id, 7);
-        assert_eq!(squash(&after.projection.path), "crate::R");
-        // The other elements of META, and the item, are untouched; the entry still has the entry
-        // for `Local`.
+        assert_eq!(squash(&after.projection.path), "crate::__repeater");
+        // The other elements of META, and the item, are untouched.
         let metas: Vec<String> = next.entries[0].meta.iter().skip(1).map(squash).collect();
         assert_eq!(metas, ["my::info(1)", "type_leak_note"]);
         assert_eq!(squash(&next.entries[0].item), squash(&item));
-        // The item is as written where the error was, and written through the repeater where
-        // there was an entry.
+        // The item is as written where the error was and where the entry went, and written through
+        // the repeater where an entry is left.
         let resolved = squash(next.entries[0].item_resolved().unwrap());
         assert!(
-            resolved.starts_with("pubstructS<T:Base>(pubT,pub<()as"),
+            resolved.starts_with("structS<T:Base>(T,Local,crate::__repeater_proj!("),
             "{}",
             resolved
         );
-        assert!(resolved.contains("crate::R<"), "{}", resolved);
     }
 
     #[test]
-    fn only_the_result_of_the_table_is_rewritten() {
+    fn only_the_referrer_of_the_table_is_rewritten() {
         let item: syn::Item = syn::parse_quote! { pub struct S<T: Base>(pub T); };
         let meta = meta_of(&item).to_string();
-        // Keys that a later version adds stay where they are, also one that looks like `result`.
+        // Keys that a later version adds stay where they are, also one that looks like `referrer`.
         let meta = meta.replace(
             "id = 7u64 ,",
-            "id = 7u64 , future = [1, 2], flag, other = result, later = { result = [x] },",
+            "id = 7u64 , future = [1, 2], flag, other = referrer, later = { referrer = [x] },",
         );
         let entry = format!("a::S! => [{}] {{ pub struct S<T: Base>(pub T); }}", meta);
         let out = same_context_out(tokens(&format!("[sc!, cb!] {}", entry)));
@@ -608,12 +626,12 @@ mod tests {
         has(
             &args,
             &[
-                "repeater=crate::R,id=7u64,future=[1,2],flag,other=result,later={result=[x]},context=",
-                "result=[\"type-leak-format-",
+                "repeater=crate::__repeater,id=7u64,future=[1,2],flag,other=referrer,later={referrer=[x]},context=",
+                "referrer=[\"type-leak-format-",
             ],
         );
         assert!(!args.contains('@'), "{}", args);
-        assert!(table(&next.entries[0]).result.errors().is_empty());
+        assert!(table(&next.entries[0]).referrer.errors().is_empty());
     }
 
     #[test]

@@ -604,10 +604,70 @@ pub mod derive {
         .into()
     }
 
+    /// `resolved_text! { [..] NAME }`: `pub const NAME: &[&str]` with the text of
+    /// `Entry::item_resolved` of each entry, whitespace left out. The items are not emitted: a
+    /// copy that names `Self` resolves where `Self` has the impl of the repeater (the definer's
+    /// type), and nowhere else.
+    #[proc_macro]
+    pub fn resolved_text(input: TokenStream) -> TokenStream {
+        announce::format::callback(input.into(), |input| {
+            let name: syn::Ident = input.rest_as()?;
+            let mut rows = Vec::new();
+            for e in input.entries_in_order() {
+                let item = e.item_resolved()?;
+                rows.push(
+                    item.to_token_stream()
+                        .to_string()
+                        .split_whitespace()
+                        .collect::<String>(),
+                );
+            }
+            Ok(quote! { pub const #name: &[&str] = &[ #(#rows),* ]; })
+        })
+        .into()
+    }
+
+    /// `apply_leak_as! { [..] NAME TYPE }`: re-emits every entry's item with its table applied and
+    /// `Self` written as `TYPE` (type-leak's `Visitor::with_self`): for an item whose entries
+    /// name `Self`, `TYPE` is the definer's own type, the one that the impl of the repeater is
+    /// for. It ends with `Referrer::finish()` after the visit. Records the number of entries as `pub const NAME: usize`.
+    #[proc_macro]
+    pub fn apply_leak_as(input: TokenStream) -> TokenStream {
+        use syn::visit_mut::VisitMut;
+        announce::format::callback(input.into(), |input| {
+            struct Rest(syn::Ident, syn::Type);
+            impl syn::parse::Parse for Rest {
+                fn parse(input: syn::parse::ParseStream) -> syn::Result<Self> {
+                    Ok(Rest(input.parse()?, input.parse()?))
+                }
+            }
+            let Rest(name, ty) = input.rest_as()?;
+            let mut out = proc_macro2::TokenStream::new();
+            let mut count = 0usize;
+            for e in input.entries_in_order() {
+                let table = e
+                    .type_leak()?
+                    .ok_or_else(|| syn::Error::new_spanned(&ty, "an entry without a table"))?;
+                let referrer = table.referrer.clone();
+                let mut item = e.item()?;
+                referrer
+                    .visitor(table.context, &table.projection)
+                    .with_self(ty.clone())?
+                    .visit_item_mut(&mut item);
+                // The errors that the copy writes, after the visit.
+                referrer.finish()?;
+                out.extend(quote! { #item });
+                count += 1;
+            }
+            Ok(quote! { #out pub const #name: usize = #count; })
+        })
+        .into()
+    }
+
     /// Reads the `type_leak(..)` META through `Entry::type_leak` and records,
     /// for every entry in visiting order, `pub const <REST>: &[&str]` with
     /// `"-"` when the entry has no table, else `"[Type@Args,..]"`: each
-    /// replaced type (type-leak's entries) and the first argument of
+    /// replaced type (type-leak's entries) and the arguments of
     /// its repeater at the scope of the item (types and arguments without
     /// spaces, sorted by text, so the order of the table does not matter).
     #[proc_macro]
@@ -621,24 +681,26 @@ pub mod derive {
                     None => "-".to_string(),
                     Some(tl) => {
                         let mut pairs = Vec::new();
-                        let unit: syn::Type = syn::parse_quote!(());
-                        // The errors of type-leak are ignored in a copy, to list the entries.
-                        let referrer = tl.result.clone().ignore_if(|_| true).finish()?;
-                        for (ix, ty, context) in referrer.iter() {
+                        let this: syn::Type = syn::parse_quote!(Self);
+                        // The entries are there whatever errors remain.
+                        for (ix, ty, context) in tl.referrer.iter() {
                             let projection = &tl.projection;
-                            // `<() as Repeater<ARGS, KEY>>::Type`: the arguments are the first
-                            // generic argument of the trait.
-                            let written = projection.of(&unit, context, ix)?;
+                            // `PATH::NAME_proj!(D0 D1 D2 D3 HOST KEY (ARGS))`: the arguments are
+                            // the last token tree of the call.
+                            let written = projection.of(&this, context, ix)?;
                             let args = match &written {
-                                syn::Type::Path(syn::TypePath {
-                                    qself: Some(qself),
-                                    path,
-                                }) => path.segments[qself.position - 1].arguments.clone(),
-                                _ => return Err(syn::Error::new_spanned(&written, "a projection")),
-                            };
-                            let args = match args {
-                                syn::PathArguments::AngleBracketed(a) => a.args[0].clone(),
-                                _ => return Err(syn::Error::new_spanned(&written, "arguments")),
+                                syn::Type::Macro(m) => {
+                                    match m.mac.tokens.clone().into_iter().last() {
+                                        Some(args @ proc_macro2::TokenTree::Group(_)) => args,
+                                        _ => {
+                                            return Err(syn::Error::new_spanned(
+                                                &written,
+                                                "arguments",
+                                            ))
+                                        }
+                                    }
+                                }
+                                _ => return Err(syn::Error::new_spanned(&written, "a call")),
                             };
                             pairs.push(format!(
                                 "{}@{}",
@@ -657,10 +719,10 @@ pub mod derive {
     }
 
     /// `table_errors! { [..] NAME }`: `pub const NAME: &[&str]` has a row for every entry: `"-"`
-    /// without a `type_leak(..)` table, else `"CAUSES/APPLY/ALLOWED"`: the causes of the errors of
+    /// without a `type_leak(..)` table, else `"CAUSES/APPLY/ALLOWED"`: the syntax of the errors of
     /// type-leak that remain in it (`|` between them, spaces left out), then `ok` or `error` for
-    /// `Entry::item_resolved` on the item as written, and for `finish()` of the result after
-    /// `allow` of every error (the consumer promises that the parts compile as written).
+    /// `Entry::item_resolved` on the item as written, and for `finish()` of the referrer after
+    /// `assume` of every error (the consumer promises that the parts compile as written).
     #[proc_macro]
     pub fn table_errors(input: TokenStream) -> TokenStream {
         announce::format::callback(input.into(), |input| {
@@ -672,18 +734,19 @@ pub mod derive {
                     None => "-".to_string(),
                     Some(tl) => {
                         let causes: Vec<String> = tl
-                            .result
+                            .referrer
                             .errors()
                             .iter()
-                            .map(|x| squash(x.cause.to_token_stream()))
+                            .map(|x| squash(x.syntax.clone()))
                             .collect();
                         let verdict = |ok: bool| if ok { "ok" } else { "error" };
                         // An item that does not parse fails the macro, not the verdict.
                         e.item()?;
                         let applied = verdict(e.item_resolved().is_ok());
-                        let all = tl.result.clone().allow(
-                            |_: &announce::type_leak::Cause, _: announce::type_leak::Place| true,
-                        );
+                        let all = tl
+                            .referrer
+                            .clone()
+                            .assume(|_: &announce::type_leak::Assumption| true);
                         let allowed = verdict(all.finish().is_ok());
                         format!("{}/{}/{}", causes.join("|"), applied, allowed)
                     }
@@ -968,6 +1031,12 @@ pub mod derive {
 
 #[subcrate(::announce, announce_test_derive = derive)]
 pub mod defs {
+    // The repeaters of this crate are written by a proc macro (`define_repeater!`), and a few
+    // callbacks copy items of this crate into it (`same_context`): the copies reach the macro
+    // `NAME_proj!` of a repeater by an absolute path. The macro of each repeater is at the root
+    // of the crate, so each repeater has a name of its own.
+    #![allow(macro_expanded_macro_exports_accessed_by_absolute_paths)]
+
     use announce::announce;
 
     pub mod carried {
@@ -991,16 +1060,16 @@ pub mod defs {
             }
             use inner::Wrap;
 
-            announce::define_repeater!(pub Repeater);
+            announce::define_repeater!(crate::carried::m::__carried_repeater);
 
-            #[announce(repeater = crate::carried::m::Repeater)]
+            #[announce(repeater = crate::carried::m::__carried_repeater)]
             pub struct Item {
                 pub a: ::std::boxed::Box<dyn Base>,
                 pub b: [u8; N],
                 pub c: Wrap<{ N }>,
             }
 
-            #[announce(repeater = crate::carried::m::Repeater)]
+            #[announce(repeater = crate::carried::m::__carried_repeater)]
             pub trait Make {
                 fn object(&self) -> ::std::boxed::Box<dyn Base + Send>;
                 fn array(&self) -> [u8; N];
@@ -2166,7 +2235,7 @@ pub mod defs {
 
         use super::announce;
 
-        ::announce::define_repeater!(pub Repeater);
+        ::announce::define_repeater!(crate::large_leak::__large_leak_repeater);
 
         pub mod inner {
             #[derive(Debug, PartialEq)]
@@ -2174,7 +2243,7 @@ pub mod defs {
         }
         use inner::Local;
 
-        #[announce(repeater = crate::large_leak::Repeater)]
+        #[announce(repeater = crate::large_leak::__large_leak_repeater)]
         pub struct BigLeaky<T> {
             pub a: Local,
             pub b: Vec<T>,
@@ -2260,7 +2329,7 @@ pub mod defs {
             pub f79: u32,
         }
 
-        #[announce(repeater = crate::large_leak::Repeater)]
+        #[announce(repeater = crate::large_leak::__large_leak_repeater)]
         pub trait BigLeakTrait {
             fn make(&self) -> Local;
             fn m0(&self, x: u32) -> u32;
@@ -3121,7 +3190,7 @@ pub mod defs {
 
         use announce::announce;
 
-        ::announce::define_repeater!(pub Repeater);
+        ::announce::define_repeater!(crate::same_context::__same_context_repeater);
 
         pub mod m {
             use super::announce;
@@ -3142,21 +3211,21 @@ pub mod defs {
             const ONE: isize = 1;
 
             /// The relative trait path `Base` is an error of type-leak; `Local` is carried.
-            #[announce(repeater = crate::same_context::Repeater)]
+            #[announce(repeater = crate::same_context::__same_context_repeater)]
             pub struct Holder<T: Base> {
                 pub t: T,
                 pub a: Local,
             }
 
             /// A relative value path in a discriminant.
-            #[announce(repeater = crate::same_context::Repeater)]
+            #[announce(repeater = crate::same_context::__same_context_repeater)]
             pub enum Choice {
                 A = ONE,
                 B,
             }
 
             /// Nothing to accept.
-            #[announce(repeater = crate::same_context::Repeater)]
+            #[announce(repeater = crate::same_context::__same_context_repeater)]
             pub struct Plain(pub Local);
 
             // In front of the item: the names of a module do not depend on the order of its items.
@@ -3243,7 +3312,7 @@ pub mod defs {
             }
 
             #[allow(dead_code)]
-            #[announce(repeater = crate::same_context::Repeater)]
+            #[announce(repeater = crate::same_context::__same_context_repeater)]
             struct Item<T: Base> {
                 t: T,
             }
@@ -3515,7 +3584,7 @@ pub mod defs {
 
         use announce::announce;
 
-        ::announce::define_repeater!(pub Repeater);
+        ::announce::define_repeater!(crate::wire::__repeater);
 
         mod inner {
             pub struct Meters(pub f64);
@@ -3536,7 +3605,7 @@ pub mod defs {
 
         /// A length: `Meters` is private to this crate, so the definition has a
         /// `repeater` and its META gets a `type_leak(..)` element.
-        #[announce(repeater = crate::wire::Repeater)]
+        #[announce(repeater = crate::wire::__repeater)]
         pub struct Length(pub Meters);
     }
 
@@ -3874,11 +3943,11 @@ pub mod defs {
     }
 
     /// Type-leak: `Local` resolves only in this crate; with `(type_leak)` the
-    /// payload refers to it through `crate::leaky::Repeater`.
+    /// payload refers to it through `crate::leaky::__leaky_repeater`.
     pub mod leaky {
         use super::announce;
 
-        ::announce::define_repeater!(pub Repeater);
+        ::announce::define_repeater!(crate::leaky::__leaky_repeater);
 
         pub mod inner {
             #[derive(Debug, PartialEq)]
@@ -3886,14 +3955,14 @@ pub mod defs {
         }
         use inner::Local;
 
-        #[announce(repeater = crate::leaky::Repeater)]
+        #[announce(repeater = crate::leaky::__leaky_repeater)]
         pub struct Leaky<T> {
             pub a: Local,
             pub b: Vec<T>,
             pub c: u8,
         }
 
-        #[announce(repeater = crate::leaky::Repeater)]
+        #[announce(repeater = crate::leaky::__leaky_repeater)]
         pub trait LeakTrait {
             fn make(&self) -> Local;
         }
@@ -4006,9 +4075,9 @@ pub mod defs {
             pub struct Local;
         }
         use inner::Local;
-        ::announce::define_repeater!(pub Repeater);
+        ::announce::define_repeater!(crate::trait_paths_ok::__trait_paths_ok_repeater);
 
-        #[announce(repeater = crate::trait_paths_ok::Repeater)]
+        #[announce(repeater = crate::trait_paths_ok::__trait_paths_ok_repeater)]
         pub struct ArrLocal<const N: usize>(pub [Local; N]);
     }
 
@@ -4016,7 +4085,7 @@ pub mod defs {
     pub mod audit3 {
         use super::announce;
 
-        ::announce::define_repeater!(pub Repeater);
+        ::announce::define_repeater!(crate::audit3::__audit3_repeater);
         pub mod inner {
             pub struct LocalG<U>(pub U);
             pub struct LocalL<'a>(pub &'a u8);
@@ -4032,18 +4101,18 @@ pub mod defs {
         pub const N: usize = 3;
 
         /// #1: method-level generics and lifetimes in interned types.
-        #[announce(repeater = crate::audit3::Repeater)]
+        #[announce(repeater = crate::audit3::__audit3_repeater)]
         pub trait MethodGenerics {
             fn f<U>(&self, x: LocalG<U>) -> U;
             fn g<'a>(&'a self, x: &'a u8) -> LocalL<'a>;
         }
 
         /// #2: a bound mentioning an interned type.
-        #[announce(repeater = crate::audit3::Repeater)]
+        #[announce(repeater = crate::audit3::__audit3_repeater)]
         pub struct Bnd<T: ::core::convert::From<Local>>(pub T, pub Local);
 
         /// #3: a default type parameter that is an interned type.
-        #[announce(repeater = crate::audit3::Repeater)]
+        #[announce(repeater = crate::audit3::__audit3_repeater)]
         pub struct Dflt<T = Local>(pub T);
 
         /// #5: absolute value paths.
@@ -4088,15 +4157,57 @@ pub mod defs {
     pub mod empty_table {
         use super::announce;
 
-        ::announce::define_repeater!(pub Repeater);
+        ::announce::define_repeater!(crate::empty_table::__empty_table_repeater);
 
-        #[announce(repeater = crate::empty_table::Repeater)]
+        #[announce(repeater = crate::empty_table::__empty_table_repeater)]
         pub struct NoLeaks {
             pub a: u8,
             pub b: ::std::vec::Vec<u8>,
             pub c: ::core::option::Option<crate::empty_table::NoLeaks2>,
         }
         pub struct NoLeaks2;
+    }
+
+    /// An entry that names `Self` has its impl for what `Self` means: for the `pub` struct, an impl
+    /// for `()` that writes `Holder` for `Self`, and for a trait any implementor
+    /// (`impl<__S: Shape> ..`). The
+    /// definition compiles, and a consumer in another crate resolves the item with
+    /// `Entry::item_resolved` (`tests/type_leak.rs`).
+    pub mod self_entries {
+        use super::announce;
+
+        ::announce::define_repeater!(crate::self_entries::__self_entries_repeater);
+
+        pub mod inner {
+            pub struct Wrap<T: ?Sized>(pub ::core::marker::PhantomData<*const T>);
+        }
+        use inner::Wrap;
+
+        #[announce(repeater = crate::self_entries::__self_entries_repeater)]
+        pub struct Holder {
+            pub a: Wrap<Self>,
+            pub b: Wrap<u8>,
+        }
+
+        #[announce(repeater = crate::self_entries::__self_entries_repeater)]
+        pub trait Shape {
+            type Out;
+            fn f(&self) -> Wrap<Self>;
+            fn g(&self) -> Wrap<Self::Out>;
+        }
+
+        /// An implementor of `Shape`: the type that a consumer writes for `Self`.
+        pub struct Square;
+
+        impl Shape for Square {
+            type Out = u8;
+            fn f(&self) -> Wrap<Self> {
+                Wrap(::core::marker::PhantomData)
+            }
+            fn g(&self) -> Wrap<u8> {
+                Wrap(::core::marker::PhantomData)
+            }
+        }
     }
 
     /// With a `repeater` the errors of type-leak are in the table, not at the definition: the items
@@ -4107,7 +4218,7 @@ pub mod defs {
     pub mod table_errors {
         use super::announce;
 
-        ::announce::define_repeater!(pub Repeater);
+        ::announce::define_repeater!(crate::table_errors::__table_errors_repeater);
 
         pub mod inner {
             pub trait Base {}
@@ -4118,19 +4229,19 @@ pub mod defs {
 
         /// With a `repeater`, and nothing relative but a trait path: the table has the error and no
         /// entry.
-        #[announce(repeater = crate::table_errors::Repeater)]
+        #[announce(repeater = crate::table_errors::__table_errors_repeater)]
         pub trait OnlyErrors: Base {
             fn f(&self) -> u8;
         }
 
         /// With a `repeater`: the impl of `Local`, and the error of `Wrap<'_>`.
-        #[announce(repeater = crate::table_errors::Repeater)]
+        #[announce(repeater = crate::table_errors::__table_errors_repeater)]
         pub trait Mixed {
             fn f(&self, a: Wrap<'_>, b: Local);
         }
 
         /// No error: the table has the entry only.
-        #[announce(repeater = crate::table_errors::Repeater)]
+        #[announce(repeater = crate::table_errors::__table_errors_repeater)]
         pub trait Clean {
             fn f(&self, b: Local);
         }
@@ -4146,7 +4257,7 @@ pub mod defs {
     pub mod table_bounds {
         use super::announce;
 
-        ::announce::define_repeater!(pub Repeater);
+        ::announce::define_repeater!(crate::table_bounds::__table_bounds_repeater);
 
         pub mod inner {
             #[derive(Debug, PartialEq, Clone)]
@@ -4161,16 +4272,16 @@ pub mod defs {
         }
         use inner::{Buf, Local, Lt, Wrap};
 
-        #[announce(repeater = crate::table_bounds::Repeater)]
+        #[announce(repeater = crate::table_bounds::__table_bounds_repeater)]
         pub struct Bounded<T: ::core::clone::Clone>(pub ::std::vec::Vec<T>, pub Wrap<T>, pub Local);
 
-        #[announce(repeater = crate::table_bounds::Repeater)]
+        #[announce(repeater = crate::table_bounds::__table_bounds_repeater)]
         pub struct ArrOfLocal<const N: usize>(pub [Local; N]);
 
-        #[announce(repeater = crate::table_bounds::Repeater)]
+        #[announce(repeater = crate::table_bounds::__table_bounds_repeater)]
         pub struct ConstArg<const N: usize>(pub Buf<N>);
 
-        #[announce(repeater = crate::table_bounds::Repeater)]
+        #[announce(repeater = crate::table_bounds::__table_bounds_repeater)]
         pub struct Both<'a, T: ::core::clone::Clone, const N: usize>(
             pub Lt<'a>,
             pub Wrap<T>,
@@ -4183,14 +4294,14 @@ pub mod defs {
     pub mod prelude_leak {
         use super::announce;
 
-        ::announce::define_repeater!(pub Repeater);
+        ::announce::define_repeater!(crate::prelude_leak::__prelude_leak_repeater);
         pub mod inner {
             #[derive(Debug, PartialEq, Clone)]
             pub struct Local(pub u8);
         }
         use inner::Local;
 
-        #[announce(allow_std_prelude = true, repeater = crate::prelude_leak::Repeater)]
+        #[announce(allow_std_prelude = true, repeater = crate::prelude_leak::__prelude_leak_repeater)]
         pub struct Holder {
             pub a: Vec<Local>,
             pub b: Option<Box<Local>>,
@@ -4298,7 +4409,7 @@ pub mod defs {
     pub mod contexts {
         use super::announce;
 
-        ::announce::define_repeater!(pub Repeater);
+        ::announce::define_repeater!(crate::contexts::__contexts_repeater);
 
         pub mod inner {
             #[derive(Debug, PartialEq, Clone, Default)]
@@ -4317,21 +4428,21 @@ pub mod defs {
         use inner::{Flag, Local, G, GC, W};
 
         /// A: the bound `X: Clone` of `f` must not reach the impl of `G<X>`.
-        #[announce(repeater = crate::contexts::Repeater)]
+        #[announce(repeater = crate::contexts::__contexts_repeater)]
         pub trait SameTextTwice {
             fn f<X: ::core::clone::Clone>(&self, x: X) -> GC<X>;
             fn g<X>(&self, x: X) -> G<X>;
         }
 
         /// Const generics of primitive types other than `usize` in a carried type.
-        #[announce(repeater = crate::contexts::Repeater)]
+        #[announce(repeater = crate::contexts::__contexts_repeater)]
         pub struct ConstParams<const A: u8, const B: bool, const C: char, const D: i64> {
             pub w: W<A, B, C, D>,
             pub local: Local,
         }
 
         /// A trait with a `bool` const generic and a method with a `char` one.
-        #[announce(repeater = crate::contexts::Repeater)]
+        #[announce(repeater = crate::contexts::__contexts_repeater)]
         pub trait ConstTrait<const B: bool> {
             fn flag(&self) -> Flag<B>;
             fn pick<const C: char>(&self) -> W<0, B, C, 1>;
@@ -4434,7 +4545,7 @@ pub mod machinery_lib {
 // `same_context!` call them from another crate (`tests/ui_same_context.rs`).
 #[subcrate(::announce)]
 pub mod ui_lib {
-    announce::define_repeater!(pub Repeater);
+    announce::define_repeater!(crate::__repeater);
 
     pub mod m {
         use announce::announce;
@@ -4444,12 +4555,12 @@ pub mod ui_lib {
         }
         use inner::UiBase;
 
-        #[announce(repeater = crate::Repeater)]
+        #[announce(repeater = crate::__repeater)]
         pub struct Holder<T: UiBase> {
             pub t: T,
         }
 
-        #[announce(repeater = crate::Repeater)]
+        #[announce(repeater = crate::__repeater)]
         pub struct Plain(pub u8);
     }
 

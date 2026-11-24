@@ -37,7 +37,7 @@ mod tokens;
 pub mod transform;
 
 use crate::format::OwnedAttrs;
-use proc_macro2::{Ident, TokenStream};
+use proc_macro2::TokenStream;
 use template_quote::{quote, ToTokens};
 
 pub use options::{Check, Layout, Options};
@@ -149,19 +149,23 @@ pub fn run_announce(args: TokenStream, item: TokenStream) -> TokenStream {
     runner::run(args, item)
 }
 
-/// Does what `define_repeater!($vis $ident)` does: the definition of the
-/// repeater trait, as type-leak writes it (`type_leak::repeater_definition`).
+/// Does what `define_repeater!($path)` does: the definition of the repeater module, as type-leak
+/// writes it (`type_leak::repeater_definition`).
 ///
 /// ```
-/// let out = announce_core::define_repeater("pub Repeater".parse().unwrap());
+/// let out = announce_core::define_repeater("crate::__repeater".parse().unwrap());
 /// let out = out.to_string();
-/// assert!(out.contains("pub trait Repeater"), "{}", out);
+/// assert!(out.contains("pub mod __repeater"), "{}", out);
+/// assert!(out.contains("macro_rules ! __repeater_proj"), "{}", out);
 /// ```
 ///
-/// `$vis` may be empty (a private trait), `pub`, `pub(crate)`, .. The output
-/// is the trait, whose const parameters with defaults need Rust 1.59 in the
-/// crate that expands it. An error comes back as a `compile_error!`
-/// invocation; see [`try_define_repeater`] for a [`syn::Error`].
+/// `$path` is the path of the module in the crate that expands the macro: `crate::__repeater`, or
+/// `crate::detail::__repeater` where the macro is in `pub mod detail`. `$crate::..` is accepted
+/// too, for a `macro_rules!` that calls it. The module is always `pub`. The output is the module,
+/// with 17 traits whose const parameters with defaults need Rust 1.59 in the crate that expands
+/// it, and the macro `NAME_proj!` (`NAME` is the name of the module), which `#[macro_export]`
+/// puts at the root of the crate. An error comes back as a `compile_error!` invocation; see
+/// [`try_define_repeater`] for a [`syn::Error`].
 pub fn define_repeater(input: TokenStream) -> TokenStream {
     try_define_repeater(input).unwrap_or_else(|e| e.to_compile_error())
 }
@@ -169,25 +173,28 @@ pub fn define_repeater(input: TokenStream) -> TokenStream {
 /// [`define_repeater()`] with the error returned as a [`syn::Error`].
 pub fn try_define_repeater(input: TokenStream) -> syn::Result<TokenStream> {
     use syn::parse::Parser;
-    const USAGE: &str = "announce: expected `define_repeater!(<visibility> <Name>)`, \
-                         e.g. `define_repeater!(pub Repeater)`";
-    let (vis, ident) = (|input: syn::parse::ParseStream| {
-        let vis: syn::Visibility = input.parse()?;
-        let ident: Ident = input
-            .parse()
+    const USAGE: &str = "announce: expected `define_repeater!(<path>)`, the path of the module \
+                         in this crate, e.g. `define_repeater!(crate::__repeater)` (the old form \
+                         `define_repeater!(pub Repeater)` is gone: the repeater is a module now)";
+    let path = (|input: syn::parse::ParseStream| {
+        let path: syn::Path = input
+            .call(syn::Path::parse_mod_style)
             .map_err(|e: syn::Error| syn::Error::new(e.span(), USAGE))?;
         if !input.is_empty() {
             return Err(input.error(USAGE));
         }
-        Ok((vis, ident))
+        if !leak::is_module_path(&path) {
+            return Err(syn::Error::new_spanned(&path, USAGE));
+        }
+        Ok(path)
     })
     .parse2(input)?;
-    let mut definition = type_leak::repeater_definition(&vis, &ident);
+    let mut definition = type_leak::repeater_definition(&path);
     definition.attrs.push(syn::parse_quote! {
-        #[doc = "The repeater of `#[announce(repeater = ..)]`: it carries the types of \
-                 announced items, which do not resolve in other crates, to the macros \
-                 that copy them. Defined by `announce::define_repeater!`; do not \
-                 implement it or write its paths yourself."]
+        #[doc = "The repeater of `#[announce(repeater = ..)]`: a module that carries the types \
+                 of announced items, which do not resolve in other crates, to the macros that \
+                 copy them. Defined by `announce::define_repeater!`; do not implement its traits \
+                 or write its paths yourself."]
     });
     Ok(quote! { #definition })
 }
@@ -196,39 +203,62 @@ pub fn try_define_repeater(input: TokenStream) -> syn::Result<TokenStream> {
 mod tests {
     use super::*;
     use crate::test_util::{derive_input, finish_input, norm, ts, CHK};
-    use proc_macro2::Span;
     use template_quote::ToTokens;
 
     #[test]
     fn define_repeater_is_type_leaks_definition() {
         // The tokens are `type_leak::repeater_definition()`'s, with the docs on top.
-        for (input, vis) in [
-            ("pub Repeater", "pub"),
-            ("pub(crate) Repeater", "pub(crate)"),
-            ("Repeater", ""),
+        for path in [
+            "crate::__repeater",
+            "crate::detail::__repeater",
+            "crate::a::b::__my_repeater",
         ] {
-            let out = try_define_repeater(ts(input)).unwrap();
-            let def = type_leak::repeater_definition(
-                &syn::parse_str::<syn::Visibility>(vis).unwrap(),
-                &Ident::new("Repeater", Span::call_site()),
-            );
+            let out = try_define_repeater(ts(path)).unwrap();
+            let def = type_leak::repeater_definition(&syn::parse_str::<syn::Path>(path).unwrap());
             let expected = norm(&def.to_token_stream());
             let got = norm(&out);
             assert!(got.ends_with(&expected), "{}\n{}", got, expected);
             assert!(got.starts_with("#[doc="), "{}", got);
+            // A module, always `pub`, and its macro, named after it.
+            let name = path.rsplit("::").next().unwrap();
+            assert!(got.contains(&format!("pubmod{}{{", name)), "{}", got);
+            assert!(
+                got.contains(&format!("macro_rules!{}_proj", name)),
+                "{}",
+                got
+            );
         }
     }
 
     #[test]
     fn define_repeater_reports_a_bad_input() {
-        for bad in ["", "pub", "pub Repeater extra", "pub 1", "Rep, pub"] {
+        for bad in [
+            "",
+            "crate",
+            "__repeater",
+            "::crate::__repeater",
+            "other::__repeater",
+            "self::__repeater",
+            "crate::__repeater extra",
+            "crate::__repeater<u8>",
+            "crate::m<u8>::__repeater",
+            "crate::__repeater, crate::other",
+            "1",
+            // The form before the repeater was a module.
+            "pub Repeater",
+            "pub(crate) Repeater",
+            "Repeater",
+        ] {
             let e = try_define_repeater(ts(bad)).err();
             assert!(e.is_some(), "{:?} was accepted", bad);
         }
-        let out = norm(&define_repeater(ts("pub")));
+        // The message shows the form to write, and says that the old one is gone.
+        let out = norm(&define_repeater(ts("pub Repeater")));
         assert!(
             out.starts_with("::core::compile_error!")
-                && out.contains("expected`define_repeater!(<visibility><Name>)`"),
+                && out.contains("expected`define_repeater!(<path>)`")
+                && out.contains("define_repeater!(crate::__repeater)")
+                && out.contains("define_repeater!(pubRepeater)"),
             "{}",
             out
         );

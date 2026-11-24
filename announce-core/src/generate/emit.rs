@@ -352,7 +352,7 @@ mod tests {
     fn the_definition_checks_the_primitive_names_that_a_callback_copies_as_written() {
         let head = "#[allow(dead_code,non_snake_case)]const_:()={";
         let attr = "crate = ::l::announce";
-        let repeater = "crate = ::l::announce, repeater = crate::R";
+        let repeater = "crate = ::l::announce, repeater = crate::__repeater";
         // No relative path, so no table: each name once.
         let out = generate_for(
             attr,
@@ -413,7 +413,7 @@ mod tests {
             // Not copied as written: `u8` is a relative type for `allow_primitive = false`, and the
             // repeater carries it.
             (
-                "crate = ::l::announce, allow_primitive = false, repeater = crate::R",
+                "crate = ::l::announce, allow_primitive = false, repeater = crate::__repeater",
                 quote! { pub struct S { pub a: u8 } },
             ),
         ] {
@@ -430,7 +430,7 @@ mod tests {
             generate(syn::parse2(item).unwrap(), &opts, 3, &OwnedAttrs::new())
         };
         let local = || quote! { pub struct S { pub a: Local } };
-        // One error for each thing, with what the definer can do.
+        // One error for all the types that need a repeater, with what the definer can do.
         let item = quote! { pub struct S { pub a: Local, pub b: Other } };
         let errors: Vec<String> = attempt("", item)
             .err()
@@ -441,14 +441,12 @@ mod tests {
         assert_eq!(
             errors,
             [
-                "`Local` cannot be named outside its module: add `repeater = ..` to the `#[announce]`, \
-                 or write the path absolutely",
-                "`Other` cannot be named outside its module: add `repeater = ..` to the `#[announce]`, \
-                 or write the path absolutely"
+                "add `repeater = ..` to the `#[announce]`, or write these types with absolute \
+                 paths: `Local`, `Other`"
             ]
         );
         // The errors of type-leak are errors here too without a `repeater` (nothing is carried),
-        // together with announce's own causes: a relative trait path, and a relative type.
+        // together with announce's own: a relative trait path, and a relative type.
         let item = quote! { pub struct S<T: Base> { pub a: Local, pub t: T } };
         let errors: Vec<String> = attempt("", item.clone())
             .err()
@@ -457,8 +455,10 @@ mod tests {
             .map(|e| e.to_string())
             .collect();
         assert_eq!(errors.len(), 2, "{:?}", errors);
-        assert!(
-            errors[0].starts_with("`Local` cannot be named"),
+        assert_eq!(
+            errors[0],
+            "add `repeater = ..` to the `#[announce]`, or write these types with absolute paths: \
+             `Local`",
             "{:?}",
             errors
         );
@@ -468,14 +468,18 @@ mod tests {
             errors
         );
         // With a `repeater` the item is emitted: the META carries the error of type-leak.
-        let out = squash(attempt("repeater = crate::R", item).unwrap());
-        assert!(out.contains("type_leak(repeater=$crate::R"), "{}", out);
-        assert!(out.contains("@[{trait(Base)"), "{}", out);
+        let out = squash(attempt("repeater = crate::__repeater", item).unwrap());
+        assert!(
+            out.contains("type_leak(repeater=$crate::__repeater"),
+            "{}",
+            out
+        );
+        assert!(out.contains("@[{(Base)NotAType"), "{}", out);
         // A repeater carries the type: a table. Nothing to carry, no table.
         for (opts, item, table) in [
-            ("repeater = crate::R", local(), true),
+            ("repeater = crate::__repeater", local(), true),
             (
-                "repeater = crate::R",
+                "repeater = crate::__repeater",
                 quote! { pub struct S { pub a: u8 } },
                 true,
             ),
@@ -487,14 +491,14 @@ mod tests {
         ] {
             let out = squash(attempt(opts, item.clone()).unwrap());
             assert_eq!(
-                out.contains("type_leak(repeater=$crate::R"),
+                out.contains("type_leak(repeater=$crate::__repeater"),
                 table,
                 "{}",
                 out
             );
         }
         // A repeater on a type alias stays an error.
-        assert!(attempt("repeater = crate::R", quote! { pub type A = u8; }).is_err());
+        assert!(attempt("repeater = crate::__repeater", quote! { pub type A = u8; }).is_err());
     }
 
     #[test]
@@ -507,11 +511,11 @@ mod tests {
         // An error of type-leak in the table (a relative trait path): the private trait that
         // `Probe<id>` implements, the `id` being the one of the `type_leak(..)` element.
         let out = attempt(
-            "repeater = crate::R",
+            "repeater = crate::__repeater",
             quote! { pub struct S<T: Base>(pub T); },
         );
         for needle in [
-            "type_leak(repeater=$crate::R,id=3u64,",
+            "type_leak(repeater=$crate::__repeater,id=3u64,",
             "#[doc(hidden)]#[allow(non_camel_case_types,dead_code)]\
              trait__AnnounceHere_0000000000000003{\
              fn__announce_ctx(self)->::l::announce::__private::ThisCallInTheModule;}\
@@ -524,10 +528,13 @@ mod tests {
         // No marker for a table without errors, or for an item without a table.
         for (opts, item) in [
             (
-                "repeater = crate::R",
+                "repeater = crate::__repeater",
                 quote! { pub struct S { pub a: Local } },
             ),
-            ("repeater = crate::R", quote! { pub struct S { pub a: u8 } }),
+            (
+                "repeater = crate::__repeater",
+                quote! { pub struct S { pub a: u8 } },
+            ),
             ("", quote! { pub struct S<T: ::l::Base>(pub T); }),
             ("", quote! { pub struct S<T>(pub ::std::vec::Vec<T>); }),
         ] {

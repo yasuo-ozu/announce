@@ -73,14 +73,14 @@ pub mod definer {
     /// The `repeater` option works as well: the generated code needs only the
     /// hidden `announce::__private` and `announce::Announce` here.
     pub mod leaky {
-        announce::define_repeater!(pub Repeater);
+        announce::define_repeater!(crate::leaky::__repeater);
 
         pub mod inner {
             pub struct Local(pub u8);
         }
         use inner::Local;
 
-        #[announce::announce(repeater = crate::leaky::Repeater)]
+        #[announce::announce(repeater = crate::leaky::__repeater)]
         pub struct Leaky {
             pub a: Local,
             pub c: u8,
@@ -90,7 +90,7 @@ pub mod definer {
 
         /// A relative trait path is an error of type-leak in the table: the item gets the marker of
         /// `same_context!`, and the check passes in the module.
-        #[announce::announce(repeater = crate::leaky::Repeater)]
+        #[announce::announce(repeater = crate::leaky::__repeater)]
         pub struct WithBound<T: Base>(pub T);
 
         WithBound! { [WithBound!, announce::same_context!] }
@@ -201,7 +201,7 @@ mod leaky {
 fn the_repeater_option_works() {
     let out = norm(leaky::OUT);
     assert!(
-        out.contains("type_leak(repeater=$crate::leaky::Repeater"),
+        out.contains("type_leak(repeater=$crate::leaky::__repeater"),
         "{}",
         out
     );

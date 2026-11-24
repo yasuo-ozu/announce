@@ -19,8 +19,8 @@
 //!   [`Entry::type_leak`] reads the [`TypeLeak`] table of a definition announced with
 //!   `repeater = ..`, which carries the errors of type-leak too (without a `repeater` the
 //!   definition has none: `#[announce]` reports them there). [`Entry::item_resolved`] rewrites an
-//!   item so that its types resolve in any crate, and reports those errors. To accept some
-//!   first, use type-leak's API on the table's [`result`](TypeLeak::result).
+//!   item so that its types resolve in any crate, and reports the errors that the copy writes. To
+//!   accept some first, use type-leak's API on the table's [`referrer`](TypeLeak::referrer).
 //! - Require the module of the definition: `announce::same_context!` is a callback for a chain.
 //!   It checks that the call is in the module of each item whose `type_leak(..)` has errors, and
 //!   accepts those errors for the next element.
@@ -98,7 +98,7 @@
 //! - `mock(path)`: the item stands in for the item at `path` ([`Entry::mock`]);
 //! - `attrs(a, b)`: the attribute names that checks own ([`OwnedAttrs`], read by
 //!   [`Entry::owned_attrs`]);
-//! - `type_leak(repeater = .., id = .., context = .., result = [..])`: the type table of a
+//! - `type_leak(repeater = .., id = .., context = .., referrer = [..])`: the type table of a
 //!   `repeater`, with the errors of type-leak that no repeater can carry ([`Entry::type_leak`]).
 //!   It is there for every definition with a `repeater`, and for no other: without a `repeater`
 //!   nothing is carried, and an error of type-leak is an error at the definition.
@@ -176,7 +176,6 @@ pub use entry::{Entry, Meta};
 pub use input::{Gather, Input};
 pub use owned::OwnedAttrs;
 pub(crate) use owned::META_NAME;
-pub(crate) use typeleak::ignored_view;
 pub use typeleak::TypeLeak;
 
 use proc_macro2::{Ident, Span, TokenStream};

@@ -17,15 +17,28 @@
 # of a recent cargo makes (`fallback`), and its sources vendored. (`unicode-width`
 # declares no `rust-version`, so that resolver cannot know that 0.1.14 needs rustc
 # 1.66: announce-core caps it below 0.1.13 itself.)
+#
+# `type-leak` is a path dependency outside the repository (`../type-leak`, see
+# the root Cargo.toml). The scratch directory therefore has the same layout as
+# the checkout: `$scratch/ozu` is the copy of the repository and
+# `$scratch/type-leak` the copy of the checkout, so the relative paths in the
+# manifests (`../type-leak`, `../../type-leak`) still resolve. `cargo vendor`
+# leaves path dependencies where they are and vendors their dependencies. Set
+# TYPE_LEAK_DIR to use another checkout of type-leak than `../type-leak`.
 set -eu
 
 root=$(cd "$(dirname "$0")/.." && pwd)
-work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
-echo "msrv: working in $work"
+type_leak=$(cd "${TYPE_LEAK_DIR:-$root/../type-leak}" && pwd)
+scratch=$(mktemp -d)
+work=$scratch/ozu
+trap 'rm -rf "$scratch"' EXIT
+echo "msrv: working in $work (type-leak from $type_leak)"
 
+mkdir "$work" "$scratch/type-leak"
 (cd "$root" && tar cf - --exclude=target --exclude=.git --exclude=bench --exclude=Cargo.lock .) |
     (cd "$work" && tar xf -)
+(cd "$type_leak" && tar cf - --exclude=target --exclude=.git --exclude=Cargo.lock .) |
+    (cd "$scratch/type-leak" && tar xf -)
 cd "$work"
 
 CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=fallback cargo +stable generate-lockfile
@@ -65,13 +78,13 @@ announce = { path = ".." }
 MANIFEST
 mkdir texts/src
 cat >texts/src/lib.rs <<'SOURCE'
-announce::define_repeater!(pub Repeater);
+announce::define_repeater!(crate::__repeater);
 
 mod m {
     pub trait Base {}
 
     // A relative trait path in a bound is an error of type-leak in the table of the item.
-    #[announce::announce(repeater = crate::Repeater)]
+    #[announce::announce(repeater = crate::__repeater)]
     pub struct Item<T: Base>(pub T);
 
     // In the module of the item: fine.

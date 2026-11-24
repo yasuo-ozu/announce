@@ -225,27 +225,33 @@ fn type_leak_and_transformers() {
     let item: syn::ItemStruct = syn::parse_quote! { pub struct S { a: Local, b: u8 } };
     let mut leaker = type_leak::Leaker::with_rule(type_leak::Rules::new().primitive());
     let context = leaker.intern_struct(&item);
-    let result = leaker.result();
+    let referrer = leaker.into_referrer();
 
     // `TypeLeak`: build, write as META, read back, and use type-leak's API on its fields.
-    let projection = TypeLeak::projection_of(syn::parse_quote!(::my::R), 7);
-    let tl = TypeLeak::new(projection, context, result);
+    let projection = type_leak::Projection::new(syn::parse_quote!(::my::__repeater), 7);
+    let tl = TypeLeak::new(projection, context, referrer);
     let back: TypeLeak = syn::parse2(tl.meta()).unwrap();
     assert_eq!(back.projection.id, 7);
     // The visitor of the `Referrer` writes the entries, `complete_args` the use site's arguments.
+    // `finish()` comes after the visit.
     let projection = &back.projection;
-    let referrer = back.result.clone().finish().unwrap();
+    let referrer = back.referrer.clone();
     let mut applied = syn::Item::Struct(item.clone());
     referrer
         .visitor(back.context, projection)
         .visit_item_mut(&mut applied);
-    assert!(squash(&applied).contains("::my::R"), "{}", squash(&applied));
+    assert!(
+        squash(&applied).contains("::my::__repeater_proj!"),
+        "{}",
+        squash(&applied)
+    );
     let mut at = applied.clone();
     let mut substitute = referrer
         .complete_args(back.context, &[], projection)
         .unwrap();
     substitute.visit_item_mut(&mut at);
     assert_eq!(squash(&at), squash(&applied));
+    referrer.finish().unwrap();
     // `Entry::item_resolved` is the one-line path, and writes the same.
     let meta = tl.meta();
     let input: Input = syn::parse_quote! { [cb!] a::S! => [#meta] { #item } };

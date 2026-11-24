@@ -125,11 +125,13 @@
 //! assert!(out.contains("[:: my_lib :: check ! , :: my_lib :: announce :: __private :: finish !]"));
 //! ```
 //!
-//! # The repeater trait
+//! # The repeater module
 //!
 //! [`define_repeater`] does what [`announce::define_repeater!`](macro@crate::define_repeater)
-//! does. Use it in a library whose own macro defines the repeater trait in the
-//! users' crates. It needs Rust 1.59 where it is expanded.
+//! does: it takes the path of the module (`crate::__repeater`) and gives the module. Use it in a
+//! library whose own macro defines the repeater module in the users' crates. It needs Rust 1.59
+//! where it is expanded. The macro `NAME_proj!` of the module is at the root of that crate, so a
+//! crate can have one module of each name.
 //!
 //! # Errors
 //!

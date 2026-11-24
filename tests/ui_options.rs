@@ -5,8 +5,8 @@ use subcrate::subcrate;
 
 #[subcrate(
     ::announce,
-    should_error = "`u8` cannot be named outside its module",
-    should_spanned = "u8",
+    should_error = "add `repeater = ..` to the `#[announce]`, or write these types with absolute paths: `u8`",
+    should_spanned = "NoPrim",
     should_error = "expected boolean literal",
     should_spanned = "yes",
     should_error = "aborting due to 2 previous errors\n"
@@ -116,11 +116,12 @@ pub mod removed_options {
     should_error = "expected `struct`",
     should_spanned = "fn",
     // The errors of type-leak and the relative types are errors at the definition through the
-    // machinery too: in type-leak's own words, and in announce's, at the user's tokens.
+    // machinery too: in type-leak's own words at the user's tokens, and in announce's, at the
+    // name of the user's item.
     should_error = "use absolute path: 'Base'",
     should_spanned = "Base",
-    should_error = "`Local` cannot be named outside its module",
-    should_spanned = "Local",
+    should_error = "add `repeater = ..` to the `#[announce]`, or write these types with absolute paths: `Local`",
+    should_spanned = "Bounded",
     should_error = "aborting due to 4 previous errors\n"
 )]
 pub mod machinery_errors {
@@ -144,38 +145,45 @@ pub mod machinery_errors {
     }
 }
 
-// `define_repeater!` takes a visibility and a name.
+// `define_repeater!` takes the path of a module of the crate.
 #[subcrate(
     ::announce,
-    should_error = "expected `define_repeater!(<visibility> <Name>)`",
+    should_error = "expected `define_repeater!(<path>)`",
+    should_error = "the old form `define_repeater!(pub Repeater)` is gone",
     should_spanned = "::announce::define_repeater!()",
-    should_spanned = "::announce::define_repeater!(pub)",
+    should_spanned = "pub",
     should_spanned = "extra",
-    should_spanned = "1",
-    should_error = "aborting due to 4 previous errors\n"
+    should_spanned = "Repeater",
+    should_spanned = "crate",
+    should_spanned = "<",
+    should_error = "aborting due to 6 previous errors\n"
 )]
 pub mod define_repeater_misuse {
+    // Nothing, and the form of before the repeater was a module: a visibility and a name.
     ::announce::define_repeater!();
-    ::announce::define_repeater!(pub);
-    ::announce::define_repeater!(pub Repeater extra);
-    ::announce::define_repeater!(pub 1);
+    ::announce::define_repeater!(pub Repeater);
+    // A path and more; a name that is no path of this crate; no module name; arguments.
+    ::announce::define_repeater!(crate::__repeater extra);
+    ::announce::define_repeater!(Repeater);
+    ::announce::define_repeater!(crate);
+    ::announce::define_repeater!(crate::__repeater<u8>);
 }
 
 #[subcrate(
     ::announce,
     should_error = "`repeater` is not supported on type aliases",
     should_error = "`repeater` is supported on struct, enum, union and trait items",
-    should_spanned = "crate::Repeater",
+    should_spanned = "crate::__repeater",
     should_error = "aborting due to 2 previous errors\n"
 )]
 pub mod repeater_unsupported {
-    ::announce::define_repeater!(pub Repeater);
+    ::announce::define_repeater!(crate::__repeater);
 
     // `repeater` works on a struct, enum, union and trait only.
-    #[announce::announce(repeater = crate::Repeater)]
+    #[announce::announce(repeater = crate::__repeater)]
     pub type Alias = ::core::option::Option<u8>;
 
-    #[announce::announce(repeater = crate::Repeater)]
+    #[announce::announce(repeater = crate::__repeater)]
     pub mod m {
         pub struct S;
     }
@@ -183,15 +191,15 @@ pub mod repeater_unsupported {
 
 #[subcrate(
     ::announce,
-    should_error = "`repeater` must be a trait of this crate",
-    should_spanned = "Repeater",
+    should_error = "`repeater` must be a module of this crate defined by define_repeater!",
+    should_spanned = "__repeater",
     should_error = "aborting due to 1 previous error\n"
 )]
 pub mod type_leak_misuse {
-    ::announce::define_repeater!(pub Repeater);
+    ::announce::define_repeater!(crate::__repeater);
 
     // Relative repeater paths would resolve at the caller.
-    #[announce::announce(repeater = Repeater)]
+    #[announce::announce(repeater = __repeater)]
     pub struct S;
 }
 

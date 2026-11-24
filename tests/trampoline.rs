@@ -340,7 +340,7 @@ fn type_leak_info_lets_callbacks_resolve_local_types() {
         raw
     );
     assert!(
-        raw.contains("type_leak(repeater=$crate::leaky::Repeater,id="),
+        raw.contains("type_leak(repeater=$crate::leaky::__leaky_repeater,id="),
         "{}",
         raw
     );
@@ -361,11 +361,11 @@ fn type_leak_info_lets_callbacks_resolve_local_types() {
     // The META carries type-leak's result (the `Referrer`, with the types and the generics of
     // their contexts, and the errors that remain) and the context of the item.
     let m = norm(leaked::s::M[0]);
-    assert!(m.contains("result=[\"type-leak-format-"), "{}", m);
+    assert!(m.contains("referrer=[\"type-leak-format-"), "{}", m);
     assert!(m.contains("Local") && m.contains("Vec"), "{}", m);
     let t = norm(leaked::t::M[0]);
     assert!(
-        t.contains("result=[\"type-leak-format-") && t.contains("(Local)"),
+        t.contains("referrer=[\"type-leak-format-") && t.contains("(Local)"),
         "{}",
         t
     );

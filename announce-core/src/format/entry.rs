@@ -109,10 +109,20 @@ impl Entry {
     /// with its entries written through the repeater, or an error if the table has errors of
     /// type-leak that remain; without a table, the item as written.
     ///
+    /// Each such type is a call of the macro of the repeater module (`NAME_proj!`), which expands
+    /// to `<HOST as REPEATER::RepeaterN<..>>::Type`. For a type that names `Self`, `HOST` is
+    /// `Self`, which holds where `Self` is the type that the definer's impl is for (the
+    /// definer's own struct, enum or union, or an implementor of its trait). A copy that is
+    /// another type, as one in another crate is, writes the definer's type instead: type-leak's
+    /// `Visitor::with_self` on the table.
+    ///
+    /// The errors are those that the copy writes: it visits a copy of the item, then ends with
+    /// type-leak's `Referrer::finish`.
+    ///
     /// To use an item with errors anyway, read the table with [`type_leak`](Self::type_leak) and
-    /// use type-leak's API on its [`result`](TypeLeak::result): `allow`, `ignore` or `ignore_if`
-    /// them, then `finish` and `Referrer::visitor`. Or have `announce::same_context!` in front of
-    /// the callback in the chain, which accepts them in the module of the item.
+    /// use type-leak's API on its [`referrer`](TypeLeak::referrer): `assume` a rule, then
+    /// `Referrer::visitor` on the item, then `finish`. Or have `announce::same_context!` in front
+    /// of the callback in the chain, which accepts them in the module of the item.
     ///
     /// ```
     /// # use announce_core as announce;

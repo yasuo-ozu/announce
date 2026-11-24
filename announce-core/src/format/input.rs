@@ -19,7 +19,7 @@ use template_quote::{quote, ToTokens};
 /// (`Meters` is private to the defining crate, so `Length` has a `repeater`):
 ///
 /// ```ignore
-/// ::announce::define_repeater!(pub Repeater);
+/// ::announce::define_repeater!(crate::wire::__repeater);
 ///
 /// /// A point.
 /// #[announce(announce_test_derive::lib_check, meta = crate::info(1))]
@@ -30,7 +30,7 @@ use template_quote::{quote, ToTokens};
 ///     pub y: u8,
 /// }
 ///
-/// #[announce(repeater = crate::wire::Repeater)]
+/// #[announce(repeater = crate::wire::__repeater)]
 /// pub struct Length(pub Meters);
 /// ```
 ///
@@ -57,8 +57,8 @@ use template_quote::{quote, ToTokens};
 /// (expr)
 /// [show!]
 /// defs::Length! => [
-///     type_leak(repeater = $crate::wire::Repeater, id = ID,
-///               context = 1, result = ["type-leak-format-16" 2 (Meters) declared<>; ()])
+///     type_leak(repeater = $crate::wire::__repeater, id = ID,
+///               context = 1, referrer = ["type-leak-format-17" 2 (Meters) declared<>; ()])
 /// ] {
 ///     pub struct Length(pub Meters);
 /// }
@@ -611,9 +611,9 @@ mod tests {
             }
         ));
         let tl = TypeLeak::new(
-            TypeLeak::projection_of(syn::parse_quote!(::my::A), 7),
+            type_leak::Projection::new(syn::parse_quote!(::my::__repeater), 7),
             context,
-            leaker.result(),
+            leaker.into_referrer(),
         );
         let meta = tl.meta();
         let input: Input = syn::parse_quote! {
@@ -640,9 +640,8 @@ mod tests {
             fetch
         );
         let read = input.entries[0].type_leak().unwrap().unwrap();
-        let referrer = |tl: &TypeLeak| tl.result.clone().finish().unwrap();
         assert_eq!(read.projection.id, 7);
-        assert_eq!(referrer(&read), referrer(&tl));
+        assert_eq!(read.referrer, tl.referrer);
         let plain: Input = syn::parse_quote! { [me!] a::F! => [] { struct F; } };
         assert!(!plain.has_option("type_leak"));
         assert!(plain.entries[0].type_leak().unwrap().is_none());

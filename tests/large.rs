@@ -705,11 +705,11 @@ fn type_leak_with_a_large_item() {
     assert_eq!(leaked::t::BigLeakTrait::m29(&X, 3), 3);
     // The META carries type-leak's result: the `Referrer`, and the errors that remain.
     let m = norm(leaked::s::M[0]);
-    assert!(m.contains("result=[\"type-leak-format-"), "{}", m);
+    assert!(m.contains("referrer=[\"type-leak-format-"), "{}", m);
     assert!(m.contains("Local") && m.contains("Vec"), "{}", m);
     let raw = norm(leaked::raw::OUT);
     assert!(
-        raw.contains("type_leak(repeater=$crate::large_leak::Repeater,id="),
+        raw.contains("type_leak(repeater=$crate::large_leak::__large_leak_repeater,id="),
         "{}",
         raw
     );
@@ -723,7 +723,7 @@ fn type_leak_with_a_large_item() {
     let metas: Vec<String> = leaked::chain::M.iter().map(|m| norm(m)).collect();
     assert_eq!(metas[0], "");
     assert!(
-        metas[1].starts_with("type_leak(repeater=$crate::large_leak::Repeater,id="),
+        metas[1].starts_with("type_leak(repeater=$crate::large_leak::__large_leak_repeater,id="),
         "{:?}",
         metas
     );

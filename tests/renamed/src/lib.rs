@@ -15,22 +15,22 @@ pub trait Marked {
     fn f(&self) -> u8;
 }
 
-ann::define_repeater!(pub Repeater);
+ann::define_repeater!(crate::__repeater);
 use inner::Local;
 
-#[ann::announce(repeater = crate::Repeater, meta = info(1))]
+#[ann::announce(repeater = crate::__repeater, meta = info(1))]
 pub struct WithRepeater<T>(pub T, pub Local);
 
 pub trait Base {}
 
 /// A relative trait path is an error of type-leak in the table: the marker names the renamed
 /// dependency, and the check of `same_context!` passes in this module.
-#[ann::announce(repeater = crate::Repeater)]
+#[ann::announce(repeater = crate::__repeater)]
 pub struct WithError<T: Base> {
     pub a: T,
 }
 
-#[ann::announce(crate = ::ann, repeater = crate::Repeater)]
+#[ann::announce(crate = ::ann, repeater = crate::__repeater)]
 pub struct WithErrorExplicit<T: Base> {
     pub a: T,
 }

@@ -16,10 +16,10 @@ pub trait MarkedDotted {
     fn f(&self) -> u8;
 }
 
-ann_dot::define_repeater!(pub Repeater);
+ann_dot::define_repeater!(crate::__repeater);
 use inner::Local;
 
-#[ann_dot::announce(repeater = crate::Repeater)]
+#[ann_dot::announce(repeater = crate::__repeater)]
 pub struct WithRepeater(pub Local);
 
 macro_rules! capture {
