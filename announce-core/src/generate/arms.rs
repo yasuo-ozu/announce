@@ -298,7 +298,16 @@ pub(super) fn trampoline_with(
         &format!("__announce_{}_{}", syn::ext::IdentExt::unraw(ident), h),
         Span::call_site(),
     );
-    let fallback = Ident::new(&format!("__AnnounceTrampoline_{}", h), Span::call_site());
+    // The dummy of a derive step written without a name. One name for each trampoline, so two such
+    // calls in one module collide: rustc's E0428 then says what to do.
+    let fallback = Ident::new(
+        &format!(
+            "name_the_attribute_step_of_{}_{}",
+            syn::ext::IdentExt::unraw(&macro_name),
+            h
+        ),
+        Span::call_site(),
+    );
     let export = matches!(vis, Visibility::Public(_));
 
     let mut meta_items: Vec<TokenStream> = opts

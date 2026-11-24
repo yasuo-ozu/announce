@@ -189,6 +189,10 @@
   is `false` if any of them says `false`, in either order. 0.2.0 made `emit_item = true` with
   `emit_item = false` an error, but only in one order: in the other the item was dropped silently,
   as the merged options print `emit_item = false` only.
+- A derive step without a name (`[Tr!, #[derive(p::X)], cb!]`) gets the name
+  `name_the_attribute_step_of_Tr_<hex>`. A trampoline has one such name, so two of these steps
+  of `Tr!` in one module collide, and rustc's error (E0428) now shows the name, which says what
+  to do: give each step a name. A list that `announce::format` builds names its steps itself.
 
 ### Removed
 

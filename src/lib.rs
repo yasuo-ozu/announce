@@ -130,7 +130,11 @@
 ///
 /// - A list element is `path!`, `#[derive(path)] Name` or `#[attr] Name`. The last two
 ///   reach a trampoline through a derive or attribute macro that owns the name (see
-///   `macro_name`). They work in item position only.
+///   `macro_name`). They work in item position only. `Name` names the item that carries
+///   the entry to the macro. Without it, the trampoline `Tr!` uses one name of its own,
+///   so two derive steps of `Tr!` without a name in one module collide: "the name
+///   `name_the_attribute_step_of_Tr_..` is defined multiple times". Give each a name. A
+///   list that [`announce::format`] builds names its steps itself.
 /// - A leading `(..)` group of global options is passed on unchanged.
 /// - A *transformer* is a list element right after the definition. It rewrites the entry,
 ///   as in `[Item!, ::announce::signature_only!, cb!]`. See

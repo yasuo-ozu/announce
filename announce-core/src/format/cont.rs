@@ -16,7 +16,9 @@ pub enum Cont {
     /// `path::to::mac!`
     Bang(Path),
     /// `#[derive(path)] Name` or `#[attr(..)] Name`. `Name` is the dummy enum
-    /// that carries the payload; [`ContList::invoke`] fills it in.
+    /// that carries the payload; [`ContList::invoke`] fills it in. Without it, the
+    /// trampoline uses one name of its own, so two derive steps of one trampoline
+    /// without a name in one module collide (E0428).
     Attr {
         attr: Attribute,
         name: Option<Ident>,

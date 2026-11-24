@@ -74,6 +74,34 @@ pub mod malformed {
     announce_test_defs::kinds::Greet! { not a list }
 }
 
+// Two derive steps without a name, of one trampoline, in one module: both dummy enums get the
+// one name of the trampoline, and rustc's E0428 shows it, which says what to do. The hex of the
+// name is random, so the expectations stop before it. The derive is empty, so that it adds no
+// errors of its own; a real derive collides the same way.
+#[subcrate(
+    ::announce,
+    announce_test_defs = defs,
+    should_error = "the name `name_the_attribute_step_of_Bits_",
+    should_error = "` is defined multiple times",
+    should_error = "this error originates in the macro `announce_test_defs::kinds::Bits`",
+    should_spanned = "announce_test_defs::kinds::Bits! { [announce_test_defs::kinds::Bits!, #[derive()], cb!] }",
+    should_error = "aborting due to 1 previous error\n"
+)]
+pub mod unnamed_derive_twice {
+    // Stable warns that `cb` is unused, nightly does not.
+    #[allow(unused_macros)]
+    macro_rules! cb {
+        ($($t:tt)*) => {};
+    }
+
+    announce_test_defs::kinds::Bits! {
+        [announce_test_defs::kinds::Bits!, #[derive()], cb!]
+    }
+    announce_test_defs::kinds::Bits! {
+        [announce_test_defs::kinds::Bits!, #[derive()], cb!]
+    }
+}
+
 // An entry without its `[META]` group must be reported, not taken as REST.
 #[subcrate(
     ::announce,
