@@ -83,6 +83,28 @@
 //!    has still to expand (`cannot find attribute`), and the runner is below everything
 //!    else.
 //!
+//! # Fragments of a `macro_rules!`
+//!
+//! A `$t:ty` (or `$e:expr`) of a `macro_rules!` that makes the item is a group without
+//! delimiters, which rustc's parser reads like parentheses: `&'static $t` with `dyn A + B` is
+//! `&'static (dyn A + B)`. A proc macro cannot give rustc such a group: one that it emits is
+//! skipped, and `&'static dyn A + B` is an error ("ambiguous `+`"). The stream that a macro was
+//! given keeps its groups as long as it is passed on as a whole, but the runner takes the
+//! attributes out of the item and puts its own in, so it cannot just emit the tokens it read.
+//! It emits the call of a `macro_rules!` of the `announce` crate instead,
+//! `KRATE::__private::__announce_splice! { [ATTRIBUTES] ITEM }`, with the stream as it was given
+//! as `ITEM`: the macro takes the attributes off `ITEM` and puts `ATTRIBUTES` in front, and
+//! a `macro_rules!` keeps the groups of what it matches as `tt`s. This is done only for an item
+//! that has such a group after its attributes and has all its attributes at the top level of the
+//! stream (the macros that expand on an item, `#[passthrough]` or the runner, get it so, also from
+//! a `$item` fragment); otherwise the tokens are emitted, as they always were. Every other place
+//! that emits the item (the item next to the capture dummy, the item with an error) puts the
+//! stream in as a whole, and the copies of the item that the callbacks get (the payload) have
+//! the group as parentheses where they matter and rustc does not report them: for a trait
+//! object, an `impl` type with several bounds and the operand of an operator (see `generate`).
+//! The query of the checks reads the item from tokens it is sent (`check::finish`), so after a
+//! check the groups are no longer those of the fragment, and the item goes the old way.
+//!
 //! # The sentinel
 //!
 //! A macro below `#[announce]` that returns the item without its outer attributes (one that
@@ -199,6 +221,10 @@ pub(crate) const RUNNER_FORMAT: &str = "1";
 
 /// The name of the runner, the last segment of its path.
 pub(crate) const RUNNER: &str = "__announce_runner";
+
+/// The name of the `macro_rules!` of the `announce` crate that [`assemble`] calls to put the
+/// attributes in front of an item that is not iterated: `KRATE::__private::__announce_splice!`.
+const SPLICE: &str = "__announce_splice";
 
 /// The entry of the arguments that holds the version.
 const VERSION_KEY: &str = "__announce_format_version";
@@ -583,12 +609,25 @@ enum Run {
 /// The item without the attributes at `drop`, with the runner as `run` says, and the
 /// attributes at `moved` right after it (after those attributes of `owned` that follow it
 /// already).
+///
+/// The tokens that follow the attributes are those that [`scan::outer`] read. A group without
+/// delimiters among them (the fragment of a `macro_rules!` that made the item: `$t:ty` in
+/// `&'static $t`) acts like parentheses, and does not survive being read and emitted by a proc
+/// macro: rustc gives the parser a group that it skips, and `&'static dyn A + B` is an error.
+/// The stream that the macro was given keeps its groups when it is passed on as a whole, so if
+/// `krate` is `Some` (the path of the `announce` crate; `None` where the tokens are not
+/// emitted as items), the item has such a group, and its attributes are all at the top level
+/// of the stream ([`Outer::needs_splice`]), the result is
+/// `KRATE::__private::__announce_splice! { [ATTRIBUTES] ITEM }`: the macro takes the attributes
+/// off `ITEM`, which is the stream as it was given (`outer.original()`), and puts `ATTRIBUTES`
+/// (what is emitted otherwise) in front. Everything else is emitted as it always was.
 fn assemble(
     outer: &Outer,
     drop: &[usize],
     moved: &[usize],
     owned: &OwnedAttrs,
     run: Run,
+    krate: Option<&syn::Path>,
 ) -> TokenStream {
     let tokens = |k: usize| {
         let a = &outer.attrs[k];
@@ -639,8 +678,22 @@ fn assemble(
         out.extend(attr.clone());
         emit_moved(&mut out);
     }
-    out.extend(outer.tts[outer.attrs_end()..].iter().cloned());
-    out
+    match krate {
+        Some(krate) if outer.needs_splice() => {
+            let splice = Ident::new(SPLICE, Span::call_site());
+            let mut call = TokenStream::new();
+            call.extend([TokenTree::Group(Group::new(Delimiter::Bracket, out))]);
+            // The stream as a whole (`Extend<TokenStream>`), not its tokens: it is not iterated.
+            call.extend([outer.original().clone()]);
+            let mut result = quote! { #krate::__private::#splice! };
+            result.extend([TokenTree::Group(Group::new(Delimiter::Brace, call))]);
+            result
+        }
+        _ => {
+            out.extend(outer.tts[outer.attrs_end()..].iter().cloned());
+            out
+        }
+    }
 }
 
 /// The `#[cfg(..)]` attributes of the item, which its sentinel has to have as well, or
@@ -692,7 +745,7 @@ pub(crate) fn announce(
         let krate = opts.krate();
         let runner = Ident::new(RUNNER, Span::call_site());
         let attr = quote! { #[#krate::__private::#runner(#args)] };
-        let mut out = assemble(&outer, &[], &moved, owned, Run::New(attr));
+        let mut out = assemble(&outer, &[], &moved, owned, Run::New(attr), Some(&krate));
         if let (Some(sentinel), Some(cfgs)) = (sentinel, cfgs) {
             out.extend(sentinel.tokens(head, opts, &cfgs));
         }
@@ -703,7 +756,7 @@ pub(crate) fn announce(
         // No runner is left, so they do not report the same error again.
         return error_with_item(
             message,
-            &assemble(&outer, &runners, &[], &OwnedAttrs::new(), Run::None),
+            &assemble(&outer, &runners, &[], &OwnedAttrs::new(), Run::None, None),
         );
     }
     let mut target = match merged_runners(&outer, &runners, name) {
@@ -730,6 +783,7 @@ pub(crate) fn announce(
         &moved,
         &target.owned,
         Run::Replace(last, target.to_token_stream()),
+        Some(&target.opts.krate()),
     )
 }
 
@@ -777,7 +831,7 @@ pub(crate) fn run(args: TokenStream, item: TokenStream) -> TokenStream {
         // satisfied by a stand-in, so that it does not add an error to this one.
         let mut out = error_with_item(
             message,
-            &assemble(&outer, &others, &[], &OwnedAttrs::new(), Run::None),
+            &assemble(&outer, &others, &[], &OwnedAttrs::new(), Run::None, None),
         );
         if let (Ok(mine), Ok(head)) = (RunnerArgs::read(args), scan::head(&item)) {
             if let Some(sentinel) = mine.sentinel {
@@ -820,6 +874,7 @@ pub(crate) fn run(args: TokenStream, item: TokenStream) -> TokenStream {
             &[],
             &target.owned,
             Run::Replace(last, target.to_token_stream()),
+            Some(&target.opts.krate()),
         );
     }
     // Announcements that a macro below the runner has put on the item.
@@ -831,18 +886,20 @@ pub(crate) fn run(args: TokenStream, item: TokenStream) -> TokenStream {
         item
     } else {
         errors = syn::Error::new(Span::call_site(), LATE).to_compile_error();
-        assemble(&outer, &late, &[], &OwnedAttrs::new(), Run::None)
+        assemble(&outer, &late, &[], &OwnedAttrs::new(), Run::None, None)
     };
     let random = crate::tokens::random_u64();
     let attr = mine.opts.to_token_stream();
-    errors.extend(crate::capture::capture_output(
+    // As a stream (`Extend<TokenStream>`), not token by token: the item in it keeps the groups
+    // of its fragments only if it is not iterated.
+    errors.extend([crate::capture::capture_output(
         &mine.opts,
         &attr,
         item,
         random,
         &mine.owned,
         mine.sentinel,
-    ));
+    )]);
     errors
 }
 
@@ -886,6 +943,168 @@ mod tests {
     /// The sentinel of a struct `S` without generics, as printed (after the item).
     const CHK: &str = "#[allow(deprecated)]const_:()={trait__AnnounceSentinel{}\
                        impl__AnnounceSentinelforSwhereS:::l::announce::Announce{}};";
+
+    /// The tokens of `t` without spaces, with a group without delimiters between `«` and `»`.
+    fn marked(t: &TokenStream) -> String {
+        t.clone()
+            .into_iter()
+            .map(|t| match t {
+                TokenTree::Group(g) => {
+                    let (open, close) = match g.delimiter() {
+                        Delimiter::Parenthesis => ("(", ")"),
+                        Delimiter::Brace => ("{", "}"),
+                        Delimiter::Bracket => ("[", "]"),
+                        Delimiter::None => ("«", "»"),
+                    };
+                    format!("{}{}{}", open, marked(&g.stream()), close)
+                }
+                t => t.to_string().split_whitespace().collect(),
+            })
+            .collect()
+    }
+
+    /// `#[b] pub type N = &'static «dyn A + B»;`, as a `macro_rules!` makes it.
+    fn alias_with_fragment(attrs: &str) -> TokenStream {
+        let mut item = ts(&format!("{} pub type N = &'static", attrs));
+        item.extend([TokenTree::Group(Group::new(
+            Delimiter::None,
+            ts("dyn A + B"),
+        ))]);
+        item.extend(ts(";"));
+        item
+    }
+
+    const SPLICE_CALL: &str = "::l::announce::__private::__announce_splice!";
+
+    #[test]
+    fn the_item_with_a_fragment_is_passed_through_the_splice() {
+        // The group acts like parentheses, and a proc macro cannot emit one that does. The
+        // runner is put in by the macro of the `announce` crate that gets the item as it was
+        // given: the new attributes, and the item with its own (which it drops) and its group.
+        let item = alias_with_fragment("#[b]");
+        let head = scan::head(&item).unwrap();
+        let out = announce(
+            &opts("crate = ::l::announce"),
+            &head,
+            item,
+            &OwnedAttrs::new(),
+        );
+        let runner = "#[::l::announce::__private::__announce_runner(\
+                      __announce_format_version=\"1\",__announce_sentinel=\"macro\",\
+                      crate=::l::announce)]";
+        assert_eq!(
+            marked(&out),
+            format!(
+                "{}{{[#[b]{}]#[b]pubtypeN=&'static«dynA+B»;}}N!{{@announce_format\"1\"@__announce_exists}}",
+                SPLICE_CALL, runner
+            )
+        );
+        // Merged into a runner that is there: its arguments are replaced, in the same way.
+        let item = alias_with_fragment(&format!("#[b] {}", runner));
+        let head = scan::head(&item).unwrap();
+        let out = announce(
+            &opts("crate = ::l::announce, meta = m::x"),
+            &head,
+            item,
+            &OwnedAttrs::new(),
+        );
+        let out = marked(&out);
+        assert!(
+            out.starts_with(&format!("{}{{[#[b]#[::l::announce::__private::__announce_runner(", SPLICE_CALL))
+                && out.ends_with("]#[b]#[::l::announce::__private::__announce_runner(\
+                    __announce_format_version=\"1\",__announce_sentinel=\"macro\",crate=::l::announce)]\
+                    pubtypeN=&'static«dynA+B»;}"),
+            "{}",
+            out
+        );
+    }
+
+    #[test]
+    fn the_runner_that_merges_passes_the_item_through_the_splice_as_well() {
+        // The runner of `run`, where another runner is there: it merges into the last one.
+        let runner = "#[::l::announce::__private::__announce_runner(\
+                      __announce_format_version=\"1\",crate=::l::announce,meta=m::a)]";
+        let mut item = ts(&format!("#[b] {} pub type N = &'static", runner));
+        item.extend([TokenTree::Group(Group::new(
+            Delimiter::None,
+            ts("dyn A + B"),
+        ))]);
+        item.extend(ts(";"));
+        let out = run(
+            ts("__announce_format_version = \"1\", crate = ::l::announce, meta = m::b"),
+            item,
+        );
+        let out = marked(&out);
+        assert!(out.starts_with(SPLICE_CALL), "{}", out);
+        assert!(out.ends_with("pubtypeN=&'static«dynA+B»;}"), "{}", out);
+        assert_eq!(out.matches("«").count(), 1, "{}", out);
+    }
+
+    #[test]
+    fn an_item_without_a_group_after_the_attributes_is_emitted_as_it_was() {
+        // No group without delimiters after the attributes: the tokens, not the splice.
+        let item = ts("#[b] pub type N = &'static dyn A + B;");
+        let head = scan::head(&item).unwrap();
+        let out = marked(&announce(
+            &opts("crate = ::l::announce"),
+            &head,
+            item,
+            &OwnedAttrs::new(),
+        ));
+        assert!(!out.contains("__announce_splice"), "{}", out);
+        assert!(
+            out.starts_with("#[b]#[::l::announce::__private::__announce_runner(")
+                && out.contains("pubtypeN=&'staticdynA+B;"),
+            "{}",
+            out
+        );
+        // A group in the attributes (a `$m:meta`) is not after them.
+        let meta = TokenTree::Group(Group::new(Delimiter::None, ts("x")));
+        let args = TokenTree::Group(Group::new(
+            Delimiter::Parenthesis,
+            TokenStream::from_iter([meta]),
+        ));
+        let mut attr = ts("b");
+        attr.extend([args]);
+        let mut item = ts("#");
+        item.extend([TokenTree::Group(Group::new(Delimiter::Bracket, attr))]);
+        item.extend(ts("pub type N = u8;"));
+        let head = scan::head(&item).unwrap();
+        let out = marked(&announce(
+            &opts("crate = ::l::announce"),
+            &head,
+            item,
+            &OwnedAttrs::new(),
+        ));
+        assert!(!out.contains("__announce_splice"), "{}", out);
+    }
+
+    #[test]
+    fn an_item_with_its_attributes_in_a_group_is_emitted_as_it_was() {
+        // `«#[b] pub type N = &'static «dyn A + B»;»` (a `$item` fragment): the attributes are
+        // not at the top level, so the macro of the `announce` crate could not take them off.
+        // The tokens are emitted, and the group of the type is lost. This is the limitation
+        // that the docs of `assemble` tell.
+        let mut whole = TokenStream::new();
+        whole.extend([TokenTree::Group(Group::new(
+            Delimiter::None,
+            alias_with_fragment("#[b]"),
+        ))]);
+        let head = scan::head(&whole).unwrap();
+        let out = marked(&announce(
+            &opts("crate = ::l::announce"),
+            &head,
+            whole,
+            &OwnedAttrs::new(),
+        ));
+        assert!(!out.contains("__announce_splice"), "{}", out);
+        assert!(
+            out.starts_with("#[b]#[::l::announce::__private::__announce_runner(")
+                && out.contains("pubtypeN=&'static«dynA+B»;"),
+            "{}",
+            out
+        );
+    }
 
     #[test]
     fn the_runner_is_put_last_with_the_version() {

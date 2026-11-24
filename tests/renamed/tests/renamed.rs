@@ -73,3 +73,11 @@ fn the_attribute_query_goes_through_the_renamed_dependency() {
     let w = announce_test_renamed::WithCheck { a: 1 };
     assert_eq!(w.a + announce_test_renamed::WithCheckExplicit { a: 2 }.a, 3);
 }
+
+#[test]
+fn the_item_with_a_fragment_goes_through_the_renamed_splice() {
+    let x: announce_test_renamed::WithGroup = &5u8;
+    assert!(x.is::<u8>());
+    let x: announce_test_renamed::bare::WithGroup = &5u8;
+    assert!(x.is::<u8>());
+}

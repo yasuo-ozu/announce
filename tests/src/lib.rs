@@ -3723,6 +3723,77 @@ pub mod defs {
         #[passthrough]
         #[ann(meta = runner::b)]
         pub type TwiceAlias = [u8; 2];
+
+        // ---- the fragments of a `macro_rules!` ------------------------------------------
+        //
+        // `$t:ty` is a group without delimiters, which acts like parentheses: with
+        // `dyn Any + Send` it makes `&'static (dyn Any + Send)`. The runner takes the item to
+        // pieces to put its own attribute in, and has to keep the group, or
+        // `&'static dyn Any + Send` is an error ("ambiguous `+`"); so does the copy that a
+        // callback makes (`tests/runner.rs`). The paths are absolute: a type alias takes no
+        // `repeater`, so a relative type in it is an error. An announcement with a check is not
+        // here: the check rebuilds the item from tokens, and the group is lost.
+
+        /// `#[announce]`, an attribute that can expand (the runner takes the path), and a
+        /// type in a fragment.
+        macro_rules! alias_after_pass {
+            ($n:ident, $t:ty) => {
+                #[announce]
+                #[passthrough]
+                pub type $n = &'static $t;
+            };
+        }
+
+        /// The control: nothing can expand after `#[announce]`, so it makes the trampoline at
+        /// once, and the runner is not there.
+        macro_rules! alias_plain {
+            ($n:ident, $t:ty) => {
+                #[announce]
+                pub type $n = &'static $t;
+            };
+        }
+
+        /// The whole item is one fragment (`$i:item`, attributes included), and holds the one of
+        /// the type. A macro on it (`#[announce]`, the runner) gets the item without the group
+        /// of the fragment: the attributes are at the top level, and the group of the type is
+        /// in the item.
+        macro_rules! alias_in_item {
+            ($n:ident, $t:ty) => {
+                alias_in_item! {
+                    #[announce]
+                    #[passthrough]
+                    pub type $n = &'static $t;
+                }
+            };
+            ($i:item) => {
+                $i
+            };
+        }
+
+        /// More attributes than the recursion limit of macros (128): every `///` is one, and the
+        /// macro that takes them off the item (`announce::__announce_splice!`) drops several in
+        /// each step.
+        macro_rules! alias_with_docs {
+            ($n:ident, $t:ty; $($d:literal)*) => {
+                $(#[doc = $d])*
+                #[announce]
+                #[passthrough]
+                pub type $n = &'static $t;
+            };
+        }
+
+        alias_with_docs!(
+            FragmentWithDocs,
+            dyn ::core::any::Any + ::core::marker::Send;
+            "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x" "x"
+        );
+
+        alias_after_pass!(
+            FragmentAfterPass,
+            dyn ::core::any::Any + ::core::marker::Send
+        );
+        alias_plain!(FragmentPlain, dyn ::core::any::Any + ::core::marker::Send);
+        alias_in_item!(FragmentInItem, dyn ::core::any::Any + ::core::marker::Send);
     }
     pub mod wire {
         //! The definitions behind the wire format example in the docs of

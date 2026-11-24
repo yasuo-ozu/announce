@@ -35,6 +35,18 @@ mod rows_b {
     }
 }
 
+// The copies that a callback makes of the aliases with a fragment (`defs::runner`), which are
+// compiled here as well: `resolved_copy!` emits each item under another name.
+mod fragment_copies {
+    use super::d;
+    use announce_tests::derive::resolved_copy;
+
+    d::FragmentAfterPass! { [d::FragmentAfterPass!, resolved_copy!] AfterPassCopy }
+    d::FragmentPlain! { [d::FragmentPlain!, resolved_copy!] PlainCopy }
+    d::FragmentInItem! { [d::FragmentInItem!, resolved_copy!] InItemCopy }
+    d::FragmentWithDocs! { [d::FragmentWithDocs!, resolved_copy!] WithDocsCopy }
+}
+
 /// The META of the trampoline called `key`, without spaces.
 fn meta(rows: Rows, key: &str) -> String {
     let mut found = rows.iter().filter(|r| r.0 == key);
@@ -771,4 +783,149 @@ mod crates {
         assert_eq!(definer::twice_mod::f(), 1);
         let _: definer::TwiceAlias = [1, 2];
     }
+}
+
+// Items that a `macro_rules!` of this file makes, and the copies that a callback makes of them,
+// under the lints of a crate that denies warnings. The parentheses that a copy has for a group of
+// a fragment must be those that matter (a trait object, an operand): rustc's `unused_parens`
+// reports the others (`Option<(u8)>`, a field of type `(u8)`), and a crate that copies an item of a
+// `macro_rules!` would not build. The items are here, not in `defs`: a lint does not report the
+// code of a macro of another crate.
+mod strict {
+    use announce_tests::derive::passthrough;
+
+    /// Simple fragments: a type in a field, in an array and in a generic argument, an expression
+    /// as the length of the array.
+    macro_rules! simple {
+        ($n:ident, $t:ty, $e:expr) => {
+            #[::announce::announce]
+            pub struct $n {
+                pub a: $t,
+                pub b: [$t; $e],
+                pub c: ::core::option::Option<$t>,
+            }
+        };
+    }
+
+    /// The same where the runner makes the trampoline.
+    macro_rules! simple_after_pass {
+        ($n:ident, $t:ty, $e:expr) => {
+            #[::announce::announce]
+            #[passthrough]
+            pub struct $n {
+                pub a: $t,
+                pub b: [$t; $e],
+                pub c: ::core::option::Option<$t>,
+            }
+        };
+    }
+
+    /// An expression that is an operand: `$e * 3` is `(1 + 2) * 3` and not `1 + 2 * 3`.
+    macro_rules! times_three {
+        ($n:ident, $e:expr) => {
+            #[::announce::announce]
+            #[passthrough]
+            pub type $n = [u8; $e * 3];
+        };
+    }
+
+    /// A trait object, which needs its parentheses.
+    macro_rules! reference {
+        ($n:ident, $t:ty) => {
+            #[::announce::announce]
+            #[passthrough]
+            pub type $n = &'static $t;
+        };
+    }
+
+    simple!(Simple, u8, 2);
+    simple_after_pass!(SimpleAfterPass, u8, 2);
+    times_three!(Nine, 1 + 2);
+    reference!(Reference, dyn ::core::any::Any + ::core::marker::Send);
+
+    pub mod copies {
+        #![deny(unused)]
+        #![allow(dead_code)]
+
+        macro_rules! copy_item {
+            (@announce_format "1" [$($l:tt)*] $($p:ident)::+ ! => [$($m:tt)*] { $($item:tt)* }) => {
+                pub mod copied { $($item)* }
+            };
+        }
+
+        pub mod simple {
+            super::super::Simple! { [super::super::Simple!, copy_item!] }
+        }
+        pub mod simple_after_pass {
+            super::super::SimpleAfterPass! { [super::super::SimpleAfterPass!, copy_item!] }
+        }
+        pub mod nine {
+            super::super::Nine! { [super::super::Nine!, copy_item!] }
+        }
+        pub mod reference {
+            super::super::Reference! { [super::super::Reference!, copy_item!] }
+        }
+    }
+}
+
+#[test]
+fn the_copies_of_simple_fragments_have_no_parentheses_that_rustc_reports() {
+    // The items, and the copies, compiled under `#![deny(unused)]` (see `strict`).
+    let s = strict::Simple {
+        a: 1,
+        b: [2, 3],
+        c: Some(4),
+    };
+    let c = strict::copies::simple::copied::Simple {
+        a: s.a,
+        b: s.b,
+        c: s.c,
+    };
+    assert_eq!((c.a, c.b, c.c), (1, [2, 3], Some(4)));
+    let s = strict::SimpleAfterPass {
+        a: 1,
+        b: [2, 3],
+        c: None,
+    };
+    let c = strict::copies::simple_after_pass::copied::SimpleAfterPass {
+        a: s.a,
+        b: s.b,
+        c: s.c,
+    };
+    assert_eq!((c.a, c.b, c.c), (1, [2, 3], None));
+    // `$e * 3` with `$e` = `1 + 2` is `(1 + 2) * 3`, in the item and in the copy: 9, not 7.
+    let nine: strict::Nine = [0; 9];
+    assert_eq!(nine.len(), 9);
+    let nine: strict::copies::nine::copied::Nine = [0; 9];
+    assert_eq!(nine.len(), 9);
+    // A trait object keeps its parentheses in the copy, which rustc does not report.
+    let x: strict::Reference = &5u8;
+    assert!(x.is::<u8>());
+    let x: strict::copies::reference::copied::Reference = &5u8;
+    assert!(x.is::<u8>());
+}
+
+#[test]
+fn a_fragment_keeps_its_group_where_the_runner_takes_the_item_to_pieces() {
+    // `&'static $t` with `$t` = `dyn Any + Send` is `&'static (dyn Any + Send)`. The alias that
+    // the runner emits (`#[announce] #[passthrough]`), the one of a fragment of the whole item,
+    // and the control that makes the trampoline at once (no runner) are the same type.
+    let x: d::FragmentAfterPass = &5u8;
+    assert!(x.is::<u8>());
+    let x: d::FragmentInItem = &5u8;
+    assert!(x.is::<u8>());
+    let x: d::FragmentPlain = &5u8;
+    assert!(x.is::<u8>());
+    // The copies that the callback makes of the item of each trampoline.
+    let x: fragment_copies::AfterPassCopy = &5u8;
+    assert!(x.is::<u8>());
+    let x: fragment_copies::InItemCopy = &5u8;
+    assert!(x.is::<u8>());
+    let x: fragment_copies::PlainCopy = &5u8;
+    assert!(x.is::<u8>());
+    // An item with more attributes than the recursion limit of macros.
+    let x: d::FragmentWithDocs = &5u8;
+    assert!(x.is::<u8>());
+    let x: fragment_copies::WithDocsCopy = &5u8;
+    assert!(x.is::<u8>());
 }

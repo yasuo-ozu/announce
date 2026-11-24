@@ -96,3 +96,22 @@ pub struct WithCheckExplicit {
     #[renamed_attr]
     pub a: u8,
 }
+
+/// A type of a fragment (a group without delimiters, which acts like parentheses) in an item that
+/// the runner emits (a second `#[announce]` is an attribute that can expand): it is passed on by
+/// `::ann::__private::__announce_splice!`.
+macro_rules! alias {
+    ($n:ident, $t:ty) => {
+        #[::ann::announce]
+        #[::ann::announce(meta = info(4))]
+        pub type $n = &'static $t;
+    };
+}
+
+alias!(WithGroup, dyn ::core::any::Any + ::core::marker::Send);
+
+/// The same where nothing is in scope: the macro and the path to itself are `$crate` paths.
+#[no_implicit_prelude]
+pub mod bare {
+    alias!(WithGroup, dyn ::core::any::Any + ::core::marker::Send);
+}

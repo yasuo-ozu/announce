@@ -44,6 +44,10 @@ pub(crate) const MOD_FILE: &str =
 /// The top-level tokens of a stream, with the contents of the groups that have
 /// no delimiter (`$item`, `$vis` fragments of a `macro_rules!` that calls
 /// `#[announce]`) read in place, as `syn` does.
+///
+/// That is for reading: a group without delimiters acts like parentheses
+/// (`&'static «dyn A + B»`), so tokens that are put out again must not go through
+/// here. [`Flat::rest`] gives the tokens that are not read yet, with their groups.
 struct Flat {
     stack: Vec<proc_macro2::token_stream::IntoIter>,
 }
@@ -53,6 +57,13 @@ impl Flat {
         Flat {
             stack: vec![ts.into_iter()],
         }
+    }
+
+    /// The tokens that have not been read yet, as they are: the rest of the innermost
+    /// group first, then the rest of each group around it. The groups without delimiters
+    /// that are still ahead stay groups.
+    fn rest(self) -> impl Iterator<Item = TokenTree> {
+        self.stack.into_iter().rev().flatten()
     }
 }
 
@@ -214,10 +225,15 @@ impl OuterAttr {
 
 /// An item split into its outer attributes and the rest.
 pub(crate) struct Outer {
-    /// All the top-level tokens of the item (a group without delimiters is read in
-    /// place). The attributes come first: `#` and `[..]`, one after the other.
+    /// All the top-level tokens of the item. The attributes come first: `#` and `[..]`, one
+    /// after the other. A group without delimiters is read in place up to the end of the
+    /// attributes (`$item` is one such group, attributes included), and after them the tokens
+    /// are as they were, those groups included (see [`outer`]).
     pub(crate) tts: Vec<TokenTree>,
     pub(crate) attrs: Vec<OuterAttr>,
+    /// The stream that was read, as it was given (never iterated, so a macro that emits it
+    /// again gives rustc what it gave: see [`Outer::needs_splice`]).
+    original: TokenStream,
 }
 
 impl Outer {
@@ -225,6 +241,44 @@ impl Outer {
     pub(crate) fn attrs_end(&self) -> usize {
         self.attrs.last().map_or(0, |a| a.at + 2)
     }
+
+    /// The stream that [`outer`] read.
+    pub(crate) fn original(&self) -> &TokenStream {
+        &self.original
+    }
+
+    /// Whether an item that is made again from these tokens loses something that only the
+    /// stream that was read keeps, and the stream can be used instead: a group without delimiters
+    /// after the attributes (a fragment of a `macro_rules!`, which acts like parentheses; a proc
+    /// macro cannot give rustc one that the parser reads like that, only pass on the stream it
+    /// got), and all the attributes at the top level of the stream, so that a `macro_rules!` can
+    /// take them off one by one (`announce::__announce_splice`).
+    ///
+    /// This is a limitation: a stream that is one group with the attributes inside (the item of
+    /// a `$item` fragment, where the macro that expands on it is given the group; rustc gives the
+    /// attribute macros of an item the tokens of the item, so it is not what they get) has no
+    /// attribute at the top level, and the item is made again from the tokens, which lose the
+    /// groups inside it.
+    pub(crate) fn needs_splice(&self) -> bool {
+        let group =
+            |t: &TokenTree| matches!(t, TokenTree::Group(g) if g.delimiter() == Delimiter::None);
+        self.tts[self.attrs_end()..].iter().any(group)
+            && top_level_attrs(&self.original) == self.attrs.len()
+    }
+}
+
+/// The number of outer attributes (`#` and a bracketed group) at the start of `tokens`,
+/// without opening a group that has no delimiters.
+fn top_level_attrs(tokens: &TokenStream) -> usize {
+    let mut it = tokens.clone().into_iter();
+    let mut n = 0;
+    while is_punct(it.next().as_ref(), '#') {
+        match it.next() {
+            Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Bracket => n += 1,
+            _ => break,
+        }
+    }
+    n
 }
 
 /// Whether the item starts with an outer attribute: the cheap test that comes
@@ -275,20 +329,40 @@ fn parse_attr(at: usize, group: &Group) -> OuterAttr {
 }
 
 /// Reads the outer attributes at the start of `tokens`.
+///
+/// A group without delimiters is opened only while the attributes are read: `$item` is such a
+/// group, and has them inside. Where they end (the next token is not `#` and a `[..]`), the
+/// rest of `tokens` goes into [`Outer::tts`] as it is, with its groups without delimiters. They
+/// act like parentheses, so an item that is put out again from these tokens has to keep them:
+/// `&'static «dyn A + B»` is not `&'static dyn A + B`.
 pub(crate) fn outer(tokens: &TokenStream) -> Outer {
-    let tts: Vec<TokenTree> = Flat::new(tokens.clone()).collect();
+    let mut flat = Flat::new(tokens.clone());
+    let mut tts: Vec<TokenTree> = Vec::new();
     let mut attrs = Vec::new();
-    let mut at = 0;
-    while is_punct(tts.get(at), '#') {
-        match tts.get(at + 1) {
+    while let Some(first) = flat.next() {
+        if !is_punct(Some(&first), '#') {
+            tts.push(first);
+            break;
+        }
+        match flat.next() {
             Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Bracket => {
-                attrs.push(parse_attr(at, g));
-                at += 2;
+                attrs.push(parse_attr(tts.len(), &g));
+                tts.push(first);
+                tts.push(TokenTree::Group(g));
             }
-            _ => break,
+            other => {
+                tts.push(first);
+                tts.extend(other);
+                break;
+            }
         }
     }
-    Outer { tts, attrs }
+    tts.extend(flat.rest());
+    Outer {
+        tts,
+        attrs,
+        original: tokens.clone(),
+    }
 }
 
 #[cfg(test)]
@@ -425,6 +499,118 @@ mod tests {
         let mut tokens = TokenStream::new();
         tokens.extend([all]);
         assert_eq!(head(&tokens).unwrap().kind, Kind::Trait);
+    }
+
+    /// A group without delimiters of the tokens `inner`.
+    fn invisible(inner: &str) -> TokenTree {
+        TokenTree::Group(Group::new(Delimiter::None, ts(inner)))
+    }
+
+    /// The groups without delimiters among `tts`, as the text of what they hold.
+    fn invisible_groups(tts: &[TokenTree]) -> Vec<String> {
+        tts.iter()
+            .filter_map(|t| match t {
+                TokenTree::Group(g) if g.delimiter() == Delimiter::None => {
+                    Some(g.stream().to_string())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The text of the tokens `tts`, without spaces, with a group without delimiters
+    /// between `«` and `»`.
+    fn text(tts: &[TokenTree]) -> String {
+        let mut out = String::new();
+        for t in tts {
+            match t {
+                TokenTree::Group(g) if g.delimiter() == Delimiter::None => {
+                    let inner: Vec<TokenTree> = g.stream().into_iter().collect();
+                    out.push_str(&format!("«{}»", text(&inner)));
+                }
+                t => out.push_str(&t.to_string().split_whitespace().collect::<String>()),
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn outer_keeps_the_groups_after_the_attributes() {
+        // `#[a] pub type N = &'static «dyn A + B»;`: the group of a fragment inside the
+        // item stays, it acts like parentheses.
+        let mut tokens = ts("#[a] pub type N = &'static");
+        tokens.extend([invisible("dyn A + B")]);
+        tokens.extend(ts(";"));
+        let o = outer(&tokens);
+        assert_eq!(o.attrs.len(), 1);
+        assert_eq!(o.attrs[0].at, 0);
+        assert_eq!(o.attrs[0].segments[0].to_string(), "a");
+        assert_eq!(o.attrs_end(), 2);
+        assert_eq!(text(&o.tts[..2]), "#[a]");
+        assert_eq!(invisible_groups(&o.tts[o.attrs_end()..]), ["dyn A + B"]);
+        assert_eq!(text(&o.tts[o.attrs_end()..]), "pubtypeN=&'static«dynA+B»;");
+    }
+
+    #[test]
+    fn outer_opens_the_group_of_an_item_fragment_for_its_attributes_only() {
+        // `«#[a] #[b(1)] pub type N = &'static «dyn A + B»;»`: the whole item is a group,
+        // attributes included. They are read inside, and the group of the type stays.
+        let mut item = ts("#[a] #[b(1)] pub type N = &'static");
+        item.extend([invisible("dyn A + B")]);
+        item.extend(ts(";"));
+        let mut tokens = TokenStream::new();
+        tokens.extend([TokenTree::Group(Group::new(Delimiter::None, item))]);
+        let o = outer(&tokens);
+        let names: Vec<_> = o.attrs.iter().map(|a| a.segments[0].to_string()).collect();
+        assert_eq!(names, ["a", "b"]);
+        assert_eq!(o.attrs.iter().map(|a| a.at).collect::<Vec<_>>(), [0, 2]);
+        assert_eq!(o.attrs_end(), 4);
+        assert_eq!(text(&o.tts[..4]), "#[a]#[b(1)]");
+        assert_eq!(invisible_groups(&o.tts[o.attrs_end()..]), ["dyn A + B"]);
+        assert_eq!(text(&o.tts[o.attrs_end()..]), "pubtypeN=&'static«dynA+B»;");
+    }
+
+    #[test]
+    fn outer_reads_the_attributes_through_nested_groups() {
+        // `«« #[a] » #[b] pub struct S; » type X = u8;`: the rest of each group comes out in
+        // order after the attributes, and the tokens after the groups after them.
+        let inner = TokenTree::Group(Group::new(Delimiter::None, ts("#[a]")));
+        let mut outer_group = TokenStream::new();
+        outer_group.extend([inner]);
+        outer_group.extend(ts("#[b] pub struct S;"));
+        let mut tokens = TokenStream::new();
+        tokens.extend([TokenTree::Group(Group::new(Delimiter::None, outer_group))]);
+        tokens.extend(ts("type X = u8;"));
+        let o = outer(&tokens);
+        let names: Vec<_> = o.attrs.iter().map(|a| a.segments[0].to_string()).collect();
+        assert_eq!(names, ["a", "b"]);
+        assert_eq!(text(&o.tts[o.attrs_end()..]), "pubstructS;typeX=u8;");
+    }
+
+    #[test]
+    fn outer_may_open_or_keep_the_group_of_a_visibility() {
+        // `#[a] «pub» struct S;`: the attribute is found, and the item is the same either way.
+        let mut tokens = ts("#[a]");
+        tokens.extend([invisible("pub")]);
+        tokens.extend(ts("struct S;"));
+        let o = outer(&tokens);
+        assert_eq!(o.attrs.len(), 1);
+        assert_eq!(o.attrs_end(), 2);
+        let rest: String =
+            text(&o.tts[o.attrs_end()..]).replace(|c: char| c == '«' || c == '»', "");
+        assert_eq!(rest, "pubstructS;");
+    }
+
+    #[test]
+    fn outer_without_attributes_keeps_the_groups_after_the_first_token() {
+        let mut tokens = ts("type N =");
+        tokens.extend([invisible("&'static dyn A")]);
+        tokens.extend(ts(";"));
+        let o = outer(&tokens);
+        assert!(o.attrs.is_empty());
+        assert_eq!(o.attrs_end(), 0);
+        assert_eq!(invisible_groups(&o.tts), ["&'static dyn A"]);
+        assert_eq!(text(&o.tts), "typeN=«&'staticdynA»;");
     }
 
     #[test]

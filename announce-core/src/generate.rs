@@ -88,13 +88,54 @@ fn is_doc_string(a: &syn::Attribute) -> bool {
 /// hook for that is recent), so an attribute is renamed here and dropped from
 /// the printed tokens later (see `remove_attributes` in `format/owned.rs`, which does
 /// the same and then parses the item again; this does not).
+///
+/// It also makes the parentheses that a group without delimiters stands for (what a `$t:ty` or
+/// `$e:expr` of a `macro_rules!` is), where they matter and rustc does not lint them, in the tree
+/// and so in the tokens it prints: see `visit_type_mut` and `visit_expr_mut`.
 struct Marker<'a> {
     keep_docs: bool,
     owned: &'a OwnedAttrs,
     found: Found,
+    /// A group without delimiters was made a parenthesized type or expression.
+    grouped: bool,
+}
+
+/// Whether an expression cannot bind looser than an operator: it needs no parentheses as the
+/// operand of one. A group of such an expression is one as well.
+fn atomic(e: &syn::Expr) -> bool {
+    use syn::Expr::*;
+    match e {
+        Group(g) => atomic(&g.expr),
+        Lit(_) | Path(_) | Paren(_) | Call(_) | MethodCall(_) | Field(_) | Index(_) | Macro(_)
+        | Block(_) | Unsafe(_) | Const(_) | Tuple(_) | Array(_) | Struct(_) | Repeat(_) | If(_)
+        | Match(_) | Loop(_) | While(_) | ForLoop(_) | TryBlock(_) | Async(_) | Try(_)
+        | Await(_) => true,
+        _ => false,
+    }
 }
 
 impl Marker<'_> {
+    /// `operand`, if it is a group of an expression that is not [`atomic`], as a parenthesized
+    /// expression.
+    fn parenthesize(&mut self, operand: &mut syn::Expr) {
+        if let syn::Expr::Group(g) = operand {
+            if !atomic(&g.expr) {
+                let paren_token = syn::token::Paren(g.group_token.span);
+                let expr = std::mem::replace(
+                    &mut g.expr,
+                    Box::new(syn::Expr::Verbatim(TokenStream::new())),
+                );
+                let attrs = std::mem::take(&mut g.attrs);
+                *operand = syn::Expr::Paren(syn::ExprParen {
+                    attrs,
+                    paren_token,
+                    expr,
+                });
+                self.grouped = true;
+            }
+        }
+    }
+
     fn prefix(a: &mut syn::Attribute, mark: &str) {
         let seg = syn::PathSegment::from(Ident::new(mark, Span::call_site()));
         match &mut a.meta {
@@ -106,6 +147,71 @@ impl Marker<'_> {
 }
 
 impl VisitMut for Marker<'_> {
+    /// A type that a `macro_rules!` fragment made (`$t:ty`) is a group without delimiters, which
+    /// acts like parentheses where rustc parses it (`&'static $t` with `dyn A + B` is
+    /// `&'static (dyn A + B)`) but not where a macro emits it again: rustc skips such a group
+    /// that a proc macro made, and `&'static dyn A + B` is an error. A callback gets the tokens
+    /// of the copy and prints them (or a `syn` tree of them, where the group is a `Type::Group`),
+    /// so the copy has the parentheses that the group stands for, for a trait object and an
+    /// `impl` type with several bounds: the types whose `+` binds to what is around them. Any
+    /// other type stays a group, as parentheses around it are not needed, and rustc's
+    /// `unused_parens` reports them (`Option<(u8)>`, a field of type `(u8)`).
+    fn visit_type_mut(&mut self, ty: &mut syn::Type) {
+        syn::visit_mut::visit_type_mut(self, ty);
+        let needs = |g: &syn::TypeGroup| match &*g.elem {
+            syn::Type::TraitObject(_) => true,
+            syn::Type::ImplTrait(i) => i.bounds.len() > 1,
+            _ => false,
+        };
+        if let syn::Type::Group(g) = ty {
+            if needs(g) {
+                let paren_token = syn::token::Paren(g.group_token.span);
+                let elem = std::mem::replace(
+                    &mut g.elem,
+                    Box::new(syn::Type::Verbatim(TokenStream::new())),
+                );
+                *ty = syn::Type::Paren(syn::TypeParen { paren_token, elem });
+                self.grouped = true;
+            }
+        }
+    }
+
+    /// The same for an expression (`$e:expr`): `1 + 2` in `$e * 3` is `(1 + 2) * 3`. Only a group
+    /// that is the operand of an operator (a binary or unary one, a cast, a reference, the base
+    /// of a field, an index or a method call, the callee, `?` and `.await`, the ends of a range)
+    /// and that is not [`atomic`] is made parentheses, in the parent, after its operands. The
+    /// others stay groups: `let x = (1 + 2);`, a block with `(1 + 2)` as its value and `[u8; (2)]`
+    /// are reported by `unused_parens`. The attributes are not visited (`#[doc = $e]` takes no
+    /// parentheses).
+    fn visit_expr_mut(&mut self, e: &mut syn::Expr) {
+        use syn::Expr::*;
+        syn::visit_mut::visit_expr_mut(self, e);
+        match e {
+            Binary(b) => {
+                self.parenthesize(&mut b.left);
+                self.parenthesize(&mut b.right);
+            }
+            Unary(u) => self.parenthesize(&mut u.expr),
+            Cast(c) => self.parenthesize(&mut c.expr),
+            Reference(r) => self.parenthesize(&mut r.expr),
+            Field(f) => self.parenthesize(&mut f.base),
+            MethodCall(m) => self.parenthesize(&mut m.receiver),
+            Index(i) => self.parenthesize(&mut i.expr),
+            Try(t) => self.parenthesize(&mut t.expr),
+            Await(a) => self.parenthesize(&mut a.base),
+            Call(c) => self.parenthesize(&mut c.func),
+            Range(r) => {
+                if let Some(start) = &mut r.start {
+                    self.parenthesize(start);
+                }
+                if let Some(end) = &mut r.end {
+                    self.parenthesize(end);
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn visit_attribute_mut(&mut self, a: &mut syn::Attribute) {
         if a.path().is_ident("cfg") {
             let mark: syn::Path = Ident::new(CUT_CFG, Span::call_site()).into();
@@ -137,7 +243,7 @@ pub(crate) struct Prepared {
 
 /// Marks the attributes of `item` and prints it. `original` are the tokens
 /// that `item` was parsed from, used instead of the printed tree when nothing is
-/// marked.
+/// marked and no group without delimiters was made a parenthesized type or expression.
 pub(crate) fn prepare(
     mut item: Item,
     original: Option<TokenStream>,
@@ -148,11 +254,12 @@ pub(crate) fn prepare(
         keep_docs: opts.docs,
         owned,
         found: Found::default(),
+        grouped: false,
     };
     marker.visit_item_mut(&mut item);
-    let found = marker.found;
+    let (found, grouped) = (marker.found, marker.grouped);
     let printed = match original {
-        Some(tokens) if !found.any() => tokens,
+        Some(tokens) if !found.any() && !grouped => tokens,
         _ => item.to_token_stream(),
     };
     Prepared {
@@ -903,6 +1010,246 @@ mod tests {
             out
         );
         assert!(out.contains("#[cfg_attr(a,derive(Clone))]"), "{}", out);
+    }
+
+    /// The tokens without spaces, with a group without delimiters between `«` and `»`.
+    fn marked(t: &TokenStream) -> String {
+        t.clone()
+            .into_iter()
+            .map(|t| match t {
+                TokenTree::Group(g) => {
+                    let (open, close) = match g.delimiter() {
+                        Delimiter::Parenthesis => ("(", ")"),
+                        Delimiter::Brace => ("{", "}"),
+                        Delimiter::Bracket => ("[", "]"),
+                        Delimiter::None => ("«", "»"),
+                    };
+                    format!("{}{}{}", open, marked(&g.stream()), close)
+                }
+                t => t.to_string().split_whitespace().collect(),
+            })
+            .collect()
+    }
+
+    /// The tokens of `template`, where the identifier `G0` (`G1`, ..) is the group without
+    /// delimiters (as a `macro_rules!` fragment is) of the tokens `groups[0]` (`groups[1]`, ..),
+    /// which can name the later ones.
+    fn fragments(template: &str, groups: &[&str]) -> TokenStream {
+        fn subst(ts: TokenStream, groups: &[&str]) -> TokenStream {
+            ts.into_iter()
+                .map(|t| match t {
+                    TokenTree::Ident(i) => {
+                        let n = i.to_string();
+                        match n.strip_prefix('G').and_then(|d| d.parse::<usize>().ok()) {
+                            Some(k) => TokenTree::Group(Group::new(
+                                Delimiter::None,
+                                subst(groups[k].parse().unwrap(), groups),
+                            )),
+                            None => TokenTree::Ident(i),
+                        }
+                    }
+                    TokenTree::Group(g) => {
+                        TokenTree::Group(Group::new(g.delimiter(), subst(g.stream(), groups)))
+                    }
+                    t => t,
+                })
+                .collect()
+        }
+        subst(template.parse().unwrap(), groups)
+    }
+
+    /// The tokens that the copies are made from for the item `template` (see [`fragments`]),
+    /// printed as `marked` does.
+    fn copy_of(template: &str, groups: &[&str]) -> String {
+        let tokens = fragments(template, groups);
+        let item: Item = syn::parse2(tokens.clone()).unwrap();
+        let (opts, owned) = (Options::default(), OwnedAttrs::new());
+        let prep = prepare(item, Some(tokens), &opts, &owned);
+        marked(&prep.printed)
+    }
+
+    #[test]
+    fn a_trait_object_in_a_group_is_a_parenthesized_type_in_the_copies() {
+        // `&'static $t` with `$t` = `dyn A + B`: rustc reads the group as parentheses, but not
+        // one that a macro emits again.
+        let tokens = fragments("pub type T = &'static G0;", &["dyn A + B"]);
+        let item: Item = syn::parse2(tokens.clone()).unwrap();
+        let (opts, owned) = (Options::default(), OwnedAttrs::new());
+        let prep = prepare(item, Some(tokens), &opts, &owned);
+        for copy in [&prep.printed, &plain(&prep), &compiled(&prep)] {
+            assert_eq!(marked(copy), "pubtypeT=&'static(dynA+B);");
+        }
+        // A trait object of one bound as well (rustc does not report parentheses around any),
+        // and an `impl` type with several bounds, not one with one.
+        let cases: [(&str, &[&str], &str); 5] = [
+            ("pub type T = &'static G0;", &["dyn A"], "&'static(dynA)"),
+            ("pub type T = Vec<G0>;", &["impl A + B"], "Vec<(implA+B)>"),
+            ("pub type T = Vec<G0>;", &["impl A"], "Vec<«implA»>"),
+            ("pub type T = Box<G0>;", &["dyn A + B"], "Box<(dynA+B)>"),
+            // A group in a group: the inner one has the `+`, the outer one stays.
+            (
+                "pub type T = Option<G0>;",
+                &["&'static G1", "dyn A + B"],
+                "Option<«&'static(dynA+B)»>",
+            ),
+        ];
+        for (template, groups, text) in cases {
+            assert_eq!(
+                copy_of(template, groups),
+                format!("pubtypeT={};", text),
+                "{}",
+                template
+            );
+        }
+    }
+
+    #[test]
+    fn the_other_types_in_a_group_stay_as_they_were() {
+        // Parentheses around them are not needed, and `unused_parens` reports them: a field of
+        // type `(u8)`, `Option<(u8)>`. The copy is made from the tokens the item was parsed from.
+        for (template, group, text) in [
+            ("pub struct S<'a> { pub a: G0 }", "u8", "«u8»"),
+            ("pub struct S<'a> { pub a: G0 }", "Vec<u8>", "«Vec<u8>»"),
+            ("pub struct S<'a> { pub a: &'a G0 }", "u8", "&'a«u8»"),
+            (
+                "pub struct S<'a> { pub a: Option<G0> }",
+                "u8",
+                "Option<«u8»>",
+            ),
+            ("pub struct S<'a> { pub a: [G0; 2] }", "u8", "[«u8»;2]"),
+            (
+                "pub struct S<'a> { pub a: G0 }",
+                "Box<dyn A + B>",
+                "«Box<dynA+B>»",
+            ),
+            ("pub struct S<'a> { pub a: G0 }", "(u8, u16)", "«(u8,u16)»"),
+            (
+                "pub struct S<'a> { pub a: G0 }",
+                "fn(u8) -> u8",
+                "«fn(u8)->u8»",
+            ),
+        ] {
+            let tokens = fragments(template, &[group]);
+            let item: Item = syn::parse2(tokens.clone()).unwrap();
+            let (opts, owned) = (Options::default(), OwnedAttrs::new());
+            let prep = prepare(item, Some(tokens.clone()), &opts, &owned);
+            assert_eq!(marked(&prep.printed), marked(&tokens));
+            assert!(marked(&prep.printed).contains(text), "{}", text);
+        }
+    }
+
+    #[test]
+    fn a_group_that_is_an_operand_is_parenthesized_in_the_copies() {
+        // `$e * 3` with `$e` = `1 + 2`: the group is the operand of an operator, and the
+        // expression binds looser than the operator.
+        for (init, group, text) in [
+            ("G0 * 3", "1 + 2", "(1+2)*3"),
+            ("3 * G0", "1 + 2", "3*(1+2)"),
+            ("G0 as u8", "a + b", "(a+b)asu8"),
+            ("-G0", "a + b", "-(a+b)"),
+            ("!G0", "a || b", "!(a||b)"),
+            ("&G0", "a + b", "&(a+b)"),
+            ("G0.len()", "a + b", "(a+b).len()"),
+            ("G0.f", "a + b", "(a+b).f"),
+            ("G0[0]", "a + b", "(a+b)[0]"),
+            ("G0?", "a + b", "(a+b)?"),
+            ("G0(1)", "a + b", "(a+b)(1)"),
+            ("G0..c", "a + b", "(a+b)..c"),
+            ("c..G0", "a + b", "c..(a+b)"),
+            ("G0 + 1", "a = b", "(a=b)+1"),
+            // The group of a group of such an expression.
+            ("G0 * 3", "G1", "(«1+2»)*3"),
+        ] {
+            let template = format!("pub const X: u8 = {};", init);
+            let copy = copy_of(&template, &[group, "1 + 2"]);
+            if group == "G1" {
+                // `(«1+2»)`: the outer group is the operand, and it holds a group.
+                assert_eq!(copy, "pubconstX:u8=(«1+2»)*3;");
+            } else {
+                assert_eq!(copy, format!("pubconstX:u8={};", text), "{}", init);
+            }
+        }
+        // An expression that cannot bind looser than the operator stays a group.
+        for (group, text) in [
+            ("2", "«2»+1"),
+            ("a", "«a»+1"),
+            ("a::b", "«a::b»+1"),
+            ("a.b()", "«a.b()»+1"),
+            ("f(x)", "«f(x)»+1"),
+            ("a.b", "«a.b»+1"),
+            ("a[0]", "«a[0]»+1"),
+            ("m!(x)", "«m!(x)»+1"),
+            ("if a { 1 } else { 2 }", "«ifa{1}else{2}»+1"),
+            ("x?", "«x?»+1"),
+            ("(a + b)", "«(a+b)»+1"),
+        ] {
+            assert_eq!(
+                copy_of("pub const X: u8 = G0 + 1;", &[group]),
+                format!("pubconstX:u8={};", text)
+            );
+        }
+    }
+
+    #[test]
+    fn a_group_that_is_not_an_operand_stays_a_group() {
+        // Parentheses there are reported by `unused_parens`: an initializer, the length of an
+        // array, an element, a block with the value, a `let` and a `return`.
+        for (template, group, text) in [
+            ("pub const X: u8 = G0;", "1 + 2", "pubconstX:u8=«1+2»;"),
+            (
+                "pub static X: [u8; G0] = [0, 1];",
+                "2",
+                "pubstaticX:[u8;«2»]=[0,1];",
+            ),
+            (
+                "pub static X: [u8; G0] = [0, 1, 2];",
+                "1 + 2",
+                "pubstaticX:[u8;«1+2»]=[0,1,2];",
+            ),
+            (
+                "pub static X: [u8; 2] = [0; G0];",
+                "1 + 1",
+                "pubstaticX:[u8;2]=[0;«1+1»];",
+            ),
+            (
+                "pub static X: [u8; 2] = [G0, 1];",
+                "1 + 1",
+                "pubstaticX:[u8;2]=[«1+1»,1];",
+            ),
+            ("pub fn f() -> u8 { G0 }", "1 + 2", "pubfnf()->u8{«1+2»}"),
+            (
+                "pub fn f() -> u8 { let x = G0; x }",
+                "1 + 2",
+                "pubfnf()->u8{letx=«1+2»;x}",
+            ),
+            (
+                "pub fn f() -> u8 { return G0; }",
+                "1 + 2",
+                "pubfnf()->u8{return«1+2»;}",
+            ),
+            (
+                "pub fn f() -> u8 { g(G0) }",
+                "1 + 2",
+                "pubfnf()->u8{g(«1+2»)}",
+            ),
+        ] {
+            assert_eq!(copy_of(template, &[group]), text, "{}", template);
+        }
+    }
+
+    #[test]
+    fn the_copies_are_the_tokens_the_item_was_parsed_from_unless_a_group_was_changed() {
+        // A visibility in a group: as it was.
+        let tokens = fragments("G0 struct S;", &["pub"]);
+        let item: Item = syn::parse2(tokens.clone()).unwrap();
+        let (opts, owned) = (Options::default(), OwnedAttrs::new());
+        let prep = prepare(item, Some(tokens.clone()), &opts, &owned);
+        assert_eq!(marked(&prep.printed), marked(&tokens));
+        // The value of an attribute is not an expression to parenthesize.
+        let tokens = fragments("#[doc = G0] pub struct S;", &["\"x\""]);
+        let item: Item = syn::parse2(tokens.clone()).unwrap();
+        let prep = prepare(item, Some(tokens), &opts, &owned);
+        assert!(squash(&prep.printed).contains("=\"x\""), "{}", prep.printed);
     }
 
     #[test]

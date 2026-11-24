@@ -48,7 +48,10 @@ pub(crate) fn respan(ts: TokenStream, span: Span) -> TokenStream {
 /// An error at the announcement that is expanding, and the item as it was.
 pub(crate) fn error_with_item(message: String, item: &TokenStream) -> TokenStream {
     let mut out = syn::Error::new(Span::call_site(), message).to_compile_error();
-    out.extend(item.clone());
+    // The stream as a whole, not its tokens: the groups without delimiters that the fragments of
+    // a `macro_rules!` made in it stay as they are, and the parser does not add errors of its
+    // own about the item.
+    out.extend([item.clone()]);
     out
 }
 

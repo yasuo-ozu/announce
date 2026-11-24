@@ -49,3 +49,22 @@ fn the_attribute_query_goes_through_the_workspace_rename() {
     );
     assert_eq!(WithCheckWs { a: 1 }.a, 1);
 }
+
+/// A type of a fragment (a group without delimiters, which acts like parentheses) in an item that
+/// the runner emits (a second `#[announce]` is an attribute that can expand): it is passed on
+/// through the workspace-inherited rename (`::ann_ws::__private::__announce_splice!`).
+macro_rules! alias {
+    ($n:ident, $t:ty) => {
+        #[ann_ws::announce]
+        #[ann_ws::announce(meta = info(1))]
+        pub type $n = &'static $t;
+    };
+}
+
+alias!(WithGroup, dyn ::core::any::Any + ::core::marker::Send);
+
+#[test]
+fn the_item_with_a_fragment_goes_through_the_workspace_rename() {
+    let x: WithGroup = &5u8;
+    assert!(x.is::<u8>());
+}
