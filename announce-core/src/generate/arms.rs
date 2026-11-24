@@ -350,16 +350,37 @@ pub(super) fn trampoline_with(
         needs_dollar: counts.dollar || meta_count.dollar,
     };
     let arms = arms(&fallback, &plain, single);
+    // A `pub` item exports its trampoline: `#[macro_export]` and a `pub use`. Rustc forbids
+    // `#[macro_export]` in a proc-macro crate (which can export only `#[proc_macro*]`
+    // functions), so there the trampoline is `pub(crate)`, as for a `pub(crate)` item. The
+    // attribute is `cfg_attr` and the re-export is two items, because `cfg(proc_macro)` is
+    // known only to the compiler that builds the defining crate, not here.
+    let reexport = if export {
+        quote! {
+            #[doc(hidden)]
+            #[allow(unused_imports)]
+            #[cfg(not(proc_macro))]
+            #vis use #hidden as #macro_name;
+            #[doc(hidden)]
+            #[allow(unused_imports)]
+            #[cfg(proc_macro)]
+            pub(crate) use #hidden as #macro_name;
+        }
+    } else {
+        quote! {
+            #[doc(hidden)]
+            #[allow(unused_imports)]
+            #vis use #hidden as #macro_name;
+        }
+    };
     let out = quote! {
         #[doc(hidden)]
         // The payload holds escaped `$crate` / `crate::` tokens (false
         // positive), and `pub` items in fn bodies are fine.
         #[allow(unknown_lints, clippy::crate_in_macro_def, non_local_definitions)]
-        #(if export) { #[macro_export] }
+        #(if export) { #[cfg_attr(not(proc_macro), macro_export)] }
         macro_rules! #hidden { #arms }
-        #[doc(hidden)]
-        #[allow(unused_imports)]
-        #vis use #hidden as #macro_name;
+        #reexport
     };
     t.step("quote");
     out
@@ -447,6 +468,71 @@ mod tests {
             quote! { pub #f: u8, }
         });
         quote! { pub struct S { #(#fields)* } }
+    }
+
+    /// The trampoline of `S` with the visibility `vis`, as a string.
+    fn emitted_with_vis(vis: Visibility) -> String {
+        let ident = Ident::new("S", Span::call_site());
+        squash(trampoline(
+            &ident,
+            &vis,
+            &Options::default(),
+            &OwnedAttrs::new(),
+            1,
+            struct_of(1),
+            TokenStream::new(),
+        ))
+    }
+
+    #[test]
+    fn a_pub_trampoline_is_exported_only_outside_a_proc_macro_crate() {
+        let out = emitted_with_vis(syn::parse_quote!(pub));
+        // `#[macro_export]` is `cfg_attr`, never bare: rustc forbids it in a proc-macro crate.
+        assert!(
+            out.contains("#[cfg_attr(not(proc_macro),macro_export)]macro_rules!"),
+            "{}",
+            out
+        );
+        assert!(!out.contains("#[macro_export]"), "{}", out);
+        // `pub use` outside a proc-macro crate, `pub(crate) use` in one.
+        assert!(
+            out.contains("#[cfg(not(proc_macro))]pubuse__announce_S_"),
+            "{}",
+            out
+        );
+        assert!(
+            out.contains("#[cfg(proc_macro)]pub(crate)use__announce_S_"),
+            "{}",
+            out
+        );
+        assert_eq!(out.matches("asS;").count(), 2, "{}", out);
+    }
+
+    #[test]
+    fn a_trampoline_that_is_not_pub_has_no_export_and_no_cfg() {
+        for vis in [
+            Visibility::Inherited,
+            syn::parse_quote!(pub(crate)),
+            syn::parse_quote!(pub(super)),
+            syn::parse_quote!(pub(in crate::a)),
+        ] {
+            let shown = squash(&vis);
+            let out = emitted_with_vis(vis);
+            for banned in ["macro_export", "proc_macro", "cfg"] {
+                assert!(!out.contains(banned), "`{}`: {}", shown, out);
+            }
+            // One re-export, with the visibility of the item.
+            assert_eq!(
+                out.matches("use__announce_S_").count(),
+                1,
+                "`{}`: {}",
+                shown,
+                out
+            );
+            assert!(out.ends_with("asS;"), "`{}`: {}", shown, out);
+        }
+        let out = emitted_with_vis(syn::parse_quote!(pub(crate)));
+        assert!(out.contains("pub(crate)use__announce_S_"), "{}", out);
     }
 
     #[test]

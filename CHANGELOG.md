@@ -28,6 +28,9 @@
 
 ### Changed
 
+- `#[announce]` on a `pub` item in a proc-macro crate no longer fails with "cannot export
+  macro_rules! macros from a `proc-macro` crate type currently". There the trampoline is
+  `pub(crate)`, as for a `pub(crate)` item, and elsewhere it is exported as before.
 - An item made by a `macro_rules!` that has another attribute after `#[announce]` keeps the
   invisible groups of its fragments, so `&'static $t` with `$t` = `dyn A + B` no longer fails with
   "ambiguous `+`". The copies that callbacks get have parentheses for such a trait object and for an

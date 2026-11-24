@@ -10,6 +10,10 @@
 #          1.78 has `#[diagnostic::on_unimplemented]` and not yet `do_not_recommend` (1.85).
 #          The other steps here have neither, and stable and nightly have both. The check that
 #          passes is built on 1.59 (the repeater needs it) and on 1.78
+#   1.57   also a small proc-macro crate of that workspace (`texts-pm`) that announces a `pub`
+#          item: rustc forbids `#[macro_export]` in a proc-macro crate, so the trampoline is
+#          `pub(crate)` there (`cfg(proc_macro)`). It is built, and its test binary run, on 1.57,
+#          1.59 and 1.78
 # Needs the rustup toolchains 1.57.0, 1.59.0 and 1.78.0 (`rustup toolchain install
 # 1.57.0 --profile minimal`), and a stable cargo of 1.84 or newer. Set
 # CARGO_NET_OFFLINE=true to use only the local cargo cache.
@@ -67,13 +71,13 @@ run 1.78.0 test -p announce -p announce-core
 # proc macro of a small workspace makes the checks (`Entry::same_context_check`): `texts-pass`
 # has a call that passes (in the module of the item, and in a function body of it), and builds
 # on 1.59 (the repeater) and on 1.78; `texts-fail` a call that fails.
-mkdir texts texts/macros texts/pass texts/fail
-mkdir texts/macros/src texts/pass/src texts/fail/src
+mkdir texts texts/macros texts/pass texts/fail texts/pm
+mkdir texts/macros/src texts/pass/src texts/fail/src texts/pm/src
 # The workspace's lock file, so that the crates get the same versions (unicode-width).
 cp Cargo.lock texts/Cargo.lock
 cat >texts/Cargo.toml <<'MANIFEST'
 [workspace]
-members = ["macros", "pass", "fail"]
+members = ["macros", "pass", "fail", "pm"]
 resolver = "2"
 MANIFEST
 cat >texts/macros/Cargo.toml <<'MANIFEST'
@@ -108,6 +112,53 @@ pub fn same_context(input: TokenStream) -> TokenStream {
         Ok(out)
     })
     .into()
+}
+SOURCE
+# A proc-macro crate that announces a `pub` item in a private module and calls its trampoline.
+# It builds twice, as a proc-macro and as the test binary of `cargo test`: `cfg(proc_macro)` is
+# set in the first only.
+cat >texts/pm/Cargo.toml <<'MANIFEST'
+[package]
+name = "texts-pm"
+version = "0.0.0"
+edition = "2021"
+
+[lib]
+proc-macro = true
+
+[dependencies]
+announce = { path = "../.." }
+MANIFEST
+cat >texts/pm/src/lib.rs <<'SOURCE'
+use proc_macro::TokenStream;
+
+macro_rules! capture {
+    (@announce_format "1" [$($l:tt)*] $($k:ident)::+ ! => [$($m:tt)*] { $($item:tt)* } $name:ident) => {
+        const $name: &str = stringify!($($item)*);
+    };
+}
+
+#[allow(dead_code)]
+mod model {
+    #[announce::announce]
+    pub struct Config {
+        pub name: u8,
+    }
+}
+
+model::Config! { [model::Config!, capture!] CONFIG }
+
+#[proc_macro]
+pub fn config(_: TokenStream) -> TokenStream {
+    format!("{:?}", CONFIG).parse().unwrap()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_item_is_announced() {
+        assert!(super::CONFIG.contains("struct Config"));
+    }
 }
 SOURCE
 for name in pass fail; do
@@ -155,6 +206,11 @@ mod m {
 
 m::Item! { [m::Item!, texts_macros::same_context!] }
 SOURCE
+for toolchain in 1.57.0 1.59.0 1.78.0; do
+    echo "msrv: cargo +$toolchain build and test (a proc-macro crate with a pub item)"
+    cargo "+$toolchain" build --offline --manifest-path texts/Cargo.toml -p texts-pm --target-dir target
+    cargo "+$toolchain" test --offline --manifest-path texts/Cargo.toml -p texts-pm --target-dir target
+done
 for toolchain in 1.59.0 1.78.0; do
     echo "msrv: cargo +$toolchain build (a passing check)"
     cargo "+$toolchain" build --offline --manifest-path texts/Cargo.toml -p texts-pass --target-dir target

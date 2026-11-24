@@ -148,6 +148,17 @@
 /// - The call works in every position: item, statement, expression, type and pattern. A
 ///   long chain can reach `recursion_limit` (see [Size and recursion](#size-and-recursion)).
 ///
+/// # Visibility of the trampoline
+///
+/// The trampoline has the visibility of the item. The trampoline of a `pub` item is exported
+/// from the crate, and callers in other crates name it by the path of the item:
+/// `path::to::Item!`.
+///
+/// In a proc-macro crate, the trampoline of a `pub` item is `pub(crate)`. Rustc does not let a
+/// proc-macro crate export a `macro_rules!`. Such a crate exports only its `#[proc_macro*]`
+/// functions, so an item with `pub` is in a private module, and its trampoline is of use in
+/// that crate only. [`define_repeater!`] cannot be used in a proc-macro crate.
+///
 /// # Checks and attributes of your own
 ///
 /// A check can own attribute names. Then you can put attributes of your own inside the
@@ -425,6 +436,9 @@ pub use announce_macros::announce;
 /// macro and also calls the trampolines of its own items needs
 /// `#![allow(macro_expanded_macro_exports_accessed_by_absolute_paths)]` at its root: an `#[allow]`
 /// on an item does not work.
+///
+/// This macro cannot be used in a proc-macro crate: rustc does not let such a crate export a
+/// `macro_rules!`, and `NAME_proj!` is exported. A repeater is of no use there.
 ///
 /// The crate that expands this macro needs Rust 1.59 (const parameters with
 /// defaults) and the 2018 edition or later. `announce` itself needs 1.57, and so does
