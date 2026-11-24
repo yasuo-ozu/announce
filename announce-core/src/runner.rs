@@ -171,6 +171,16 @@
 //! on it, before the runner drops it: a derive that implements a trait for it fails loudly
 //! (`cannot find type`), where it was dropped with the item before.
 //!
+//! For a `mock` that is an error at the derive, which comes first: an `#[announce]` that has
+//! `mock` (in its own options, or merged with those of the runner that is there) and sees a
+//! `#[derive(..)]`, or a `cfg_attr` that has one (its condition is not evaluated), among the
+//! attributes below it, reports it at the attribute, removes it, and goes on. The runner does so
+//! as well for a derive that a macro put below it. A derive above the announcement has expanded
+//! already (rustc expands it first, with the attributes below it, and gives the attribute macro
+//! the item without it), as has one between two announcements when the mock is on the later:
+//! they are not seen. `emit_item = false` is not changed: its derive still fails with
+//! `cannot find type`.
+//!
 //! # The runner expands
 //!
 //! The runner is the last macro on the item. Every attribute macro that was above it has
@@ -715,6 +725,37 @@ fn sentinel_cfgs(outer: &Outer) -> Option<TokenStream> {
     Some(cfgs)
 }
 
+/// The message of the error for a `mock` that has a `#[derive]`.
+const MOCK_DERIVE: &str = "announce: a `mock` is not emitted, so it cannot have `#[derive]`: \
+     the derive's impls would name an item that does not exist";
+
+/// The attributes of the item that derive (or may: a `cfg_attr`), if the options have `mock`:
+/// the derive expands before the runner drops the item, and its impls name an item that is
+/// not there. Nothing, for an item that is emitted.
+fn mock_derives(outer: &Outer, mock: bool) -> Vec<usize> {
+    if mock {
+        outer.derives()
+    } else {
+        Vec::new()
+    }
+}
+
+/// The error for the attributes of the item at `at` ([`mock_derives`]), one at each of
+/// them. Empty if there are none.
+fn mock_derive_errors(outer: &Outer, at: &[usize]) -> TokenStream {
+    let mut error: Option<syn::Error> = None;
+    for &k in at {
+        let a = &outer.attrs[k];
+        let attr: TokenStream = outer.tts[a.at..a.at + 2].iter().cloned().collect();
+        let e = syn::Error::new_spanned(attr, MOCK_DERIVE);
+        match &mut error {
+            Some(all) => all.combine(e),
+            None => error = Some(e),
+        }
+    }
+    error.map_or_else(TokenStream::new, |e| e.to_compile_error())
+}
+
 /// An `#[announce]` that is emitted and has attributes of the item to wait for, with the
 /// checks answered (`owned`: what they own; empty without checks): the item with the
 /// runner and the sentinel after it, or with the options merged into the runner that is
@@ -735,6 +776,8 @@ pub(crate) fn announce(
         .filter(|&k| !runners.contains(&k) && owns(&outer.attrs[k], owned))
         .collect();
     if runners.is_empty() {
+        // A `mock` with a derive: the error, and the announcement goes on without the derive.
+        let derives = mock_derives(&outer, opts.mock.is_some());
         let cfgs = sentinel_cfgs(&outer);
         let sentinel = cfgs.as_ref().map(|_| Sentinel::of(head, opts));
         let args = RunnerArgs {
@@ -745,7 +788,15 @@ pub(crate) fn announce(
         let krate = opts.krate();
         let runner = Ident::new(RUNNER, Span::call_site());
         let attr = quote! { #[#krate::__private::#runner(#args)] };
-        let mut out = assemble(&outer, &[], &moved, owned, Run::New(attr), Some(&krate));
+        let mut out = mock_derive_errors(&outer, &derives);
+        out.extend([assemble(
+            &outer,
+            &derives,
+            &moved,
+            owned,
+            Run::New(attr),
+            Some(&krate),
+        )]);
         if let (Some(sentinel), Some(cfgs)) = (sentinel, cfgs) {
             out.extend(sentinel.tokens(head, opts, &cfgs));
         }
@@ -776,15 +827,20 @@ pub(crate) fn announce(
         return error_with_item(message, &item);
     }
     let last = *runners.last().unwrap();
-    let earlier = &runners[..runners.len() - 1];
-    assemble(
+    // `mock` may come from another announcement: the derive is an error all the same.
+    let derives = mock_derives(&outer, target.opts.mock.is_some());
+    let mut gone = runners[..runners.len() - 1].to_vec();
+    gone.extend(&derives);
+    let mut out = mock_derive_errors(&outer, &derives);
+    out.extend([assemble(
         &outer,
-        earlier,
+        &gone,
         &moved,
         &target.owned,
         Run::Replace(last, target.to_token_stream()),
         Some(&target.opts.krate()),
-    )
+    )]);
+    out
 }
 
 // ---- the runner expands ---------------------------------------------------------------
@@ -882,11 +938,17 @@ pub(crate) fn run(args: TokenStream, item: TokenStream) -> TokenStream {
     let late: Vec<usize> = (0..outer.attrs.len())
         .filter(|&k| is_late(&outer.attrs[k]))
         .collect();
-    let item = if late.is_empty() {
+    // A derive on a `mock` that a macro put below the runner (one above it has expanded).
+    let derives = mock_derives(&outer, mine.opts.mock.is_some());
+    let item = if late.is_empty() && derives.is_empty() {
         item
     } else {
-        errors = syn::Error::new(Span::call_site(), LATE).to_compile_error();
-        assemble(&outer, &late, &[], &OwnedAttrs::new(), Run::None, None)
+        if !late.is_empty() {
+            errors = syn::Error::new(Span::call_site(), LATE).to_compile_error();
+        }
+        errors.extend(mock_derive_errors(&outer, &derives));
+        let gone: Vec<usize> = late.iter().chain(&derives).copied().collect();
+        assemble(&outer, &gone, &[], &OwnedAttrs::new(), Run::None, None)
     };
     let random = crate::tokens::random_u64();
     let attr = mine.opts.to_token_stream();
@@ -1845,6 +1907,302 @@ mod tests {
             );
             assert_eq!(out.matches("pubstructS").count(), 1, "{}", out);
         }
+    }
+
+    // ---- a mock with a derive ----------------------------------------------------------
+
+    /// The message of the error, as `norm` prints it.
+    fn mock_derive_message() -> String {
+        MOCK_DERIVE.split_whitespace().collect()
+    }
+
+    /// Whether `out` is one error about a derive on a `mock`, with no derive left in the
+    /// item, and the runner (the announcement goes on).
+    fn assert_one_mock_derive_error(out: &str, errors: usize) {
+        assert!(out.starts_with("::core::compile_error!"), "{}", out);
+        assert_eq!(out.matches("compile_error").count(), 1, "{}", out);
+        assert_eq!(
+            out.matches(&mock_derive_message()).count(),
+            errors,
+            "{}",
+            out
+        );
+        assert!(!out.contains("derive(Clone"), "{}", out);
+        assert!(!out.contains("cfg_attr"), "{}", out);
+    }
+
+    #[test]
+    fn a_mock_with_a_derive_is_an_error_and_the_derive_is_removed() {
+        let me = "crate = ::l::announce, mock = ::core::option::Option";
+        for item in [
+            "#[derive(Clone)] pub struct M { a: u8 }",
+            "#[derive(Clone)] pub enum M { A }",
+            "#[derive(Clone)] pub union M { a: u8 }",
+            "#[derive(Clone)] pub trait M {}",
+            "/// d\n#[derive(Clone)] #[repr(C)] pub struct M { a: u8 }",
+            "#[derive(Debug, Clone)] pub struct M<T>(T);",
+        ] {
+            let out = attribute(me, item);
+            assert_eq!(out.matches("compile_error").count(), 1, "{}: {}", item, out);
+            assert!(
+                out.starts_with("::core::compile_error!"),
+                "{}: {}",
+                item,
+                out
+            );
+            // One error for the one `#[derive]`, however many traits it lists.
+            assert_eq!(
+                out.matches(&mock_derive_message()).count(),
+                1,
+                "{}: {}",
+                item,
+                out
+            );
+            assert!(!out.contains("derive("), "{}: {}", item, out);
+            // The announcement goes on: the runner holds the `mock`, and the other
+            // attributes are in front of it.
+            assert!(
+                out.contains("__announce_runner") && out.contains("mock=::core::option::Option"),
+                "{}: {}",
+                item,
+                out
+            );
+        }
+        let out = attribute(
+            me,
+            "/// d\n#[derive(Clone)] #[repr(C)] pub struct M { a: u8 }",
+        );
+        assert!(
+            out.contains("#[doc=\"d\"]#[repr(C)]#[::l::announce::__private::__announce_runner("),
+            "{}",
+            out
+        );
+    }
+
+    #[test]
+    fn a_mock_is_an_error_for_each_derive() {
+        let out = made(
+            "crate = ::l::announce, mock = a::B",
+            &[],
+            "#[derive(Clone)] #[x] #[derive(Debug)] pub struct S;",
+        );
+        assert_eq!(out.matches(&mock_derive_message()).count(), 2, "{}", out);
+        assert!(!out.contains("derive("), "{}", out);
+        assert!(out.contains("#[x]#[::l::announce::__private::"), "{}", out);
+    }
+
+    #[test]
+    fn a_mock_with_a_cfg_attr_that_derives_is_an_error() {
+        for attr in [
+            "#[cfg_attr(a, derive(Clone))]",
+            "#[cfg_attr(all(a, b), derive(Clone), allow(x))]",
+            "#[cfg_attr(a, allow(x), derive(Clone))]",
+            "#[cfg_attr(a, cfg_attr(b, derive(Clone)))]",
+            "#[cfg_attr(a, ::core::prelude::v1::derive(Clone))]",
+        ] {
+            let out = attribute(
+                "crate = ::l::announce, mock = a::B",
+                &format!("{} pub struct S;", attr),
+            );
+            assert_eq!(
+                out.matches(&mock_derive_message()).count(),
+                1,
+                "{}: {}",
+                attr,
+                out
+            );
+            assert!(!out.contains("cfg_attr"), "{}: {}", attr, out);
+            assert!(out.contains("__announce_runner"), "{}: {}", attr, out);
+        }
+    }
+
+    #[test]
+    fn a_mock_with_a_derive_by_its_path_in_the_prelude_is_an_error() {
+        for path in [
+            "::core::prelude::v1::derive",
+            "core::prelude::v1::derive",
+            "::std::prelude::v1::derive",
+            "core::prelude::rust_2015::derive",
+            "core::prelude::rust_2018::derive",
+            "std::prelude::rust_2021::derive",
+            "::core::prelude::rust_2024::derive",
+        ] {
+            let out = attribute(
+                "crate = ::l::announce, mock = a::B",
+                &format!("#[{}(Clone)] pub struct S;", path),
+            );
+            assert_eq!(
+                out.matches(&mock_derive_message()).count(),
+                1,
+                "{}: {}",
+                path,
+                out
+            );
+            assert!(!out.contains("derive("), "{}: {}", path, out);
+        }
+    }
+
+    #[test]
+    fn what_is_not_a_derive_is_not_an_error_for_a_mock() {
+        // `x::derive` and the like are the macros of others, and `cfg_attr` without a derive,
+        // or that only has the word, is another attribute. They may expand: the runner.
+        for attr in [
+            "#[x::derive(Clone)]",
+            "#[derives(Clone)]",
+            "#[derive_more::From]",
+            "#[::derive(Clone)]",
+            "#[core::derive(Clone)]",
+            "#[core::prelude::derive(Clone)]",
+            "#[other::prelude::v1::derive(Clone)]",
+            "#[core::prelude::v2::derive(Clone)]",
+            "#[core::prelude::rust_20::derive(Clone)]",
+            "#[core::prelude::rust_2018x::derive(Clone)]",
+            "#[cfg_attr(a, allow(x))]",
+            "#[cfg_attr(derive, allow(x))]",
+            "#[cfg_attr(a, derived)]",
+            "#[cfg_attr(a)]",
+            "#[cfg(derive)]",
+            "#[other(derive(Clone))]",
+        ] {
+            let out = attribute(
+                "crate = ::l::announce, mock = a::B",
+                &format!("{} pub struct S;", attr),
+            );
+            assert!(!out.contains("compile_error"), "{}: {}", attr, out);
+            assert!(out.contains("__announce_runner"), "{}: {}", attr, out);
+        }
+    }
+
+    #[test]
+    fn an_item_that_is_emitted_may_have_a_derive() {
+        for me in [
+            "crate = ::l::announce",
+            "crate = ::l::announce, emit_item = false",
+            "crate = ::l::announce, meta = a::info",
+        ] {
+            for attr in [
+                "#[derive(Clone)]",
+                "#[cfg_attr(a, derive(Clone))]",
+                "#[::core::prelude::v1::derive(Clone)]",
+            ] {
+                let item = format!("#[doc = \"d\"] {} pub struct S {{ a: u8 }}", attr);
+                let out = attribute(me, &item);
+                assert!(!out.contains("compile_error"), "{}: {}", item, out);
+                assert!(out.contains(&norm(&ts(attr))), "{}: {}", item, out);
+                assert!(out.contains("__announce_runner"), "{}: {}", item, out);
+            }
+        }
+    }
+
+    #[test]
+    fn a_mock_without_a_derive_is_not_changed() {
+        let me = "crate = ::l::announce, mock = a::B";
+        for item in [
+            "#[doc = \"d\"] pub struct S { a: u8 }",
+            "#[x] #[repr(C)] pub struct S { a: u8 }",
+            // A derive is not looked for inside the item.
+            "pub struct S { #[derive(Clone)] a: u8 }",
+            "#[x] pub struct S { #[derive(Clone)] a: u8 }",
+        ] {
+            let out = attribute(me, item);
+            assert!(!out.contains("compile_error"), "{}: {}", item, out);
+        }
+        let out = attribute(me, "#[x] #[repr(C)] pub struct S { a: u8 }");
+        assert!(
+            out.starts_with("#[x]#[repr(C)]#[::l::announce::__private::__announce_runner("),
+            "{}",
+            out
+        );
+    }
+
+    #[test]
+    fn a_derive_is_an_error_when_the_mock_comes_from_another_announcement() {
+        // The runner is there, and its `mock` is not the option of the announcement that
+        // expands.
+        let with_mock = format!(
+            "#[derive(Clone)] {} pub struct S;",
+            runner(&format!("{}, mock = a::B", V))
+        );
+        let out = made("meta = a::info", &[], &with_mock);
+        assert_one_mock_derive_error(&out, 1);
+        assert!(out.contains("mock=a::B"), "{}", out);
+        // Neither has it in the runner, but the announcement that expands has.
+        let without = format!("#[derive(Clone)] {} pub trait S {{}}", runner(V));
+        let out = made("mock = a::B", &[], &without);
+        assert_one_mock_derive_error(&out, 1);
+        // With several runners, merged into the last. The sentinel is the macro one, which
+        // the options do not break.
+        let several = format!(
+            "{} #[derive(Clone)] {} pub trait S {{}}",
+            runner(&format!("{}, mock = a::B", V)),
+            runner(V)
+        );
+        let out = made("meta = a::info", &[], &several);
+        assert_one_mock_derive_error(&out, 1);
+        assert_eq!(out.matches("__announce_runner").count(), 1, "{}", out);
+        // No mock anywhere: nothing.
+        let out = made("meta = a::info", &[], &without);
+        assert!(!out.contains("compile_error"), "{}", out);
+        assert!(out.contains("derive(Clone)"), "{}", out);
+    }
+
+    #[test]
+    fn the_runner_reports_a_derive_that_a_macro_left_below_it() {
+        // A macro below the first announcement has put a derive after the runner: it has
+        // not expanded yet, so the runner can see it.
+        for derive in [
+            "#[derive(Clone)]",
+            "#[cfg_attr(a, derive(Clone))]",
+            "#[::core::prelude::v1::derive(Clone)]",
+        ] {
+            let out = norm(&run(
+                ts(&format!("{}, crate = ::l::announce, mock = a::B", V)),
+                ts(&format!("#[x] {} pub struct S;", derive)),
+            ));
+            assert_one_mock_derive_error(&out, 1);
+            // (The dummy of the capture is a derive of its own.)
+            assert!(!out.contains("derive(Clone"), "{}: {}", derive, out);
+            assert!(!out.contains("prelude"), "{}: {}", derive, out);
+            // The trampoline is made, with the item in the dummy of the capture.
+            assert!(
+                out.contains("#[derive(::l::announce::__private::Capture)]")
+                    && out.contains("#[x]"),
+                "{}: {}",
+                derive,
+                out
+            );
+            assert_eq!(out.matches("pubstructS").count(), 1, "{}: {}", derive, out);
+        }
+        // Another runner with `mock` is merged into the last first; then it expands.
+        let item = format!(
+            "{} #[derive(Clone)] pub trait S {{}}",
+            runner(&format!("{}, mock = a::B", V))
+        );
+        let out = norm(&run(ts(&format!("{}, meta = a::info", V)), ts(&item)));
+        assert!(!out.contains("compile_error"), "{}", out);
+        assert!(
+            out.contains("mock=a::B") && out.contains("derive(Clone)"),
+            "{}",
+            out
+        );
+        // Without `mock`, the derive stays.
+        let out = norm(&run(
+            ts(&format!("{}, crate = ::l::announce, meta = a::info", V)),
+            ts("#[x] #[derive(Clone)] pub struct S;"),
+        ));
+        assert!(!out.contains("compile_error"), "{}", out);
+        assert!(out.contains("derive(Clone)"), "{}", out);
+        // The error of a late announcement is there as well, and there are two.
+        let out = norm(&run(
+            ts(&format!("{}, crate = ::l::announce, mock = a::B", V)),
+            ts("#[derive(Clone)] #[::announce::announce] pub struct S;"),
+        ));
+        assert!(
+            out.contains(&mock_derive_message()) && out.contains("makesasecondtrampoline"),
+            "{}",
+            out
+        );
+        assert!(!out.contains("derive(Clone"), "{}", out);
     }
 
     // ---- the way rustc expands the attributes ----------------------------------------

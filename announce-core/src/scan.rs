@@ -221,6 +221,49 @@ impl OuterAttr {
         }
         out
     }
+
+    /// The attribute is the built-in `derive`: the bare `derive`, or its path in the std
+    /// prelude (`::core::prelude::v1::derive`, `std::prelude::rust_2021::derive`).
+    fn is_derive(&self) -> bool {
+        let names: Vec<String> = self.segments.iter().map(|s| s.to_string()).collect();
+        match names
+            .iter()
+            .map(|s| s.as_str())
+            .collect::<Vec<_>>()
+            .as_slice()
+        {
+            ["derive"] => !self.leading_colon,
+            [krate, "prelude", edition, "derive"] => {
+                (*krate == "core" || *krate == "std")
+                    && (*edition == "v1"
+                        || edition.strip_prefix("rust_20").map_or(false, |y| {
+                            y.len() == 2 && y.chars().all(|c| c.is_ascii_digit())
+                        }))
+            }
+            _ => false,
+        }
+    }
+
+    /// The attribute is a `derive`, or a `cfg_attr` that has one among the attributes it
+    /// makes, at any depth. The condition of a `cfg_attr` is not evaluated: it may be false.
+    pub(crate) fn has_derive(&self) -> bool {
+        fn in_cfg_attr(args: TokenStream) -> bool {
+            // The first entry is the condition.
+            crate::tokens::split_commas(args)
+                .into_iter()
+                .skip(1)
+                .any(|entry| {
+                    let entry: TokenStream = entry.into_iter().collect();
+                    parse_attr(0, &Group::new(Delimiter::Bracket, entry)).has_derive()
+                })
+        }
+        self.is_derive()
+            || (self.is_bare("cfg_attr")
+                && self
+                    .args
+                    .as_ref()
+                    .map_or(false, |g| in_cfg_attr(g.stream())))
+    }
 }
 
 /// An item split into its outer attributes and the rest.
@@ -245,6 +288,13 @@ impl Outer {
     /// The stream that [`outer`] read.
     pub(crate) fn original(&self) -> &TokenStream {
         &self.original
+    }
+
+    /// The indices of the attributes that derive ([`OuterAttr::has_derive`]).
+    pub(crate) fn derives(&self) -> Vec<usize> {
+        (0..self.attrs.len())
+            .filter(|&k| self.attrs[k].has_derive())
+            .collect()
     }
 
     /// Whether an item that is made again from these tokens loses something that only the

@@ -201,6 +201,93 @@ pub mod not_emitted_derive {
     pub struct Dropped(pub u8);
 }
 
+// A `mock` is not emitted, so a `#[derive]` on it would implement a trait for an item that does
+// not exist: that is an error at the derive, and it is the only one (rustc used to go on to
+// "cannot find type `M` in this scope", twice).
+#[subcrate(
+    ::announce,
+    should_error = "announce: a `mock` is not emitted, so it cannot have `#[derive]`: the derive's impls would name an item that does not exist",
+    should_spanned = "#[derive(Clone)]",
+    should_error = "aborting due to 1 previous error\n"
+)]
+pub mod mock_derive {
+    #[announce::announce(mock = ::core::option::Option)]
+    #[derive(Clone)]
+    pub struct M {
+        pub a: u8,
+    }
+}
+
+// The same for an enum and a union, for a `cfg_attr` that has a derive (announce cannot tell if
+// its condition holds), for the path of `derive` in the prelude, for a `mock` that another
+// announcement of the item has, and one error for each derive. A derive above the announcement
+// is not seen (rustc has expanded it already), and a mock without a derive is fine.
+#[subcrate(
+    ::announce,
+    should_error = "announce: a `mock` is not emitted, so it cannot have `#[derive]`",
+    should_spanned = "#[derive(Debug)]",
+    should_error = "announce: a `mock` is not emitted, so it cannot have `#[derive]`",
+    should_spanned = "#[derive(Clone, Copy)]",
+    should_error = "announce: a `mock` is not emitted, so it cannot have `#[derive]`",
+    should_spanned = "#[cfg_attr(all(), derive(Hash))]",
+    should_error = "announce: a `mock` is not emitted, so it cannot have `#[derive]`",
+    should_spanned = "#[::core::prelude::v1::derive(Eq)]",
+    should_error = "announce: a `mock` is not emitted, so it cannot have `#[derive]`",
+    should_spanned = "#[derive(PartialEq)]",
+    should_error = "announce: a `mock` is not emitted, so it cannot have `#[derive]`",
+    should_spanned = "#[derive(PartialOrd)]",
+    should_error = "announce: a `mock` is not emitted, so it cannot have `#[derive]`",
+    should_spanned = "#[derive(Ord)]",
+    should_error = "aborting due to 7 previous errors\n"
+)]
+pub mod mock_derive_forms {
+    #[announce::announce(mock = ::core::option::Option)]
+    #[derive(Debug)]
+    pub enum E {
+        A,
+    }
+
+    #[announce::announce(mock = ::core::option::Option)]
+    #[derive(Clone, Copy)]
+    pub union U {
+        pub a: u8,
+    }
+
+    #[announce::announce(mock = ::core::option::Option)]
+    #[cfg_attr(all(), derive(Hash))]
+    pub struct C(pub u8);
+
+    #[announce::announce(mock = ::core::option::Option)]
+    #[::core::prelude::v1::derive(Eq)]
+    pub struct P(pub u8);
+
+    // The mock is on the other announcement, below the derive: it is the same runner.
+    #[announce::announce(meta = my_lib::info)]
+    #[announce::announce(mock = ::core::option::Option)]
+    #[derive(PartialEq)]
+    pub struct Merged<T>(pub T);
+
+    // Two derives, with another attribute between them (rustfmt would merge them).
+    #[announce::announce(mock = ::core::option::Option)]
+    #[derive(PartialOrd)]
+    #[allow(dead_code)]
+    #[derive(Ord)]
+    pub struct Two(pub u8);
+
+    // No error: a mock without a derive, and an item that is emitted with one.
+    #[announce::announce(mock = ::core::option::Option)]
+    #[allow(dead_code)]
+    pub struct Plain(pub u8);
+
+    #[announce::announce(meta = my_lib::info)]
+    #[derive(Clone)]
+    pub struct Emitted(pub u8);
+
+    pub fn main() {
+        let _ = Emitted(0).clone();
+    }
+}
+
 // The arguments of the runner (the hidden attribute that `#[announce]` puts last) have the
 // version of their encoding. An item that was announced by another version of `announce`
 // is one error, which lists the versions, and the item is still there.

@@ -696,11 +696,19 @@ mod tests {
         for opt in ["emit_item = false", "mock = a::B"] {
             let attr = format!("crate = ::l::announce, {}", opt);
             // Another attribute: the runner, which holds the option and drops the item
-            // when it expands; the macros below see the item until then.
-            let out = norm(&announce(ts(&attr), ts("#[derive(Debug)] pub struct S;")));
+            // when it expands; the macros below see the item until then. (A `mock` cannot have
+            // a derive: see `runner`.)
+            let other = if opt == "mock = a::B" {
+                "#[x::other]"
+            } else {
+                "#[derive(Debug)]"
+            };
+            let item = format!("{} pub struct S;", other);
+            let out = norm(&announce(ts(&attr), ts(&item)));
             // The item is not emitted, so the sentinel is the call of the trampoline.
             let want = format!(
-                "#[derive(Debug)]#[::l::announce::__private::__announce_runner(__announce_format_version=\"1\",__announce_sentinel=\"macro\",crate=::l::announce,{})]pubstructS;S!{{@announce_format\"1\"@__announce_exists}}",
+                "{}#[::l::announce::__private::__announce_runner(__announce_format_version=\"1\",__announce_sentinel=\"macro\",crate=::l::announce,{})]pubstructS;S!{{@announce_format\"1\"@__announce_exists}}",
+                norm(&ts(other)),
                 opt.replace(' ', "")
             );
             assert_eq!(out, want);
@@ -724,10 +732,7 @@ mod tests {
             );
             assert_eq!(out.matches("pubstructS").count(), 1, "{}", out);
             // With a check, the query comes first, then the runner.
-            let out = norm(&announce(
-                ts(&format!("{}, a::check", attr)),
-                ts("#[derive(Debug)] pub struct S;"),
-            ));
+            let out = norm(&announce(ts(&format!("{}, a::check", attr)), ts(&item)));
             assert!(
                 out.starts_with("a::check!{@announce_format\"1\"@__announce_attrs"),
                 "{}",
@@ -735,7 +740,7 @@ mod tests {
             );
             let end = norm(&finish(finish_input(
                 &format!("crate=::l::announce,{},a::check", opt.replace(' ', "")),
-                "#[derive(Debug)] pub struct S;",
+                &item,
                 "attrs(my_lib)",
             )));
             assert!(

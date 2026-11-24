@@ -28,6 +28,8 @@
 
 ### Changed
 
+- A `mock` with `#[derive(..)]` (or a `cfg_attr` that has one) is an error at the derive, where
+  rustc reported "cannot find type" twice: a mock is not emitted, so the derive's impls name nothing.
 - `#[announce]` on a `pub` item in a proc-macro crate no longer fails with "cannot export
   macro_rules! macros from a `proc-macro` crate type currently". There the trampoline is
   `pub(crate)`, as for a `pub(crate)` item, and elsewhere it is exported as before.

@@ -69,7 +69,9 @@
 ///   private items, the local items of a function body), but nothing can name it. `META` gets
 ///   `mock(path)`. With a `repeater`, a relative type that names `Self` is an error, because
 ///   the item that its impl names is not emitted: write it with an absolute path (see
-///   [Relative types](#relative-types-repeater)).
+///   [Relative types](#relative-types-repeater)). A mock cannot have `#[derive]`, as it is not
+///   emitted: below `#[announce]` it is an error at the derive (also in a `cfg_attr`), and above
+///   it announce does not see it, as rustc expands it first and reports the missing type.
 /// - `repeater = crate::__repeater`: lets the item use types that do not resolve in other
 ///   crates. It names a module that [`define_repeater!`] defines. See
 ///   [Type context](#type-context).
@@ -113,7 +115,8 @@
 ///   there, or on every announcement. On a later one alone, the path does not resolve
 ///   (E0433).
 /// - **`mock` and `emit_item = false`** drop the item at the end, after the macros below
-///   `#[announce]` have expanded on it. A derive that implements a trait for it fails.
+///   `#[announce]` have expanded on it. A derive that implements a trait for it fails (for a
+///   `mock`, with an error at the derive: see `mock = path`).
 /// - **A macro that drops the attributes of the item** drops the runner too. Then nothing
 ///   announces the item, so `#[announce]` also emits a *sentinel* that fails at the
 ///   definition if the runner never runs. For a struct, enum or union without generics,
