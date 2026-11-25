@@ -715,3 +715,53 @@ pub mod prelude_assoc {
         fn f(&self) -> ::core::option::Option<Self::Out>;
     }
 }
+
+// A name alone in generic arguments may be a type or a const, and type-leak cannot tell. Where it
+// cannot leak the type that holds the name (a trait bound), announce vouches that it is a type
+// (`Rules::bare_types`): a type like `Local` is an entry, and the impl of the repeater carries
+// it. A const written alone is leaked as a type too, which rustc rejects at the impl in the
+// defining crate (E0573), at the name. Write the const in braces, `{ LEN }`, or with an absolute
+// path. Without the vouching `Local` would be no entry, and the bound an error for the consumer.
+#[subcrate(
+    ::announce,
+    should_error = "cannot find type `LEN` in this scope",
+    should_spanned = "LEN",
+    should_error = "aborting due to 1 previous error\n"
+)]
+pub mod bare_const_in_a_bound {
+    ::announce::define_repeater!(crate::__repeater);
+
+    pub const LEN: usize = 3;
+    pub struct Local;
+    pub trait Take<T> {}
+    pub trait Size<const N: usize> {}
+
+    // A type alone is an entry: fine.
+    #[announce::announce(repeater = crate::__repeater)]
+    pub struct Type<T: crate::Take<Local>>(pub T);
+
+    // A const in braces, or the other kinds of path, is no bare name: fine.
+    #[announce::announce(repeater = crate::__repeater)]
+    pub struct Braced<T: crate::Size<{ LEN }>>(pub T);
+
+    // A const alone: E0573.
+    #[announce::announce(repeater = crate::__repeater)]
+    pub struct Alone<T: crate::Size<LEN>>(pub T);
+}
+
+// A `Self` next to an elided lifetime that a path hides compiles as written, and callbacks
+// without a `repeater` copy `Self` as written: no error at the definition. Only a copy that
+// writes the item's type for `Self` (`Visitor::with_self`, with a `repeater`) adds a lifetime to
+// the inputs (E0106); type-leak's error for that is in the table.
+#[subcrate(::announce)]
+pub mod self_beside_an_elided_output {
+    #[announce::announce]
+    pub struct ByRef<'a, T>(pub T, pub &'a u8)
+    where
+        T: ::core::ops::Fn(&u8, Self) -> ::core::cell::Ref<u8>;
+
+    #[announce::announce]
+    pub struct ByIter<'a, T>(pub T, pub &'a u8)
+    where
+        T: ::core::ops::Fn(::core::slice::Iter<u8>, Self) -> &u8;
+}

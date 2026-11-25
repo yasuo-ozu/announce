@@ -116,14 +116,11 @@ impl Entry {
     /// A callback that needs the owned attributes reads them first, from [`item`](Self::item)
     /// with [`owned_attrs`](Self::owned_attrs) and [`OwnedAttrs::find`].
     ///
-    /// Each such type is a call of the macro of the repeater module (`NAME_proj!`), which expands
-    /// to `<HOST as REPEATER::RepeaterN<..>>::Type`. `HOST` is `()` for a type that does not name
-    /// `Self`, and for one that names it in a `pub` struct, enum or union: that impl is for `()`
-    /// and writes the item's type for `Self`. Otherwise (a trait, or a struct, enum or union
-    /// that is not `pub`) `HOST` is `Self`, which holds where `Self` is the type that the
-    /// definer's impl is for. A copy that is another type, as one in another crate is, writes the
-    /// definer's type instead: type-leak's `Visitor::with_self` on the table. A `pub` struct,
-    /// enum or union needs it only for a bound that names `Self`.
+    /// Each such type is a call of the macro of the repeater module, as
+    /// [`Projection::of`](type_leak::Projection::of) writes it: its docs say what the call
+    /// expands to and what `HOST` is, and those of [`SelfRequirement`](type_leak::SelfRequirement)
+    /// when a callback writes the definer's type for `Self` (type-leak's `Visitor::with_self` on
+    /// the table).
     ///
     /// The errors are those that the copy writes: it visits a copy of the item, then ends with
     /// type-leak's `Referrer::finish`.

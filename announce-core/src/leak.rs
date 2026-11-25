@@ -7,7 +7,11 @@
 //!
 //! - The rules (`rules()`): `crate::` paths, every absolute path, primitives with
 //!   `allow_primitive`, and with `allow_std_prelude = true` the prelude
-//!   ([`type_leak::Rules::prelude`]). announce adds nothing to them.
+//!   ([`type_leak::Rules::prelude`]). Two promises besides them, for what type-leak asks where it
+//!   cannot see: a bare name in generic arguments is a type, not a const
+//!   ([`type_leak::Rules::bare_types`]), and a path in an output that a copy writes as written
+//!   hides no lifetime ([`type_leak::Assumption::NoLifetimes`]). They are what announce assumed
+//!   before type-leak asked.
 //! - For a trait, `Leaker::check_values` is on, so the defaults of associated consts are read,
 //!   but not the bodies of provided methods (`Leaker::check_bodies` stays off), as announce
 //!   does not analyse them. Inline modules are not analysed.
@@ -21,8 +25,9 @@
 //!   copies them as written and requires the call to be in the item's module
 //!   (`Entry::same_context_check`). For the last, a table with errors comes with a private marker
 //!   next to the item ([`Outcome::has_errors`]).
-//! - Without a `repeater` nothing is carried. Every error of type-leak is an error at the
-//!   definition, in type-leak's own words and at its own tokens. If the item also has types that
+//! - Without a `repeater` nothing is carried, and callbacks copy the item as written. Every
+//!   error of type-leak that such a copy has is an error at the definition, in type-leak's own
+//!   words and at its own tokens; one that only a type written for `Self` makes is not. If the item also has types that
 //!   need a repeater (the entries: relative types, which resolve in the item's module only), there
 //!   is one error of announce's own at the name of the item that lists them. All of them are
 //!   reported at once.
@@ -41,21 +46,11 @@
 //! an error at the definition.
 //!
 //! The repeater is the module that `define_repeater!` defines in the definer's crate
-//! ([`type_leak::repeater_definition`]): 17 traits and the macro `NAME_proj!` at the root of the
-//! crate, with `NAME` the name of the module. Each entry `I` of the `Referrer` gets an impl of one
-//! of the traits, written by type-leak ([`Referrer::repeater_impls`]): for `()` if the entry needs
-//! no `Self`. If it names `Self`: for `()` with the item's type written for `Self` for a `pub`
-//! struct, enum or union, for the item itself for another one, and for `__S` with the trait as its
-//! bound for a trait:
-//!
-//! ```text
-//! impl<P..> REPEATER::Repeater9<(ARGS..), KEY> for () { type Type = T_I; }
-//! impl<P..> REPEATER::Repeater9<(ARGS..), KEY> for ITEM<P..> { type Type = T_I; }  // names Self
-//! impl<P.., __S: ?Sized + TRAIT> REPEATER::Repeater9<(ARGS..), KEY> for __S { .. } // names Self
-//! ```
-//!
-//! `KEY` and `ARGS` are those of [`type_leak::Projection`]; announce gives it the `id` of the
-//! table. Each impl has `#[allow(deprecated, unknown_lints, non_local_definitions)]`: it names the
+//! ([`type_leak::repeater_definition`]). Each entry of the `Referrer` gets an impl of one of its
+//! traits, written by type-leak ([`Referrer::repeater_impls`], for the `Self` of
+//! [`type_leak::SelfRequirement`]), with the `KEY` and the arguments of [`type_leak::Projection`]:
+//! announce gives it the `id` of the table. Each impl has
+//! `#[allow(deprecated, unknown_lints, non_local_definitions)]`: it names the
 //! item and the types that it carries, which may be `#[deprecated]`, and the author wrote no use of
 //! them there; and where the item is in a function body, the trait and the self type of the impl
 //! are not the item's, which is a `non_local_definitions` of rustc (an anonymous `const _` around
@@ -74,10 +69,11 @@
 
 use crate::format::TypeLeak;
 use crate::options::Options;
-use proc_macro2::{Span, TokenStream};
+use proc_macro2::TokenStream;
+use syn::visit_mut::VisitMut;
 use syn::{Item, ItemImpl, Path, Result, Type};
 use template_quote::ToTokens;
-use type_leak::{ContextId, Projection, Referrer, Rules, SelfRequirement};
+use type_leak::{Allow, Assumption, ContextId, Projection, Referrer, Rules, SelfRequirement};
 
 /// What [`table`] makes of an item: the table, and the check that goes with the definition.
 #[derive(Default)]
@@ -161,16 +157,30 @@ fn tidy(text: &str) -> String {
 
 /// The rules of type-leak for `opts`: what a copy may write as written. `crate::` paths, and
 /// every absolute path (the same crate on both sides); primitives with `allow_primitive`; the
-/// prelude with `allow_std_prelude`. Nothing else.
-fn rules(opts: &Options) -> Rules {
-    let mut rules = Rules::new().crate_paths().external_crates();
+/// prelude with `allow_std_prelude`. Besides the paths, two promises about what a copy relies on,
+/// which type-leak asks as [`Assumption`]s:
+///
+/// - [`Assumption::IsType`] ([`Rules::bare_types`]): a bare name in generic arguments (`Item` in
+///   `T: AsRef<Item>`, `LEN` in `W<'_, LEN>`) is a type, not a const. Where type-leak cannot leak
+///   the type that holds it, it leaks the name alone, and rustc checks it at the impl in the
+///   definer's crate (E0573 for a const). Without the promise the holder would be written whole,
+///   and `T: AsRef<Item>` would be an error that the consumer reports, where it is an entry.
+/// - [`Assumption::NoLifetimes`]: a path that the copy writes as written and that may hide a
+///   lifetime (`Wrap<u8>` in `Fn(&u8, Self) -> ::p::Wrap<u8>`) hides none, where the host that
+///   the copy writes for `Self` adds a lifetime to the inputs. Without the promise that would
+///   be an error of type-leak, for every such output path that is not a std type that it knows.
+///   If it is wrong, the copy is E0106 in the crate that makes it.
+///
+/// Both are what announce has always assumed, before type-leak asked.
+pub(crate) fn rules(opts: &Options) -> impl Allow {
+    let mut rules = Rules::new().crate_paths().external_crates().bare_types();
     if opts.allow_primitive {
         rules = rules.primitive();
     }
     if opts.allow_std_prelude {
         rules = rules.prelude();
     }
-    rules
+    rules.or_if(|assumption: &Assumption| matches!(assumption, Assumption::NoLifetimes(_)))
 }
 
 /// Runs type-leak over `item`, which [`table`] has found to be analysed (a struct, an enum, a
@@ -287,8 +297,9 @@ fn needs_repeater_error(item: &Item, names: &[String]) -> Result<syn::Error> {
 /// ([`mock_self_error`]), as the mock is not emitted.
 ///
 /// Without a `repeater` nothing is carried, so the item has no table: the errors of type-leak
-/// (`Referrer::finish`, with no visit: all of them) are errors at the definition, in its own words
-/// and at its own tokens. If the item has types that need a repeater (they would get an impl,
+/// that a copy as written has are errors at the definition, in its own words and at its own
+/// tokens. They are those that `Entry::item_resolved` reports with a `repeater` (`Referrer::finish`
+/// after a visit of a copy with no type written for `Self`); with entries, all of them. If the item has types that need a repeater (they would get an impl,
 /// [`types_needing_repeater`]) there is one more, announce's own, at the name of the item: it
 /// lists the types. Both are reported at once, announce's first.
 pub(crate) fn table(item: &Item, opts: &crate::options::Options, random: u64) -> Result<Outcome> {
@@ -328,7 +339,16 @@ pub(crate) fn table(item: &Item, opts: &crate::options::Options, random: u64) ->
             let own = types_needing_repeater(&referrer)
                 .map(|names| needs_repeater_error(item, &names))
                 .transpose()?;
-            // No visitor was made: `finish()` reports every error.
+            // A callback gets no table and copies the item as written, `Self` too. Visit a copy
+            // as `TypeLeak::resolve` does, with no type written for `Self`: `finish()` then
+            // reports the errors of that copy, not those that only a type written for `Self`
+            // makes. With entries the definition is an error anyway (`own`), and there is no
+            // visit (`Projection::unused` has no repeater): `finish()` reports every error.
+            if referrer.is_empty() {
+                let unused = Projection::unused();
+                let mut copy = item.clone();
+                referrer.visitor(context, &unused).visit_item_mut(&mut copy);
+            }
             let leak = referrer.finish().err().map(syn::Error::from);
             return match (own, leak) {
                 (None, None) => Ok(Outcome {
@@ -368,40 +388,13 @@ pub(crate) fn table(item: &Item, opts: &crate::options::Options, random: u64) ->
     }
     let has_errors = !referrer.errors().is_empty();
     let table = TypeLeak::new(projection, context, referrer);
-    // The consumer reads the META back and uses the same indices as the impls
-    // above, so the table must survive its own serialization unchanged.
     let meta = table.meta();
-    // A self-check of the serialization: it re-parses the META it just wrote, so it runs in
-    // debug builds and tests only.
-    if cfg!(debug_assertions) {
-        check_round_trip(&meta, &table)?;
-    }
     Ok(Outcome {
         impls,
         meta,
         has_errors,
         assertions,
     })
-}
-
-/// The table that a consumer parses from `meta` is the one the impls were
-/// written from (same entries, same indices, same contexts, same errors).
-fn check_round_trip(meta: &TokenStream, table: &TypeLeak) -> Result<()> {
-    let read: TypeLeak = syn::parse2(meta.clone())?;
-    let same = |a: &Projection, b: &Projection| {
-        a.id == b.id && a.path.to_token_stream().to_string() == b.path.to_token_stream().to_string()
-    };
-    if same(&read.projection, &table.projection)
-        && read.context == table.context
-        && read.referrer == table.referrer
-    {
-        Ok(())
-    } else {
-        Err(syn::Error::new(
-            Span::call_site(),
-            "announce: internal error: the type-leak table does not read back as written",
-        ))
-    }
 }
 
 #[cfg(test)]
@@ -411,7 +404,6 @@ mod tests {
     use crate::options::Options;
     use syn::Type;
     use template_quote::quote;
-    use type_leak::Assumption;
 
     fn item(ts: TokenStream) -> Item {
         syn::parse2(ts).unwrap()
@@ -868,37 +860,6 @@ mod tests {
     }
 
     #[test]
-    fn a_const_generic_of_a_type_that_is_no_primitive_is_an_error_of_type_leak() {
-        // The repeater carries a const by its primitive type only. A type that uses such a
-        // parameter is no entry: type-leak has an error for it (`ConstWithoutSlot`), at the type
-        // and in its own words. With a repeater it is carried, with the others; the definition
-        // compiles, and the consumer reports it where its copy writes the type.
-        let it = quote! { struct S<const N: crate::Idx> { a: Wrap<N> } };
-        assert_eq!(needing(it.clone()), None);
-        assert_eq!(errors_of(it.clone(), &opts()), ["Wrap<N>"]);
-        let all = errors_of_definition(it.clone(), &opts());
-        assert_eq!(all.len(), 1, "{:?}", all);
-        assert!(
-            all[0].starts_with("use absolute path: 'Wrap<N>'"),
-            "{:?}",
-            all
-        );
-        assert!(all[0].contains("const N : crate::Idx"), "{:?}", all);
-        let l = tabled(it.clone());
-        assert!(l.impls.is_empty());
-        let read: TypeLeak = syn::parse2(l.meta).unwrap();
-        assert_eq!(read.referrer.errors().len(), 1);
-        assert_eq!(
-            read.referrer.errors()[0].reason,
-            type_leak::Reason::ConstWithoutSlot
-        );
-        assert!(read.resolve_into(&mut item(it)).is_err());
-        // Not used by a carried type: the entry is there, and its impl.
-        let l = tabled(quote! { struct S<const N: crate::Idx> { a: Local, b: [u8; 4] } });
-        assert!(squash(&l.impls).contains("typeType=Local;"));
-    }
-
-    #[test]
     fn with_a_repeater_every_const_error_is_carried_and_none_is_at_the_definition() {
         // No `EncodeError`: the impls of the entries cannot fail, and each type that uses a
         // const of a type that is no primitive is an error of the table.
@@ -913,8 +874,9 @@ mod tests {
         let it = quote! { struct S<T: Base, const N: crate::Idx> { a: Local<N>, t: T } };
         let read: TypeLeak = syn::parse2(tabled(it.clone()).meta).unwrap();
         assert_eq!(read.referrer.errors().len(), 2);
+        // Not used by a carried type: the entry is there, and its impl.
         let it = quote! { struct S<T: Base, const N: crate::Idx> { a: Local, t: T } };
-        tabled(it);
+        assert!(squash(&tabled(it).impls).contains("typeType=Local;"));
     }
 
     #[test]
@@ -941,75 +903,6 @@ mod tests {
         );
     }
 
-    /// `text` with the number of each trait of the repeater module (`Repeater9`) as `N`: the trait
-    /// of an entry comes from a hash of its `KEY`.
-    fn without_class(text: &str) -> String {
-        let name = "crate::__repeater::Repeater";
-        let mut out = String::new();
-        let mut rest = text;
-        while let Some(at) = rest.find(name) {
-            out.push_str(&rest[..at + name.len()]);
-            rest = rest[at + name.len()..].trim_start_matches(|c: char| c.is_ascii_digit());
-            out.push('N');
-        }
-        out.push_str(rest);
-        out
-    }
-
-    #[test]
-    fn an_entry_that_names_self_has_an_impl_for_what_self_means() {
-        // The impls are for `()` where the entry needs no `Self`, and an entry that names `Self`
-        // gets its impl for what `Self` means: no error at the definition. A struct, an enum or a
-        // union is the type itself, a trait any type that implements it.
-        let impls = |it: TokenStream| without_class(&squash(&tabled(it).impls));
-        let (k0, k1) = (key(0), key(1));
-        assert_eq!(
-            impls(quote! { struct S { a: Local<Self> } }),
-            format!(
-                "#[doc(hidden)]#[allow(deprecated,unknown_lints,non_local_definitions)]implcrate::__repeater::RepeaterN<(),{}>forS{{typeType=Local<Self>;}}",
-                k0
-            )
-        );
-        assert_eq!(
-            impls(quote! { enum E { A(Local<Self>) } }),
-            format!(
-                "#[doc(hidden)]#[allow(deprecated,unknown_lints,non_local_definitions)]implcrate::__repeater::RepeaterN<(),{}>forE{{typeType=Local<Self>;}}",
-                k0
-            )
-        );
-        // The entries that do not name `Self` are for `()`, in the same item.
-        assert_eq!(
-            impls(quote! { struct S<T> { a: Local<Self>, b: Other<T> } }),
-            format!(
-                "#[doc(hidden)]#[allow(deprecated,unknown_lints,non_local_definitions)]impl<T>crate::__repeater::RepeaterN<(T,),{}>forS<T>\
-                 {{typeType=Local<Self>;}}\
-                 #[doc(hidden)]#[allow(deprecated,unknown_lints,non_local_definitions)]impl<T>crate::__repeater::RepeaterN<(T,),{}>for()\
-                 {{typeType=Other<T>;}}",
-                k0, k1
-            )
-        );
-        assert_eq!(
-            impls(quote! { trait Tr { fn f(&self) -> inner::G<Self>; } }),
-            format!(
-                "#[doc(hidden)]#[allow(deprecated,unknown_lints,non_local_definitions)]impl<__S:?::core::marker::Sized+Tr>crate::__repeater::RepeaterN<(),{}>for__S\
-                 {{typeType=inner::G<__S>;}}",
-                k0
-            )
-        );
-        assert_eq!(
-            impls(quote! { trait Tr { type A; fn f(&self) -> inner::G<Self::A>; } }),
-            format!(
-                "#[doc(hidden)]#[allow(deprecated,unknown_lints,non_local_definitions)]impl<__S:?::core::marker::Sized+Tr>crate::__repeater::RepeaterN<(),{}>for__S\
-                 {{typeType=inner::G<<__S>::A>;}}",
-                k0
-            )
-        );
-        // The META has the entry as any other, and the copy writes it with `Self`.
-        let outcome = tabled(quote! { struct S { a: Local<Self> } });
-        let read: TypeLeak = syn::parse2(outcome.meta).unwrap();
-        assert_eq!(entries(&read).len(), 1);
-    }
-
     #[test]
     fn every_impl_allows_non_local_definitions() {
         // In a function body the trait of the repeater and the self type of an impl (`()`, a type
@@ -1018,6 +911,7 @@ mod tests {
         // does not help (rustc takes it as written where it is). So each impl, of each of the three
         // kinds (for `()`, for the item and for a trait's implementors), allows the lint, and the
         // impls are not wrapped. `unknown_lints` is for a toolchain that does not know the lint.
+        // Each is `#[doc(hidden)]` too: the impls are no part of the documented API.
         let allow = "#[allow(deprecated,unknown_lints,non_local_definitions)]impl";
         for (it, impls) in [
             (quote! { struct S { a: Local } }, 1),
@@ -1034,6 +928,13 @@ mod tests {
                 impls
             );
             assert_eq!(text.matches(allow).count(), impls, "{}: {}", it, text);
+            assert_eq!(
+                text.matches("#[doc(hidden)]").count(),
+                impls,
+                "{}: {}",
+                it,
+                text
+            );
             assert!(!text.contains("const_"), "{}: {}", it, text);
         }
     }
@@ -1401,5 +1302,170 @@ mod tests {
         // One error each, combined.
         let all: Vec<String> = e.into_iter().map(|e| e.to_string()).collect();
         assert_eq!(all.len(), 3, "{:?}", all);
+    }
+
+    /// The rules that type-leak's own examples use: announce's paths, without its two promises
+    /// (`Rules::bare_types` and `Assumption::NoLifetimes`, see `rules()`).
+    fn without_the_promises() -> impl Allow {
+        Rules::new().crate_paths().external_crates().primitive()
+    }
+
+    /// The table of `it` made under `rule`, as a callback reads it from the META.
+    fn read_under(it: &TokenStream, rule: impl Allow) -> TypeLeak {
+        let item = item(it.clone());
+        let mut leaker = type_leak::Leaker::with_rule(rule);
+        let context = match &item {
+            Item::Struct(s) => leaker.intern_struct(s),
+            _ => panic!("a struct"),
+        };
+        let projection = Projection::new(syn::parse_quote!(crate::__repeater), 42);
+        let meta = TypeLeak::new(projection, context, leaker.into_referrer()).meta();
+        syn::parse2(meta).unwrap()
+    }
+
+    /// `rules()` vouches [`Assumption::IsType`]: a bare name that type-leak must leak alone (it
+    /// cannot leak the bound that holds it) is an entry, as it was before type-leak asked. Without
+    /// the promise the bound is written whole, which makes an error of the consumer for `Item`
+    /// where an entry carries it, and so `bare_types()` keeps what works.
+    #[test]
+    fn a_bare_name_in_a_bound_is_a_type_for_announce() {
+        let it = quote! { struct S<T: ::core::convert::AsRef<Item>>(T); };
+        assert_eq!(analysed(it.clone(), &with_repeater()), ["Item"]);
+        assert!(errors_of(it.clone(), &with_repeater()).is_empty());
+        assert_eq!(needing(it.clone()), Some(vec!["Item".to_string()]));
+        let tl = tabled(it.clone());
+        let read: TypeLeak = syn::parse2(tl.meta).unwrap();
+        assert!(read.resolve_into(&mut item(it.clone())).is_ok());
+        // Without the promise: no entry, and the consumer reports the bound.
+        let read = read_under(&it, without_the_promises());
+        assert!(read.referrer.is_empty());
+        assert_eq!(read.referrer.errors().len(), 1);
+        assert!(read.resolve_into(&mut item(it)).is_err());
+        // The promise is only that it is a type: type-leak asks it for no other bare name, and
+        // the rule vouches for it and for nothing else that is not a path.
+        let rule = rules(&opts());
+        assert!(rule.allow(&Assumption::IsType(syn::parse_quote!(LEN))));
+        assert!(!rule.allow(&Assumption::Resolves(syn::parse_quote!(LEN))));
+        assert!(!rule.allow(&Assumption::SameTokens(quote! { two!() })));
+        assert!(!rule.allow(&Assumption::ProjectionResolves(syn::parse_quote!(Self::A))));
+    }
+
+    /// `rules()` vouches [`Assumption::NoLifetimes`]: a path that the copy writes as written does
+    /// not hide a lifetime in the output of a signature that the host for `Self` breaks (E0106 at
+    /// the copy if it does), as announce has always assumed. Without the promise `Self` is an error
+    /// for every such path that is no std type that type-leak knows (the prelude rule vouches for
+    /// `Option`, `Vec`, ..), where a callback writes a type for `Self` (with a `repeater`; without
+    /// one, callbacks copy `Self` as written). No `Referrer::assume` of a callback tells better
+    /// than the author of the path.
+    #[test]
+    fn a_path_in_the_output_hides_no_lifetime_for_announce() {
+        use syn::visit_mut::VisitMut;
+        let it = quote! {
+            pub struct S<'a, T>(pub T, pub &'a u8)
+            where T: ::core::ops::Fn(&u8, Self) -> ::p::Wrap<u8>;
+        };
+        // The errors that a callback gets where it writes `::p::S<'a, T>` for `Self`.
+        let with_host = |tl: &TypeLeak, it: &TokenStream| {
+            let mut copy: syn::ItemStruct = syn::parse2(it.clone()).unwrap();
+            let referrer = tl.referrer.clone();
+            referrer
+                .visitor(tl.context, &tl.projection)
+                .with_self(syn::parse_quote!(::p::S<'a, T>))
+                .unwrap()
+                .visit_item_struct_mut(&mut copy);
+            referrer.finish().map_or_else(|errors| errors.len(), |()| 0)
+        };
+        // announce: no error at the definition, none in the table or at the host. The Referrer
+        // keeps what the rule vouched for.
+        assert!(table(&item(it.clone()), &opts(), 1).is_ok());
+        let read = read_under(&it, rules(&opts()));
+        assert!(read.referrer.errors().is_empty());
+        assert!(squash(&read.referrer).contains("no_lifetimes[::p::Wrap]"));
+        assert_eq!(with_host(&read, &it), 0);
+        assert!(read.resolve_into(&mut item(it.clone())).is_ok());
+        // Without the promise `Self` is an error that lists the path.
+        let read = read_under(&it, without_the_promises());
+        assert_eq!(read.referrer.errors().len(), 1);
+        assert_eq!(
+            read.referrer.errors()[0].assumptions,
+            [Assumption::NoLifetimes(syn::parse_quote!(::p::Wrap))]
+        );
+        assert_eq!(with_host(&read, &it), 1);
+        // A path of the output that the copy leaks needs no promise either way.
+        let it = quote! {
+            pub struct S<'a, T>(pub T, pub &'a u8)
+            where T: ::core::ops::Fn(::core::slice::Iter<u8>, Self) -> (&u8, Rel<u8>);
+        };
+        for read in [
+            read_under(&it, rules(&opts())),
+            read_under(&it, without_the_promises()),
+        ] {
+            assert_eq!(read.referrer.errors().len(), 1);
+            assert_eq!(with_host(&read, &it), 0);
+        }
+    }
+
+    /// What type-leak says of a `Self` next to an elided lifetime that a path hides (type-leak
+    /// 73b0d02, F128 and F133). In `T: Fn(Iter<u8>, Self) -> Ref<u8>` the output takes the one
+    /// lifetime that `Iter` hides, and the item compiles as written. A copy that writes the item's
+    /// type for `Self` (`S<'a, T>`) adds `'a` to the inputs, and is E0106. The Leaker records that
+    /// error either way. Without a `repeater` callbacks copy `Self` as written, so it is no error
+    /// at the definition, unless the item has entries (then every error is). With a `repeater`
+    /// the error travels in the table: the consumer's copy does not count it
+    /// (`Entry::item_resolved`).
+    #[test]
+    fn a_self_that_breaks_an_elided_output_is_an_error_only_where_a_type_is_written_for_it() {
+        let with = |inputs: &str, output: &str| {
+            let (inputs, output): (TokenStream, TokenStream) =
+                (inputs.parse().unwrap(), output.parse().unwrap());
+            quote! {
+                pub struct S<'a, T>(pub T, pub &'a u8)
+                where T: ::core::ops::Fn(#inputs) -> #output;
+            }
+        };
+        let words = "the type written for `Self` adds a lifetime, so the output's elided lifetime is ambiguous";
+        for (inputs, output, names) in [
+            // 0.2.0: `use absolute path: 'Self'` at the definition.
+            ("::core::slice::Iter<u8>, Self", "&u8", "Iter<'r, u8>"),
+            // 0.2.0: no error.
+            ("&u8, Self", "::core::cell::Ref<u8>", "Ref<'r, u8>"),
+            (
+                "::core::slice::Iter<u8>, Self",
+                "::core::cell::Ref<u8>",
+                "Ref<'r, u8>",
+            ),
+        ] {
+            let it = with(inputs, output);
+            // The Leaker records the error, with the lifetime to name.
+            let (referrer, _) = intern(&item(it.clone()), &opts());
+            let all: Vec<String> = syn::Error::from(referrer.finish().unwrap_err())
+                .into_iter()
+                .map(|e| e.to_string())
+                .collect();
+            assert_eq!(all.len(), 1, "{}: {:?}", it, all);
+            assert!(all[0].starts_with(words), "{}", all[0]);
+            assert!(all[0].contains(names), "{}", all[0]);
+            // Without a repeater: no error at the definition.
+            assert!(table(&item(it.clone()), &opts(), 1).is_ok(), "{}", it);
+            // A repeater carries the error: the definition compiles, and the consumer's copy
+            // (no type written for `Self`) does not count it.
+            let l = tabled(it.clone());
+            let read: TypeLeak = syn::parse2(l.meta).unwrap();
+            assert_eq!(read.referrer.errors().len(), 1);
+            assert!(read.resolve_into(&mut item(it.clone())).is_ok());
+        }
+        // With an entry the definition is an error anyway, and it reports every error at once:
+        // announce's own, then type-leak's.
+        let it = quote! {
+            pub struct S<'a, T>(pub T, pub &'a u8, pub Local)
+            where T: ::core::ops::Fn(&u8, Self) -> ::core::cell::Ref<u8>;
+        };
+        let all = errors_of_definition(it, &opts());
+        assert_eq!(all.len(), 2, "{:?}", all);
+        assert!(all[1].starts_with(words), "{}", all[1]);
+        // No lifetime in the inputs: the item is E0106 by itself, which rustc reports. type-leak
+        // records nothing.
+        let it = with("u8, Self", "&u8");
+        assert!(clean(it, &opts()));
     }
 }

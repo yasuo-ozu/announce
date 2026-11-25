@@ -269,7 +269,7 @@ pub(crate) fn emit(
 
     // `repeater` is required when the item has types that do not resolve
     // outside this crate. Without a `repeater` nothing is carried: a relative type, and every
-    // error of type-leak, is an error here, all at once. With one, a type that has no impl is an
+    // error of type-leak that a copy as written has, is an error here, all at once. With one, a type that has no impl is an
     // error here, and the errors of type-leak are in the table, for the consumer; a table that
     // has some also gets the marker that `Entry::same_context_check` looks for.
     //

@@ -24,7 +24,7 @@
   written where it has none.
 - `#[announce]` emits type-leak's check (`Referrer::assertions()`) that the primitive names a
   callback copies as written (`u8`) are the primitives in the definition's module: a
-  `struct u8;` there is an error at the definition.
+  `struct u8;` there is an error at the definition. It also works in a crate on edition 2015.
 
 ### Changed
 
@@ -116,6 +116,19 @@
   type-leak. Before, there was one error at the first such type, which gave the number of them
   (`(2 such types)`) and did not list them. A `Self` that no item declares (`type A = Self;`) is
   no error of type-leak: rustc reports it where the alias is written.
+- A `Self` next to an elided lifetime that a path hides is no error at a definition without a
+  `repeater`: `T: Fn(Iter<u8>, Self) -> &u8` in an item with a lifetime parameter, which 0.2.0
+  rejected (`use absolute path: 'Self'`). Callbacks copy `Self` as written, which compiles, and
+  the definition reports the errors that `Entry::item_resolved` would. With a `repeater` the table
+  has type-leak's error for it (`T: Fn(&u8, Self) -> Ref<u8>` too), as a copy that writes the
+  item's type for `Self` adds a lifetime to the inputs (E0106): `Entry::item_resolved` does not
+  count it, and a callback that writes the type with `Visitor::with_self` gets the lifetime named
+  (`for<'r> Fn(&'r u8, Self) -> Ref<'r, u8>`), or the error from `finish()`.
+- announce vouches for two things that type-leak asks, as it assumed before: a path in the output
+  that a copy writes as written hides no lifetime (`Assumption::NoLifetimes`, E0106 in the copy
+  if it does), so `-> ::p::Wrap<u8>` is no error; and a name alone in generic arguments (`Item`
+  in `T: ::core::convert::AsRef<Item>`) is a type (`Rules::bare_types()`), where type-leak cannot
+  leak the type that holds it.
 - Breaking: the impls of the repeater are for `()` where the entry needs no `Self`:
   `impl<..> __repeater::Repeater9<ARGS, KEY> for ()`, in the one of the 17 traits that a hash of
   the `KEY` chooses. An entry that names `Self` (`Local<Self>`, `Local<Self::A>`) is no longer an

@@ -930,6 +930,10 @@ fn check_meta(a: &Answer, t: &TypeLeak, st: &mut Stats, bad: &mut Vec<String>) {
     if errors > 0 {
         st.metas_with_errors += 1;
     }
+    // The errors that a copy as written writes, which `item_resolved` and `resolve` report.
+    let written = (t.referrer.errors().iter())
+        .filter(|e| !only_where_a_type_is_written_for_self(e))
+        .count();
     if tidy(&t.projection.path) != "crate::__repeater" {
         bad.push(format!("the projection is {}", tidy(&t.projection.path)));
     }
@@ -957,17 +961,17 @@ fn check_meta(a: &Answer, t: &TypeLeak, st: &mut Stats, bad: &mut Vec<String>) {
     let entry = a.entry.clone().unwrap();
     // I7: what a callback does with the table.
     match input_of(&entry).entries[0].item_resolved() {
-        Ok(_) if errors == 0 => {}
-        Err(e) if errors > 0 => {
+        Ok(_) if written == 0 => {}
+        Err(e) if written > 0 => {
             let got = e.into_iter().count();
-            if got != errors {
+            if got != written {
                 bad.push(format!(
                     "item_resolved reports {} of {} errors",
-                    got, errors
+                    got, written
                 ));
             }
         }
-        Ok(_) => bad.push(format!("item_resolved is Ok with {} errors", errors)),
+        Ok(_) => bad.push(format!("item_resolved is Ok with {} errors", written)),
         Err(e) => bad.push(format!("item_resolved fails with no errors: {}", e)),
     }
     // I8: a callback that visits the item with `resolve` and checks the module for the errors. The
@@ -977,19 +981,19 @@ fn check_meta(a: &Answer, t: &TypeLeak, st: &mut Stats, bad: &mut Vec<String>) {
     let table = entry.type_leak().unwrap().unwrap();
     let mut item = entry.item().unwrap();
     match table.resolve(&mut item) {
-        Ok(()) if errors == 0 => match entry.same_context_check(&[]) {
+        Ok(()) if written == 0 => match entry.same_context_check(&[]) {
             Ok(check) if check.is_empty() => {}
             other => bad.push(format!(
                 "a check of no errors: {:?}",
                 other.map(|c| c.to_string())
             )),
         },
-        Err(found) if errors > 0 => {
-            if found.len() != errors {
+        Err(found) if written > 0 => {
+            if found.len() != written {
                 bad.push(format!(
                     "resolve reports {} of {} errors",
                     found.len(),
-                    errors
+                    written
                 ));
             }
             match entry.same_context_check(&found) {
@@ -997,7 +1001,7 @@ fn check_meta(a: &Answer, t: &TypeLeak, st: &mut Stats, bad: &mut Vec<String>) {
                     let text: String = check.to_string().split_whitespace().collect();
                     let items = syn::parse2::<syn::File>(check).map(|f| f.items.len());
                     match items {
-                        Ok(n) if n >= 1 && n <= errors => {
+                        Ok(n) if n >= 1 && n <= written => {
                             // The check names the probe of the marker through the repeater only.
                             let call = format!(
                                 "announce_repeater::__AnnounceProbe::<{}u64>.__announce_ctx()",
@@ -1012,16 +1016,25 @@ fn check_meta(a: &Answer, t: &TypeLeak, st: &mut Stats, bad: &mut Vec<String>) {
                             }
                         }
                         other => {
-                            bad.push(format!("{:?} items of check for {} errors", other, errors))
+                            bad.push(format!("{:?} items of check for {} errors", other, written))
                         }
                     }
                 }
                 Err(e) => bad.push(format!("same_context_check fails: {}", e)),
             }
         }
-        Ok(()) => bad.push(format!("resolve is Ok with {} errors", errors)),
+        Ok(()) => bad.push(format!("resolve is Ok with {} errors", written)),
         Err(e) => bad.push(format!("resolve fails with no errors: {}", e)),
     }
+}
+
+/// An error of a `Self` that compiles as written, and breaks only where a copy writes a type for
+/// `Self` that adds a lifetime to the inputs of a signature (type-leak's `written_by_host`, F133):
+/// a copy as written does not write it.
+fn only_where_a_type_is_written_for_self(e: &type_leak::ErrorItem) -> bool {
+    e.syntax.to_string() == "Self"
+        && e.reason != type_leak::Reason::BoundCycle
+        && (e.assumptions.iter()).all(|a| matches!(a, type_leak::Assumption::NoLifetimes(_)))
 }
 
 /// The item without the attributes that send it through the runner.

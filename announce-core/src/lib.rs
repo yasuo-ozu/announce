@@ -173,13 +173,12 @@ pub fn run_announce(args: TokenStream, item: TokenStream) -> TokenStream {
 /// A path to nothing is an error at the path, and the path of another repeater module is a
 /// mismatch of types.
 ///
-/// The module is always `pub`. It has 17 traits whose const parameters with defaults need Rust
-/// 1.59 in the crate that expands it, and the macro `NAME_proj!` (`NAME` is the name of the
-/// module), which `#[macro_export]` puts at the root of the crate. It also has a few hidden items
-/// for the check of `Entry::same_context_check` (`format::Entry`): a probe, the type of a module,
-/// the hash of a module path and `module_path!`. The check of the path is a hidden `const _`
-/// item after the module. An error in the input comes back as a `compile_error!` invocation; see
-/// [`try_define_repeater`] for a [`syn::Error`].
+/// The module is always `pub`. Its traits and its macro, and what they need from the crate that
+/// expands it, are in the docs of [`type_leak::repeater_definition`]. It also has a few hidden
+/// items for the check of `Entry::same_context_check` (`format::Entry`): a probe, the type of a
+/// module, the hash of a module path and `module_path!`. The check of the path is a hidden
+/// `const _` item after the module. An error in the input comes back as a `compile_error!`
+/// invocation; see [`try_define_repeater`] for a [`syn::Error`].
 pub fn define_repeater(input: TokenStream) -> TokenStream {
     try_define_repeater(input).unwrap_or_else(|e| e.to_compile_error())
 }

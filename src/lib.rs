@@ -252,6 +252,13 @@
 /// - The std prelude, only with `allow_std_prelude = true` ([`prelude`] has the names). It is
 ///   off by default, because the caller's prelude may differ.
 ///
+/// And two promises, for what type-leak cannot see in the syntax. A name alone in generic
+/// arguments (`Item` in `T: ::core::convert::AsRef<Item>`) is a type, not a const
+/// ([`bare_types`]): where type-leak cannot leak the type that holds it, it leaks the name, and
+/// rustc checks it at the impl in the defining crate (E0573 for a const). And a path that a
+/// callback writes as written hides no lifetime in the output of a signature where the host for
+/// `Self` adds one ([`NoLifetimes`]): E0106 at the callback's copy if it does.
+///
 /// Any other type that depends on where it is written is *relative*, for example a `Local`
 /// imported by a `use`. The docs of type-leak's [`Leaker`] say which types depend on it.
 ///
@@ -275,40 +282,29 @@
 /// ```
 ///
 /// For each relative type, `#[announce]` emits an impl of a trait of the repeater next to the
-/// item (with `#[allow(non_local_definitions)]`: where the item is in a function body, the trait
-/// and `()` are not the body's, and rustc would warn). It is for `()`. For a type that names
-/// `Self`, it depends on the item. For a `pub` struct, enum or union, the impl is for `()` too,
-/// and writes the item's type for `Self`. For another struct, enum or union, it is for the item
-/// itself. For a trait, it is for any implementor of the trait. (A `mock` is not emitted, so a
-/// type that names `Self` is an error there: see [Errors at the definition](#errors-at-the-definition).) With a `repeater`, `META`
-/// always has one more element, `type_leak(..)`, with errors in it or without. Without a
-/// `repeater` it has none. A callback reads it with `announce::format::Entry::type_leak`. Its format is in
+/// item, with `#[allow(non_local_definitions)]`: where the item is in a function body, the trait
+/// and `()` are not the body's, and rustc would warn. type-leak writes the impl, and
+/// [`Referrer::repeater_impls`] says which type it is for. (A `mock` is not emitted, so a type
+/// that names `Self` is an error there: see
+/// [Errors at the definition](#errors-at-the-definition).) With a `repeater`, `META` always has
+/// one more element, `type_leak(..)`, with errors in it or without. Without a `repeater` it has
+/// none. A callback reads it with `announce::format::Entry::type_leak`. Its format is in
 /// [`announce::format::TypeLeak`]. `Entry::item_resolved` is the item as a callback emits it:
 /// without the owned attributes, and with each relative type rewritten to a call of the macro of
-/// the repeater, `$crate::__repeater_proj!(..)`. The macro expands
-/// to `<HOST as $crate::__repeater::RepeaterN<ARGS, KEY>>::Type`. That resolves in any crate,
-/// because `$crate` is the defining crate. `HOST` is `()` where the impl is for `()`, else `Self`.
-/// With `HOST` = `Self`, the type resolves where `Self` is the type of the impl. A copy in another
-/// crate is another type, so there the callback writes the definer's type for `Self` (type-leak's
-/// `Visitor::with_self`). A `pub` struct, enum or union needs it only for a bound that names
-/// `Self` (`T: AsRef<Self>`).
+/// the repeater, as [`Projection::of`] writes it. Its docs say what the call expands to and what
+/// `HOST` is, and those of [`SelfRequirement`] say when a callback writes the definer's type for
+/// `Self`.
 ///
 /// The impl is `pub`, so each relative type that the item names must be `pub` too. A private or
 /// `pub(crate)` `Local` is rustc's error E0446 (private type in public interface), at the type in
 /// the item. It is so also where the item itself is private. Make the type `pub`: a
 /// `pub struct Local` in a private module is enough.
 ///
-/// The repeater module has a macro, `NAME_proj!`, where `NAME` is the name of the module.
-/// `#[macro_export]` puts the macro at the root of the crate, whatever the path of the module. So
-/// two repeaters in one crate need two different names: `__repeater` and `__other_repeater`, not
-/// `a::__repeater` and `b::__repeater`. It also has a few hidden items that the check of
-/// [`Entry::same_context_check`] names, so that the check needs no path to `announce`.
-///
-/// A crate that defines a repeater and also calls the trampolines of its own items (a callback in
-/// the same crate) needs this at its root:
-/// `#![allow(macro_expanded_macro_exports_accessed_by_absolute_paths)]`. The macro of the repeater
-/// is written by a proc macro, and the copies call it by an absolute path. rustc denies that
-/// lint by default, and an `#[allow]` on an item does not work.
+/// The repeater module is the one that [`type_leak::repeater_definition`] writes. Its docs say
+/// what the module holds, what its macro means for the names of the repeaters of one crate, and
+/// what a crate that calls the trampolines of its own items needs at its root. The module also
+/// has a few hidden items that the check of [`Entry::same_context_check`] names, so that the
+/// check needs no path to `announce`.
 ///
 /// ## What a repeater does not carry
 ///
@@ -322,9 +318,10 @@
 /// its visit. It must know that the part compiles as written where it copies it. The element is
 /// there with no errors in it if there is nothing to report.
 ///
-/// Without a `repeater` nothing is carried, so `#[announce]` reports every one of them at the
-/// definition, with the same words, at the same tokens (see
-/// [Errors at the definition](#errors-at-the-definition)).
+/// Without a `repeater` nothing is carried, and callbacks copy the item as written. So
+/// `#[announce]` reports at the definition the errors that `Entry::item_resolved` would, with the
+/// same words, at the same tokens (see [Errors at the definition](#errors-at-the-definition)).
+/// One that only a type written for `Self` makes is not among them.
 ///
 /// An item meant for its own module can have its consumers require the call to be there. The
 /// callback visits the item with [`TypeLeak::resolve`]: the entries go through the repeater, and
@@ -344,8 +341,8 @@
 /// - Without a `repeater`, an item with relative types gets one error, at its name, that lists
 ///   them. Add the option, or write the paths absolutely. A type alias takes no `repeater`:
 ///   write `::core::option::Option<crate::Local>`, not `Option<Local>`.
-/// - Without a `repeater`, every error that type-leak finds, in its own words and at its own
-///   tokens. They are errors in an alias too.
+/// - Without a `repeater`, every error that type-leak finds in the item as written, in its own
+///   words and at its own tokens. They are errors in an alias too.
 /// - With a `repeater`, none of type-leak's: they are in the table. A `repeater` on a type alias
 ///   or on an inline module is an error.
 /// - With a `repeater`, a relative type that is not `pub` is rustc's error E0446 at the type in
@@ -404,11 +401,17 @@
 /// [`external_crates`]: type_leak::Rules::external_crates
 /// [`primitive`]: type_leak::Rules::primitive
 /// [`prelude`]: type_leak::Rules::prelude
+/// [`bare_types`]: type_leak::Rules::bare_types
+/// [`NoLifetimes`]: type_leak::Assumption::NoLifetimes
 /// [`Leaker`]: type_leak::Leaker
 /// [`Reason`]: type_leak::Reason
 /// [`Referrer::assume`]: type_leak::Referrer::assume
 /// [`Referrer::finish`]: type_leak::Referrer::finish
 /// [`Reason::ConstWithoutSlot`]: type_leak::Reason::ConstWithoutSlot
+/// [`Referrer::repeater_impls`]: type_leak::Referrer::repeater_impls
+/// [`Projection::of`]: type_leak::Projection::of
+/// [`SelfRequirement`]: type_leak::SelfRequirement
+/// [`type_leak::repeater_definition`]: type_leak::repeater_definition
 pub use announce_macros::announce;
 
 /// Defines the repeater module that `#[announce(repeater = ..)]` needs.
@@ -428,38 +431,21 @@ pub use announce_macros::announce;
 /// or `crate::detail::__repeater` where the macro is in `pub mod detail`. A `$crate::..` path is
 /// accepted too, for a `macro_rules!` that calls this macro. The old form `define_repeater!(pub
 /// Repeater)`, which defined a trait, is an error. The output is the module that
-/// [`type_leak::repeater_definition()`] returns, always `pub`: 17 traits and the macro
-/// `NAME_proj!` (`NAME` is the name of the module, `__repeater_proj!` here). Do not write or
-/// implement them: `#[announce]` writes the impls, and callbacks in other crates call the macro.
+/// [`type_leak::repeater_definition()`] returns, always `pub`: its docs say what it holds, where
+/// it can be, and what it needs from the crate. Do not write or implement its items:
+/// `#[announce]` writes the impls, and callbacks in other crates call the macro.
 ///
-/// The path must be the module where the macro is called. The module is written there, and the
-/// macro `NAME_proj!` reaches the traits by that path. A callback in another crate calls the
-/// macro, so a wrong path would fail in the callback, far from the cause. The macro checks the
-/// path where it is called: a path to nothing is an error at the path (E0433), and the path of
-/// another repeater module is a mismatch of types (E0308). The check is a hidden `const _` item
-/// after the module.
-///
-/// The module must be:
-///
-/// - reachable from the crate root, so that callers name it as `$crate::path::to::__repeater`
-///   (each module on the way is `pub`);
-/// - a module of the defining crate, because announce implements its traits for `()` or for a type
-///   parameter, which the orphan rule only allows for a local trait.
-///
-/// `#[macro_export]` puts the macro `NAME_proj!` at the root of the crate, whatever the path of
-/// the module. So two repeaters of one crate need two different names. A crate that expands this
-/// macro and also calls the trampolines of its own items needs
-/// `#![allow(macro_expanded_macro_exports_accessed_by_absolute_paths)]` at its root: an `#[allow]`
-/// on an item does not work.
+/// The path must be the module where the macro is called. A wrong path would fail in a callback
+/// in another crate, far from the cause, so the macro checks it where it is called: a path to
+/// nothing is an error at the path (E0433), and the path of another repeater module is a mismatch
+/// of types (E0308). The check is a hidden `const _` item after the module.
 ///
 /// This macro cannot be used in a proc-macro crate: rustc does not let such a crate export a
 /// `macro_rules!`, and `NAME_proj!` is exported. A repeater is of no use there.
 ///
-/// The crate that expands this macro needs Rust 1.59 (const parameters with
-/// defaults) and the 2018 edition or later. `announce` itself needs 1.57. A crate that only uses
-/// a repeater of another crate does not expand this macro. But one rustc builds the whole
-/// dependency graph, and the crate that defines the repeater needs 1.59, so that rustc is 1.59
-/// or newer anyway.
+/// The crate that expands this macro needs the 2018 edition or later, and the Rust version of
+/// [`type_leak::repeater_definition()`]. A crate that only uses a repeater of another crate does
+/// not expand it.
 ///
 /// See [Type context](macro@crate::announce#type-context) for what a `repeater` does.
 ///

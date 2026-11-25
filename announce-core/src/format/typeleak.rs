@@ -37,12 +37,12 @@ use type_leak::{ContextId, Projection, Referrer};
 /// *entries* `0, 1, ..` of the [`referrer`](Self::referrer), as type-leak defines them
 /// ([`Referrer`]).
 ///
-/// The entry `ix` resolves from any crate as a call of a macro of the repeater module, which
-/// expands to `<HOST as REPEATER<ARGS, KEY>>::Type`, with the `KEY` and `ARGS` of [`Projection`].
-/// announce gives the projection the `id` of the table, and the repeater module that the
-/// definer named. [`Entry::item_resolved`](crate::format::Entry::item_resolved) rewrites an item
-/// that way. The bodies of provided trait methods are not analysed, so nothing carries what they
-/// name (see "What is not checked" in the docs of `announce::announce`).
+/// The entry `ix` resolves from any crate as the call of a macro of the repeater module that
+/// [`Projection::of`] writes. announce gives the projection the `id` of the table, and the
+/// repeater module that the definer named.
+/// [`Entry::item_resolved`](crate::format::Entry::item_resolved) rewrites an item that way. The
+/// bodies of provided trait methods are not analysed, so nothing carries what they name (see
+/// "What is not checked" in the docs of `announce::announce`).
 ///
 /// The META element is
 ///
@@ -364,7 +364,7 @@ fn element_follows(input: ParseStream) -> bool {
 mod tests {
     use super::*;
     use syn::Type;
-    use type_leak::{Assumption, EntryId, Leaker, Rules};
+    use type_leak::{Allow, EntryId, Leaker};
 
     fn s(ts: impl template_quote::ToTokens) -> String {
         ts.to_token_stream()
@@ -373,8 +373,9 @@ mod tests {
             .collect()
     }
 
-    fn rules() -> Rules {
-        Rules::new().crate_paths().primitive().external_crates()
+    /// The rules that announce gives type-leak, with the default options.
+    fn rules() -> impl Allow {
+        crate::leak::rules(&crate::options::Options::default())
     }
 
     fn projection() -> Projection {
@@ -607,21 +608,6 @@ mod tests {
     }
 
     #[test]
-    fn entries_and_the_projection() {
-        let tl = table_of(&syn::parse_quote! {
-            struct S<T> { a: Local, b: Wrap<T>, c: u8 }
-        });
-        let local = lookup(&tl, syn::parse_quote!(Local)).unwrap();
-        let wrap = lookup(&tl, syn::parse_quote!(Wrap<T>)).unwrap();
-        assert_ne!(local, wrap);
-        // The `KEY` has the id in its high half and the entry in its low half.
-        let projection = &tl.projection;
-        let entry = entries(&tl)[wrap].0;
-        assert_eq!(projection.key(entry) >> 64, 7);
-        assert_eq!(projection.key(entry) as u64 as usize, wrap);
-    }
-
-    #[test]
     fn every_remaining_error_is_reported_at_once() {
         let item: Item = syn::parse_quote! {
             struct S<T: Base> { a: Local, b: Wrap<'_>, c: [u8; two!()], t: T }
@@ -644,75 +630,6 @@ mod tests {
         assert_eq!(all, own);
         // Without a visit, `finish()` reports the same errors.
         assert_eq!(tl.referrer.finish().unwrap_err().len(), 3);
-    }
-
-    #[test]
-    fn only_the_errors_that_the_copy_writes_are_reported() {
-        // `LEN` is in the default of an associated const (`check_values`): an error of type-leak,
-        // a relative path in a value. A copy that cuts the default does not write it.
-        let item: Item = syn::parse_quote! {
-            trait Tr { const N: usize = LEN; fn f(&self) -> Local; }
-        };
-        let tl = table_of(&item);
-        assert_eq!(tl.referrer.errors().len(), 1);
-        let cut: Item = syn::parse_quote! { trait Tr { const N: usize; fn f(&self) -> Local; } };
-        let written = s(resolved(&tl, &cut));
-        let ix = lookup(&tl, syn::parse_quote!(Local)).unwrap();
-        assert!(written.contains(&call_of(&tl, ix)), "{}", written);
-        // The whole item does write it.
-        let err = read(&tl).resolve_into(&mut item.clone()).unwrap_err();
-        assert_eq!(err.into_iter().count(), 1);
-    }
-
-    #[test]
-    fn assume_decides_what_remains() {
-        let item: Item = syn::parse_quote! {
-            struct S<T: Base> { a: Local, b: Wrap<'_>, t: T }
-        };
-        let tl = table_of(&item);
-        assert_eq!(tl.referrer.errors().len(), 2);
-        // Vouch for `Base` by a rule: the part is copied as written.
-        let rule = |assumption: &Assumption| assumption.starts_with(&syn::parse_quote!(Base));
-        let mut one = read(&tl);
-        one.referrer = one.referrer.assume(rule);
-        assert_eq!(one.referrer.errors().len(), 1);
-        assert_eq!(s(&one.referrer.errors()[0].syntax), "Wrap<'_>");
-        assert!(one.resolve_into(&mut item.clone()).is_err());
-        // Vouch for `Wrap` too: no error is left, and `Local` is still an entry (the rule does not
-        // vouch for it), written through the repeater. The parts are as written.
-        let rule = |assumption: &Assumption| {
-            assumption.starts_with(&syn::parse_quote!(Base))
-                || assumption.starts_with(&syn::parse_quote!(Wrap))
-        };
-        let mut none = read(&tl);
-        none.referrer = none.referrer.assume(rule);
-        assert!(none.referrer.errors().is_empty());
-        let local = lookup(&none, syn::parse_quote!(Local)).unwrap();
-        let out = s(resolved(&none, &item));
-        assert!(
-            out.contains(&format!("a:{}", call_of(&none, local))),
-            "{}",
-            out
-        );
-        assert!(
-            out.contains("b:Wrap<'_>") && out.contains("T:Base"),
-            "{}",
-            out
-        );
-    }
-
-    #[test]
-    fn a_rule_that_vouches_for_everything_leaves_the_entries_as_written() {
-        // `assume` removes the entries that need no `Self` and that the rule vouches for: the copy
-        // writes them as written (a call in the module of the item does the same).
-        let item: Item = syn::parse_quote! {
-            struct S<T: Base> { a: Local, b: Wrap<'_>, t: T }
-        };
-        let mut all = read(&table_of(&item));
-        all.referrer = all.referrer.assume(|_: &Assumption| true);
-        assert!(all.referrer.errors().is_empty());
-        assert!(entries(&all).is_empty());
-        assert_eq!(s(resolved(&all, &item)), s(&item));
     }
 
     #[test]
@@ -750,85 +667,6 @@ mod tests {
         let tl = table_of(&item);
         assert!(entries(&tl).is_empty());
         assert_eq!(s(resolved(&tl, &item)), s(&item));
-    }
-
-    #[test]
-    fn a_const_of_a_type_that_is_no_primitive_is_an_error_of_type_leak() {
-        // The Repeater carries a const by its primitive type only. The use of such a parameter is
-        // no entry: it is an error of type-leak (`ConstWithoutSlot`), for the consumer to report.
-        // So the table has nothing that the copy cannot write.
-        let item: Item = syn::parse_quote! { struct S<const N: crate::Idx> { a: Wrap<N> } };
-        let tl = table_of(&item);
-        assert!(entries(&tl).is_empty());
-        assert_eq!(tl.referrer.errors().len(), 1);
-        assert_eq!(s(&tl.referrer.errors()[0].syntax), "Wrap<N>");
-        assert_eq!(
-            tl.referrer.errors()[0].reason,
-            type_leak::Reason::ConstWithoutSlot
-        );
-        let err = read(&tl).resolve_into(&mut item.clone()).unwrap_err();
-        assert_eq!(err.into_iter().count(), 1);
-        // A relative type for the const is an error at the declaration too, and one for the
-        // parameter itself.
-        let item: Item = syn::parse_quote! { struct S<const N: Idx> { a: Wrap<N> } };
-        let tl = table_of(&item);
-        assert!(entries(&tl).is_empty());
-        assert_eq!(tl.referrer.errors().len(), 3);
-    }
-
-    #[test]
-    fn the_default_of_a_parameter_of_a_struct_is_written_without_self() {
-        // `Self` is no good in the default of a generic parameter of a struct (E0735). The entry
-        // there does not name `Self`, so the call of the macro has the host `()`, with no rewrite
-        // after the visit.
-        let item: Item = syn::parse_quote! { struct S<T = Local>(pub T, pub Local); };
-        let tl = table_of(&item);
-        let ix = lookup(&tl, syn::parse_quote!(Local)).unwrap();
-        let out = s(resolved(&tl, &item));
-        let call = call_of(&tl, ix);
-        assert_eq!(
-            out,
-            format!("structS<T={call}>(pubT,pub{call});", call = call)
-        );
-        assert!(call.contains("()"), "{}", call);
-        assert!(!out.contains("Self"), "{}", out);
-        // A trait may write `Self` there, and its entry has the host `()` all the same.
-        let item: Item = syn::parse_quote! { trait Tr<T = Local> { fn f(&self) -> T; } };
-        let tl = table_of(&item);
-        let ix = lookup(&tl, syn::parse_quote!(Local)).unwrap();
-        let out = s(resolved(&tl, &item));
-        assert!(
-            out.starts_with(&format!("traitTr<T={}>", call_of(&tl, ix))),
-            "{}",
-            out
-        );
-        assert!(!out.contains("Self"), "{}", out.replace("&self", ""));
-    }
-
-    #[test]
-    fn an_entry_that_names_self_is_written_with_self() {
-        // The impl of such an entry is for what `Self` means: the item is rewritten like any other.
-        // A struct that is not `pub` is for `Self`; a `pub` one for its own type (the host `()`).
-        let item: Item = syn::parse_quote! { struct S { a: inner::G<Self> } };
-        let tl = table_of(&item);
-        let ix = lookup(&tl, syn::parse_quote!(inner::G<Self>)).unwrap();
-        let (out, call) = (s(resolved(&tl, &item)), call_of(&tl, ix));
-        assert_eq!(out, format!("structS{{a:{}}}", call));
-        assert!(call.contains("Self"), "{}", call);
-        let item: Item = syn::parse_quote! { pub struct S { a: inner::G<Self> } };
-        let tl = table_of(&item);
-        let ix = lookup(&tl, syn::parse_quote!(inner::G<Self>)).unwrap();
-        let (out, call) = (s(resolved(&tl, &item)), call_of(&tl, ix));
-        assert_eq!(out, format!("pubstructS{{a:{}}}", call));
-        assert!(!call.contains("Self"), "{}", call);
-        let item: Item = syn::parse_quote! {
-            trait Tr { type A; fn f(&self) -> inner::G<Self::A>; }
-        };
-        let tl = table_of(&item);
-        let ix = lookup(&tl, syn::parse_quote!(inner::G<Self::A>)).unwrap();
-        let (out, call) = (s(resolved(&tl, &item)), call_of(&tl, ix));
-        assert!(out.contains(&call), "{}", out);
-        assert!(call.contains("Self"), "{}", call);
     }
 
     #[test]

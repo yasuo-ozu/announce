@@ -253,7 +253,7 @@ fn syntax_extent(ts: &TokenStream) -> Option<(TokenTree, TokenTree)> {
 mod tests {
     use super::*;
     use crate::format::Input;
-    use type_leak::{Leaker, Projection, Reason, Rules};
+    use type_leak::{Leaker, Projection, Reason};
 
     fn tokens(s: &str) -> TokenStream {
         s.parse().unwrap()
@@ -273,10 +273,9 @@ mod tests {
     }
 
     /// The `type_leak(..)` META of `item` as announce writes it, with the repeater
-    /// `crate::__repeater` and the id 7 (the rules of announce: `crate` paths, primitives and absolute paths are fine).
+    /// `crate::__repeater` and the id 7 (the rules of announce, with the default options).
     fn meta_of(item: &syn::Item) -> TokenStream {
-        let mut leaker =
-            Leaker::with_rule(Rules::new().crate_paths().primitive().external_crates());
+        let mut leaker = Leaker::with_rule(crate::leak::rules(&crate::options::Options::default()));
         let context = match item {
             syn::Item::Struct(i) => leaker.intern_struct(i),
             syn::Item::Trait(i) => leaker.intern_trait(i),
