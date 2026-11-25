@@ -163,9 +163,9 @@ fn all_options() -> Vec<Opts> {
 /// `@__announce_emit [META] { ITEM }`.
 fn attr(opts: &str) -> TokenStream {
     let text = if opts.is_empty() {
-        "crate = ::l::announce, layout = direct".to_string()
+        "announce = ::l::announce, layout = direct".to_string()
     } else {
-        format!("crate = ::l::announce, layout = direct, {}", opts)
+        format!("announce = ::l::announce, layout = direct, {}", opts)
     };
     text.parse().unwrap()
 }

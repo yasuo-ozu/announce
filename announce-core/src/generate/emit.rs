@@ -133,7 +133,7 @@ fn marker_impl(item: &Item, opts: &Options) -> TokenStream {
         | Item::Union(syn::ItemUnion {
             ident, generics, ..
         }) => {
-            let krate = opts.krate();
+            let announce = opts.announce();
             let mut generics = generics.clone();
             for p in generics.params.iter_mut() {
                 match p {
@@ -148,15 +148,15 @@ fn marker_impl(item: &Item, opts: &Options) -> TokenStream {
             // used once in the impl, as they are copied from it.
             quote! {
                 #[allow(deprecated, single_use_lifetimes)]
-                impl #ig #krate::Announce for #ident #tg #wc {}
+                impl #ig #announce::Announce for #ident #tg #wc {}
             }
         }
         Item::Trait(t) if trait_is_simple_dyn(t) => {
-            let krate = opts.krate();
+            let announce = opts.announce();
             let ident = &t.ident;
             quote! {
                 #[allow(deprecated)]
-                impl #krate::Announce for dyn #ident {}
+                impl #announce::Announce for dyn #ident {}
             }
         }
         _ => TokenStream::new(),
@@ -383,8 +383,8 @@ mod tests {
     #[test]
     fn the_definition_checks_the_primitive_names_that_a_callback_copies_as_written() {
         let head = "#[allow(dead_code,non_snake_case)]const_:()={";
-        let attr = "crate = ::l::announce";
-        let repeater = "crate = ::l::announce, repeater = crate::__repeater";
+        let attr = "announce = ::l::announce";
+        let repeater = "announce = ::l::announce, repeater = crate::__repeater";
         // No relative path, so no table: each name once.
         let out = generate_for(
             attr,
@@ -445,7 +445,7 @@ mod tests {
             // Not copied as written: `u8` is a relative type for `allow_primitive = false`, and the
             // repeater carries it.
             (
-                "crate = ::l::announce, allow_primitive = false, repeater = crate::__repeater",
+                "announce = ::l::announce, allow_primitive = false, repeater = crate::__repeater",
                 quote! { pub struct S { pub a: u8 } },
             ),
         ] {
@@ -458,7 +458,7 @@ mod tests {
     fn a_failure_is_an_error_at_the_definition() {
         let attempt = |opts: &str, item: TokenStream| {
             let opts: Options =
-                syn::parse_str(&format!("crate = ::l::announce, {}", opts)).unwrap();
+                syn::parse_str(&format!("announce = ::l::announce, {}", opts)).unwrap();
             generate(syn::parse2(item).unwrap(), &opts, 3, &OwnedAttrs::new())
         };
         let local = || quote! { pub struct S { pub a: Local } };
@@ -537,7 +537,7 @@ mod tests {
     fn a_table_with_errors_gets_the_marker_of_its_id() {
         let attempt = |opts: &str, item: TokenStream| {
             let opts: Options =
-                syn::parse_str(&format!("crate = ::l::announce, {}", opts)).unwrap();
+                syn::parse_str(&format!("announce = ::l::announce, {}", opts)).unwrap();
             squash(generate(syn::parse2(item).unwrap(), &opts, 3, &OwnedAttrs::new()).unwrap())
         };
         // An error of type-leak in the table (a relative trait path): the private trait that
@@ -584,7 +584,7 @@ mod tests {
     #[test]
     fn the_impls_of_a_table_allow_the_lint_and_are_not_in_a_block() {
         let opts: Options =
-            syn::parse_str("crate = ::l::announce, repeater = crate::__repeater").unwrap();
+            syn::parse_str("announce = ::l::announce, repeater = crate::__repeater").unwrap();
         // An entry with `Self` and a relative trait path (the marker): the impls are items of the
         // module, as the marker is (its trait must be in scope by name there). A `const _` block
         // would not stop rustc's `non_local_definitions` in a function body (it takes what is in
@@ -610,7 +610,7 @@ mod tests {
             pub struct S { #[my_lib(skip)] #[doc = "kept"] pub a: u8, #[other] pub b: u8 }
         };
         let out = generate_for(
-            "crate = ::l::announce, c::check(x)",
+            "announce = ::l::announce, c::check(x)",
             &["my_lib"],
             item.clone(),
         );
@@ -637,7 +637,7 @@ mod tests {
         assert_eq!(out.matches("#[doc=\"kept\"]").count(), 1, "{}", out);
         // `docs = true` keeps it in the payload and the check as well.
         let out = generate_for(
-            "crate = ::l::announce, docs = true, c::check(x)",
+            "announce = ::l::announce, docs = true, c::check(x)",
             &["my_lib"],
             item.clone(),
         );
@@ -654,7 +654,7 @@ mod tests {
             out
         );
         // No owned name: the item is the caller's to emit, and nothing is stripped.
-        let out = generate_for("crate = ::l::announce", &[], item);
+        let out = generate_for("announce = ::l::announce", &[], item);
         assert!(out.starts_with("#[doc(hidden)]"), "{}", out);
         assert!(out.contains("=>[]{#[my_lib(item)]pubstructS"), "{}", out);
     }
@@ -664,7 +664,7 @@ mod tests {
         let item = quote! { pub trait T { #[my_lib(m)] fn f(&self); } };
         // A mock: its copy in the `const _` block is compiled, so it has none; the payload does.
         let out = generate_for(
-            "crate = ::l::announce, mock = a::T",
+            "announce = ::l::announce, mock = a::T",
             &["my_lib"],
             item.clone(),
         );
@@ -759,7 +759,7 @@ mod tests {
         // A mock: the copy in the `const _` block that rustc compiles keeps its docs, the
         // payload and the check do not.
         let out = generate_for(
-            "crate = ::l::announce, mock = a::S, c::check",
+            "announce = ::l::announce, mock = a::S, c::check",
             &[],
             item.clone(),
         );
@@ -783,7 +783,11 @@ mod tests {
         );
         assert_eq!(out.matches("theitem").count(), 1, "{}", out);
         // `docs = true`: the payload has them too.
-        let out = generate_for("crate = ::l::announce, mock = a::S, docs = true", &[], item);
+        let out = generate_for(
+            "announce = ::l::announce, mock = a::S, docs = true",
+            &[],
+            item,
+        );
         assert!(
             out.contains("=>[mock(a::S)]{#[doc=\"theitem\"]#[my_lib(item)]pubstructS{#[doc=\"afield\"]puba:u8,}}"),
             "{}",
@@ -812,7 +816,7 @@ mod tests {
     fn the_announce_impls_allow_what_they_name_and_copy() {
         // The impl names the item, which may be `#[deprecated]`, and copies its lifetimes, which
         // the allow-by-default `single_use_lifetimes` flags when each is used once.
-        let opts: Options = syn::parse_quote!(crate = ::l::announce);
+        let opts: Options = syn::parse_quote!(announce = ::l::announce);
         for (item, want) in [
             (
                 quote! { pub struct S<'a, T>(&'a T); },

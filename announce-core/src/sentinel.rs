@@ -13,7 +13,7 @@ use template_quote::quote;
 /// the item without its attributes drops the runner, and then nothing is announced).
 ///
 /// - [`Sentinel::Impl`]: `const _: () = { trait __AnnounceSentinel {}
-///   impl __AnnounceSentinel for S where S: KRATE::Announce {} };`. It needs the runner to
+///   impl __AnnounceSentinel for S where S: ANNOUNCE::Announce {} };`. It needs the runner to
 ///   implement `Announce` for a type that can be named without reading generics: a struct,
 ///   enum or union without generic parameters, announced without `mock` and
 ///   `emit_item = false`. The bound is in a `where` clause so that the sentinel is not a use
@@ -95,11 +95,11 @@ impl Sentinel {
     ) -> TokenStream {
         match self {
             Sentinel::Impl => {
-                let krate = opts.krate();
+                let announce = opts.announce();
                 let ident = &head.ident;
                 // The bound has the span of the name of the item, so that its error is
                 // reported there, not at the attribute.
-                let bound = respan(quote! { #krate::Announce }, ident.span());
+                let bound = respan(quote! { #announce::Announce }, ident.span());
                 quote! {
                     #cfgs
                     #[allow(deprecated)]
@@ -133,10 +133,10 @@ pub(crate) fn sentinel_stub(
 ) -> TokenStream {
     match sentinel {
         Sentinel::Impl => {
-            let krate = opts.krate();
+            let announce = opts.announce();
             quote! {
                 #[allow(deprecated)]
-                impl #krate::Announce for #ident {}
+                impl #announce::Announce for #ident {}
             }
         }
         Sentinel::Macro => {
@@ -166,7 +166,7 @@ mod tests {
     #[test]
     fn the_stand_ins_for_a_failed_generate_satisfy_the_sentinel() {
         let ident = Ident::new("S", Span::call_site());
-        let opts: Options = syn::parse2(quote! { crate = ::l::announce }).unwrap();
+        let opts: Options = syn::parse2(quote! { announce = ::l::announce }).unwrap();
         // The `Announce` impl for the check, or a macro with the arm of the sentinel.
         let out = squash(sentinel_stub(Sentinel::Impl, &ident, &opts, 7));
         assert_eq!(out, "#[allow(deprecated)]impl::l::announce::AnnounceforS{}");

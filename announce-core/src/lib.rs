@@ -21,7 +21,6 @@
 
 mod capture;
 pub mod check;
-mod cratepath;
 pub mod format;
 mod generate;
 mod leak;
@@ -75,8 +74,8 @@ pub use transform::macro_entry::signature_only_macro;
 /// in the returned tokens, so a proc macro can return the result as it is.
 /// Use [`try_announce`] to get the [`syn::Error`] instead.
 ///
-/// The generated code names the `announce` crate. See [`Options::krate()`] and
-/// the `crate = ..` option.
+/// The generated code names the `announce` crate. See [`Options::announce()`] and
+/// the `announce = ..` option.
 ///
 /// If the item has other outer attributes, the result is not the trampoline yet: it is the
 /// item with the hidden attribute macro `#[<crate path>::__private::__announce_runner(..)]`
@@ -423,7 +422,7 @@ mod tests {
         // An item with no other attribute is announced at once: the item and the capture
         // derive, which names the given crate.
         for item in ["pub struct S { pub a: u8 }", "pub trait T { fn f(&self); }"] {
-            let out = norm(&announce(ts("crate = ::l::announce"), ts(item)));
+            let out = norm(&announce(ts("announce = ::l::announce"), ts(item)));
             assert!(out.starts_with(&norm(&ts(item))), "{}", out);
             assert!(
                 out.contains("derive(::l::announce::__private::Capture)"),
@@ -440,13 +439,13 @@ mod tests {
         // An item with another attribute has the runner as its last attribute, in the
         // given crate, and nothing else.
         let out = norm(&announce(
-            ts("crate = ::l::announce"),
+            ts("announce = ::l::announce"),
             ts("#[derive(Debug)] pub struct S { pub a: u8 }"),
         ));
         assert_eq!(
             out,
             [
-                "#[derive(Debug)]#[::l::announce::__private::__announce_runner(__announce_format_version=\"1\",__announce_sentinel=\"impl\",crate=::l::announce)]pubstructS{puba:u8}",
+                "#[derive(Debug)]#[::l::announce::__private::__announce_runner(__announce_format_version=\"1\",__announce_sentinel=\"impl\",announce=::l::announce)]pubstructS{puba:u8}",
                 CHK
             ]
             .concat()
@@ -456,10 +455,13 @@ mod tests {
     #[test]
     fn announce_through_options_equals_the_attribute() {
         let mut opts: Options = syn::parse2(ts("macro_name = N")).unwrap();
-        opts.krate = Some(syn::parse_quote!(::l::announce));
+        opts.announce = Some(syn::parse_quote!(::l::announce));
         let item = ts("pub struct S;");
         let a = norm(&announce(opts.to_token_stream(), item.clone()));
-        let b = norm(&announce(ts("crate = ::l::announce, macro_name = N"), item));
+        let b = norm(&announce(
+            ts("announce = ::l::announce, macro_name = N"),
+            item,
+        ));
         // Only the random numbers differ; the attribute arguments are the same.
         let args = |s: &str| {
             s.split("u64;")
@@ -470,7 +472,7 @@ mod tests {
                 .unwrap()
                 .to_string()
         };
-        assert_eq!(args(&a), "crate=::l::announce,macro_name=N");
+        assert_eq!(args(&a), "announce=::l::announce,macro_name=N");
         assert_eq!(args(&a), args(&b));
     }
 
@@ -492,7 +494,7 @@ mod tests {
         let captured = |opts: &str| {
             norm(
                 &capture(derive_input(
-                    &format!("7u64; crate = ::l::announce{}", opts),
+                    &format!("7u64; announce = ::l::announce{}", opts),
                     item,
                 ))
                 .unwrap(),
@@ -521,7 +523,7 @@ mod tests {
     #[test]
     fn checks_send_the_query_before_anything_is_emitted() {
         let out = norm(&announce(
-            ts("crate = ::l::announce, a::check, b::check(x), meta = m::info"),
+            ts("announce = ::l::announce, a::check, b::check(x), meta = m::info"),
             ts("pub struct S { pub a: u8 }"),
         ));
         // The first check is called, and heads the list: all the checks and
@@ -535,7 +537,7 @@ mod tests {
         );
         // The state: a random number, the mode, the attribute and the item.
         assert!(
-            out.contains(";attr(crate=::l::announce,meta=m::info,a::check,b::check(x)){pubstructS{puba:u8}}]}}"),
+            out.contains(";attr(announce=::l::announce,meta=m::info,a::check,b::check(x)){pubstructS{puba:u8}}]}}"),
             "{}",
             out
         );
@@ -549,7 +551,7 @@ mod tests {
         );
         // Without checks there is no query.
         let out = norm(&announce(
-            ts("crate = ::l::announce, meta = m::info"),
+            ts("announce = ::l::announce, meta = m::info"),
             ts("pub struct S;"),
         ));
         assert!(
@@ -596,7 +598,7 @@ mod tests {
         // `finish`).
         for attrs in ["", "#[x]", "#[x] #[y]"] {
             let item = item_with_fragments(attrs);
-            let out = announce(ts("crate = ::l::announce, a::check"), item.clone());
+            let out = announce(ts("announce = ::l::announce, a::check"), item.clone());
             assert!(!has_invisible_group(&out), "{}", out);
             let out = norm(&out);
             assert!(
@@ -609,7 +611,7 @@ mod tests {
             );
             // Without checks nothing changes: the item is passed on as a whole, with its groups
             // (the trampoline is made from the item, or by the runner, which keeps them).
-            let out = announce(ts("crate = ::l::announce"), item);
+            let out = announce(ts("announce = ::l::announce"), item);
             assert!(has_invisible_group(&out), "{}", out);
         }
         // A group that needs no parentheses, and an item without groups, are passed as they
@@ -619,7 +621,7 @@ mod tests {
         fields.extend([TokenTree::Group(Group::new(Delimiter::None, ts("u8")))]);
         let mut item = ts("pub struct S");
         item.extend([TokenTree::Group(Group::new(Delimiter::Brace, fields))]);
-        let out = announce(ts("crate = ::l::announce, a::check"), item);
+        let out = announce(ts("announce = ::l::announce, a::check"), item);
         assert!(has_invisible_group(&out), "{}", out);
     }
 
@@ -703,7 +705,7 @@ mod tests {
         // the answer in its arguments, and the owned attribute after it. The runner makes
         // the trampoline without asking again.
         let first = norm(&announce(
-            ts("crate = ::l::announce, a::check"),
+            ts("announce = ::l::announce, a::check"),
             ts("#[other] #[my_lib(x)] pub struct S;"),
         ));
         assert!(
@@ -712,21 +714,21 @@ mod tests {
             first
         );
         let runner = norm(&finish(finish_input(
-            "crate=::l::announce,a::check",
+            "announce=::l::announce,a::check",
             "#[other] #[my_lib(x)] pub struct S;",
             "attrs(my_lib)",
         )));
         assert_eq!(
             runner,
             [
-                "#[other]#[::l::announce::__private::__announce_runner(__announce_format_version=\"1\",__announce_sentinel=\"impl\",__announce_owned(my_lib),crate=::l::announce,a::check)]#[my_lib(x)]pubstructS;",
+                "#[other]#[::l::announce::__private::__announce_runner(__announce_format_version=\"1\",__announce_sentinel=\"impl\",__announce_owned(my_lib),announce=::l::announce,a::check)]#[my_lib(x)]pubstructS;",
                 CHK
             ]
             .concat()
         );
         // The same, driven all the way.
         let (end, queries) = drive(
-            "crate = ::l::announce, a::check",
+            "announce = ::l::announce, a::check",
             "#[other] #[my_lib(x)] pub struct S;",
             owned,
         );
@@ -735,15 +737,19 @@ mod tests {
         // The owned names go to the capture derive, which emits the item without them.
         assert!(
             end.contains("#[__announce(")
-                && end.contains("[my_lib];crate=::l::announce,a::check)]"),
+                && end.contains("[my_lib];announce=::l::announce,a::check)]"),
             "{}",
             end
         );
         // An answer without names is carried as well, and is no reason to ask again.
-        let (end, queries) = drive("crate = ::l::announce, b::check", "#[x] pub struct S;", &[]);
+        let (end, queries) = drive(
+            "announce = ::l::announce, b::check",
+            "#[x] pub struct S;",
+            &[],
+        );
         assert_eq!(queries, 1, "{}", end);
         // No other attribute, no runner: one query, and the trampoline.
-        let (end, queries) = drive("crate = ::l::announce, a::check", "pub struct S;", owned);
+        let (end, queries) = drive("announce = ::l::announce, a::check", "pub struct S;", owned);
         assert_eq!(queries, 1);
         assert!(!end.contains("__announce_runner"), "{}", end);
     }
@@ -755,22 +761,22 @@ mod tests {
         // after the runner when it expands.
         let owned: &[(&str, &[&str])] = &[("a::check", &["my_lib"]), ("b::check", &["other"])];
         let item = "#[::l::announce::announce(b::check)] #[my_lib(x)] #[other(y)] pub struct S;";
-        let (end, queries) = drive("crate = ::l::announce, a::check", item, owned);
+        let (end, queries) = drive("announce = ::l::announce, a::check", item, owned);
         assert_eq!(queries, 2, "{}", end);
         assert_eq!(end.matches("Capture").count(), 1, "{}", end);
         assert!(
-            end.contains("[my_lib,other];crate=::l::announce,a::check,b::check)]"),
+            end.contains("[my_lib,other];announce=::l::announce,a::check,b::check)]"),
             "{}",
             end
         );
         // The same checks twice: one query for each announcement, the check once in META.
         let item = "#[::l::announce::announce(a::check)] #[my_lib(x)] pub struct S;";
-        let (end, queries) = drive("crate = ::l::announce, a::check", item, owned);
+        let (end, queries) = drive("announce = ::l::announce, a::check", item, owned);
         assert_eq!(queries, 2, "{}", end);
         assert_eq!(end.matches("a::check").count(), 1, "{}", end);
         // The same on a trait.
         let item = "#[::l::announce::announce(b::check)] #[my_lib(x)] #[other(y)] pub trait T {}";
-        let (end, queries) = drive("crate = ::l::announce, a::check", item, owned);
+        let (end, queries) = drive("announce = ::l::announce, a::check", item, owned);
         assert_eq!(queries, 2, "{}", end);
         assert!(end.contains("[my_lib,other];"), "{}", end);
     }
@@ -778,7 +784,7 @@ mod tests {
     #[test]
     fn an_item_that_is_not_emitted_goes_through_the_runner_as_well() {
         for opt in ["emit_item = false", "mock = a::B"] {
-            let attr = format!("crate = ::l::announce, {}", opt);
+            let attr = format!("announce = ::l::announce, {}", opt);
             // Another attribute: the runner, which holds the option and drops the item
             // when it expands; the macros below see the item until then. (A `mock` cannot have
             // a derive: see `runner`.)
@@ -791,7 +797,7 @@ mod tests {
             let out = norm(&announce(ts(&attr), ts(&item)));
             // The item is not emitted, so the sentinel is the call of the trampoline.
             let want = format!(
-                "{}#[::l::announce::__private::__announce_runner(__announce_format_version=\"1\",__announce_sentinel=\"macro\",crate=::l::announce,{})]pubstructS;S!{{@announce_format\"1\"@__announce_exists}}",
+                "{}#[::l::announce::__private::__announce_runner(__announce_format_version=\"1\",__announce_sentinel=\"macro\",announce=::l::announce,{})]pubstructS;S!{{@announce_format\"1\"@__announce_exists}}",
                 norm(&ts(other)),
                 opt.replace(' ', "")
             );
@@ -823,7 +829,7 @@ mod tests {
                 out
             );
             let end = norm(&finish(finish_input(
-                &format!("crate=::l::announce,{},a::check", opt.replace(' ', "")),
+                &format!("announce=::l::announce,{},a::check", opt.replace(' ', "")),
                 &item,
                 "attrs(my_lib)",
             )));

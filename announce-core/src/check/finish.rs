@@ -9,9 +9,9 @@
 //! always receives `[ finish! ]`:
 //!
 //! ```text
-//! a::check! { @announce_format "1" @__announce_attrs [ a::check!, b::check!, KRATE::__private::finish! ] { STATE } }
-//! b::check! { @announce_format "1" @__announce_attrs [ b::check!, KRATE::__private::finish! ] { STATE attrs(..) } }
-//! KRATE::__private::finish! { @announce_format "1" @__announce_attrs [ KRATE::__private::finish! ] { STATE attrs(..) } }
+//! a::check! { @announce_format "1" @__announce_attrs [ a::check!, b::check!, ANNOUNCE::__private::finish! ] { STATE } }
+//! b::check! { @announce_format "1" @__announce_attrs [ b::check!, ANNOUNCE::__private::finish! ] { STATE attrs(..) } }
+//! ANNOUNCE::__private::finish! { @announce_format "1" @__announce_attrs [ ANNOUNCE::__private::finish! ] { STATE attrs(..) } }
 //! ```
 //!
 //! Every call starts with the format prefix `@announce_format "1"`, as all calls of
@@ -48,7 +48,7 @@ const STATE_ERROR: &str = "announce: the state of the attribute query was change
 /// it is `opts.checks`.
 ///
 /// The list is headed by the macro that is called, like a continuation list:
-/// `a! { @announce_format "1" @__announce_attrs [ a!, b!, KRATE::__private::finish! ] { STATE } }`.
+/// `a! { @announce_format "1" @__announce_attrs [ a!, b!, ANNOUNCE::__private::finish! ] { STATE } }`.
 pub(crate) fn query(
     opts: &Options,
     attr: &TokenStream,
@@ -56,7 +56,7 @@ pub(crate) fn query(
     random: u64,
     ask: &[Check],
 ) -> TokenStream {
-    let krate = opts.krate();
+    let announce = opts.announce();
     let lit = syn::LitInt::new(&format!("{}u64", random), Span::call_site());
     let tag = Ident::new(TAG, Span::call_site());
     let paths: Vec<&syn::Path> = ask.iter().map(|c| &c.path).collect();
@@ -67,7 +67,7 @@ pub(crate) fn query(
         #first ! {
             #format
             @__announce_attrs
-            [ #(#paths ! ,)* #krate::__private::finish! ]
+            [ #(#paths ! ,)* #announce::__private::finish! ]
             { [ #lit ; #tag ( #attr ) { #item } ] }
         }
     }
@@ -135,7 +135,7 @@ impl Parse for State {
 ///
 /// Not part of the API: it is the body of the hidden macro `finish!` of `announce-macros`. A
 /// library's query ends at that macro (`<crate path>::__private::finish!`, reached through the
-/// `crate = ..` option), which calls this. An error comes back as a `compile_error!`
+/// `announce = ..` option), which calls this. An error comes back as a `compile_error!`
 /// invocation; see [`try_finish`] for a [`syn::Error`].
 #[doc(hidden)]
 pub fn finish(input: TokenStream) -> TokenStream {
@@ -211,7 +211,7 @@ mod tests {
         let item = "pub struct S { pub a: u8 }";
         // No other attribute: the item and the capture dummy, as without checks.
         let out = norm(&finish(finish_input(
-            "crate=::l::announce,a::check",
+            "announce=::l::announce,a::check",
             item,
             "",
         )));
@@ -221,20 +221,20 @@ mod tests {
             out
         );
         assert!(
-            out.contains("#[__announce(7u64;crate=::l::announce,a::check)]"),
+            out.contains("#[__announce(7u64;announce=::l::announce,a::check)]"),
             "{}",
             out
         );
         // Another attribute: the runner, which carries the options.
         let out = norm(&finish(finish_input(
-            "crate=::l::announce,a::check",
+            "announce=::l::announce,a::check",
             &format!("#[x] {}", item),
             "",
         )));
         assert_eq!(
             out,
             [
-                "#[x]#[::l::announce::__private::__announce_runner(__announce_format_version=\"1\",__announce_sentinel=\"impl\",crate=::l::announce,a::check)]pubstructS{puba:u8}",
+                "#[x]#[::l::announce::__private::__announce_runner(__announce_format_version=\"1\",__announce_sentinel=\"impl\",announce=::l::announce,a::check)]pubstructS{puba:u8}",
                 CHK
             ]
             .concat()
@@ -245,7 +245,7 @@ mod tests {
     fn finish_with_owned_attributes_leaves_the_item_to_the_capture_derive() {
         let item = "pub struct S { #[my_lib(skip)] pub a: u8 }";
         let out = norm(&finish(finish_input(
-            "crate=::l::announce,a::check",
+            "announce=::l::announce,a::check",
             item,
             "attrs(my_lib) attrs(other, my_lib)",
         )));
@@ -258,7 +258,7 @@ mod tests {
             out
         );
         assert!(
-            out.contains("#[__announce(7u64;[my_lib,other];crate=::l::announce,a::check)]"),
+            out.contains("#[__announce(7u64;[my_lib,other];announce=::l::announce,a::check)]"),
             "{}",
             out
         );
@@ -266,14 +266,14 @@ mod tests {
         // With another attribute there is the runner, which has the names. The attribute
         // that is owned follows it.
         let out = norm(&finish(finish_input(
-            "crate=::l::announce,a::check",
+            "announce=::l::announce,a::check",
             &format!("#[my_lib(on_item)] #[x] {}", item),
             "attrs(my_lib) attrs(other, my_lib)",
         )));
         assert_eq!(
             out,
             [
-                "#[x]#[::l::announce::__private::__announce_runner(__announce_format_version=\"1\",__announce_sentinel=\"impl\",__announce_owned(my_lib,other),crate=::l::announce,a::check)]\
+                "#[x]#[::l::announce::__private::__announce_runner(__announce_format_version=\"1\",__announce_sentinel=\"impl\",__announce_owned(my_lib,other),announce=::l::announce,a::check)]\
                  #[my_lib(on_item)]pubstructS{#[my_lib(skip)]puba:u8}",
                 CHK
             ]
@@ -332,7 +332,7 @@ mod tests {
     fn finish_reads_the_query_with_the_prefix_and_without_it() {
         let state = |prefix: &str| {
             ts(&format!(
-                "{} @__announce_attrs [ ::l::announce::__private::finish! ] {{ [7u64; attr (crate=::l::announce) {{ pub struct S; }}] attrs(a) }}",
+                "{} @__announce_attrs [ ::l::announce::__private::finish! ] {{ [7u64; attr (announce=::l::announce) {{ pub struct S; }}] attrs(a) }}",
                 prefix
             ))
         };

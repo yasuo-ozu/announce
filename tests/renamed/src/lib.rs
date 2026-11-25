@@ -1,16 +1,17 @@
-//! Uses announce only as `ann` (renamed in Cargo.toml).
+//! Uses announce only as `ann` (renamed in Cargo.toml), so every `#[announce]` here says
+//! `announce = ::ann`: the default `::announce` is not a crate of this package.
 
 pub mod inner {
     pub struct Local(pub u8);
 }
 
-#[ann::announce]
+/// The `Announce` impl and the capture derive must resolve through `::ann`.
+#[ann::announce(announce = ::ann)]
 pub struct Plain {
     pub a: u8,
 }
 
-/// The `Announce` impl and the capture derive must resolve through `::ann`.
-#[ann::announce]
+#[ann::announce(announce = ::ann)]
 pub trait Marked {
     fn f(&self) -> u8;
 }
@@ -18,62 +19,39 @@ pub trait Marked {
 ann::define_repeater!(crate::__repeater);
 use inner::Local;
 
-#[ann::announce(repeater = crate::__repeater, meta = info(1))]
+#[ann::announce(announce = ::ann, repeater = crate::__repeater, meta = info(1))]
 pub struct WithRepeater<T>(pub T, pub Local);
 
 pub trait Base {}
 
 /// A relative trait path is an error of type-leak in the table: the item gets a marker, which
 /// names the repeater only.
-#[ann::announce(repeater = crate::__repeater)]
+#[ann::announce(announce = ::ann, repeater = crate::__repeater)]
 pub struct WithError<T: Base> {
     pub a: T,
 }
 
-#[ann::announce(crate = ::ann, repeater = crate::__repeater)]
-pub struct WithErrorExplicit<T: Base> {
-    pub a: T,
-}
-
-#[ann::announce(mock = crate::Marked)]
+#[ann::announce(announce = ::ann, mock = crate::Marked)]
 pub trait MarkedMock {
-    fn f(&self) -> u8;
-}
-
-/// `crate = path` names the (renamed) dependency explicitly.
-#[ann::announce(crate = ::ann)]
-pub struct Explicit {
-    pub a: u8,
-}
-
-#[ann::announce(crate = ::ann)]
-pub trait ExplicitTrait {
     fn f(&self) -> u8;
 }
 
 /// With a derive of another trait, the item goes through the runner, which names the
 /// renamed dependency (`::ann::__private::__announce_runner`).
-#[ann::announce(crate = ::ann, meta = info(2))]
+#[ann::announce(announce = ::ann, meta = info(2))]
 #[derive(Debug)]
-pub struct ExplicitWithDerive {
+pub struct WithDerive {
     pub a: u8,
 }
 
-/// The same without `crate = ..`: the path is read from `Cargo.toml`.
-#[ann::announce(meta = info(3))]
-#[derive(Debug)]
-pub struct RenamedWithDerive {
-    pub a: u8,
-}
-
-/// The option wins over the name read from `Cargo.toml`: the `Announce` impl
-/// names this module's trait, not `ann::Announce`.
+/// The option is a path like any other: the `Announce` impl names this module's trait, not
+/// `ann::Announce`.
 pub mod spy {
     pub use ::ann::__private;
     pub trait Announce {}
 }
 
-#[ann::announce(crate = crate::spy)]
+#[ann::announce(announce = crate::spy)]
 pub struct ViaSpy;
 
 /// A check that owns an attribute: the query ends at `finish!`, which is reached
@@ -85,15 +63,9 @@ macro_rules! rename_check {
     (@announce_format "1" ($($args:tt)*), $($item:tt)*) => {};
 }
 
-#[ann::announce(rename_check)]
+#[ann::announce(announce = ::ann, rename_check)]
 pub struct WithCheck {
     #[renamed_attr(x)]
-    pub a: u8,
-}
-
-#[ann::announce(crate = ::ann, rename_check)]
-pub struct WithCheckExplicit {
-    #[renamed_attr]
     pub a: u8,
 }
 
@@ -102,8 +74,8 @@ pub struct WithCheckExplicit {
 /// `::ann::__private::__announce_splice!`.
 macro_rules! alias {
     ($n:ident, $t:ty) => {
-        #[::ann::announce]
-        #[::ann::announce(meta = info(4))]
+        #[::ann::announce(announce = ::ann)]
+        #[::ann::announce(announce = ::ann, meta = info(4))]
         pub type $n = &'static $t;
     };
 }

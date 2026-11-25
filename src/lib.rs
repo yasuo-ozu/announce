@@ -52,9 +52,11 @@
 /// - `macro_name = Ident`: the name of the trampoline. Default: the item's name. Set it
 ///   when a derive or attribute macro owns that name. The derive can then call the
 ///   trampoline with `announce::format::redirect`.
-/// - `crate = path`: the path to the `announce` crate in generated code. Default: read
-///   from the `Cargo.toml` of the crate being compiled, so a renamed dependency works.
-///   A proc-macro library whose users do not depend on `announce` must set it.
+/// - `announce = path`: the path to the `announce` crate in generated code. Default:
+///   `::announce`. A crate that renames the dependency (`ann = { package = "announce" }`
+///   in `Cargo.toml`, so `announce = ::ann`) must set it, and so must a proc-macro library
+///   that re-exports `announce` and whose users do not depend on it (`announce =
+///   ::my_lib::announce`). `Cargo.toml` is not read.
 /// - `meta = path(args)`: adds `path(args)` to `META`. It is never called. You can repeat
 ///   it. The bare names `mock`, `type_leak` and `attrs` are reserved: they are the elements
 ///   that announce writes in `META`. Write a path, such as `my_lib::mock`.
@@ -107,11 +109,11 @@
 ///   options into the runner.
 /// - **Merging.** Announce adds up the checks and `meta` entries, without duplicates.
 ///   `allow_primitive`, `allow_std_prelude` and `docs` are on if any announcement turns
-///   them on. `emit_item` is off if any announcement turns it off. `crate` is the first
+///   them on. `emit_item` is off if any announcement turns it off. `announce` is the first
 ///   announcement's, else the other's. `mock`, `repeater` and `layout` take the value that
 ///   is set. Two different values are an error. So are two different names of the
 ///   trampoline: one item has one trampoline.
-/// - **`crate = ..`** goes on the first announcement, the topmost `#[announce]`, because it
+/// - **`announce = ..`** goes on the first announcement, the topmost `#[announce]`, because it
 ///   writes the runner. A crate that reaches `announce` only through a re-export needs it
 ///   there, or on every announcement. On a later one alone, the path does not resolve
 ///   (E0433).

@@ -10,10 +10,10 @@
 //! # The runner
 //!
 //! ```text
-//! #[KRATE::__private::__announce_runner(
+//! #[ANNOUNCE::__private::__announce_runner(
 //!     __announce_format_version = "1",
 //!     __announce_owned(my_lib, other),
-//!     crate = KRATE, meta = a::b, my_lib::check
+//!     announce = ANNOUNCE, meta = a::b, my_lib::check
 //! )]
 //! ```
 //!
@@ -92,7 +92,7 @@
 //! given keeps its groups as long as it is passed on as a whole, but the runner takes the
 //! attributes out of the item and puts its own in, so it cannot just emit the tokens it read.
 //! It emits the call of a `macro_rules!` of the `announce` crate instead,
-//! `KRATE::__private::__announce_splice! { [ATTRIBUTES] ITEM }`, with the stream as it was given
+//! `ANNOUNCE::__private::__announce_splice! { [ATTRIBUTES] ITEM }`, with the stream as it was given
 //! as `ITEM`: the macro takes the attributes off `ITEM` and puts `ATTRIBUTES` in front, and
 //! a `macro_rules!` keeps the groups of what it matches as `tt`s. This is done only for an item
 //! that has such a group after its attributes and has all its attributes at the top level of the
@@ -129,7 +129,7 @@
 //!   ```text
 //!   const _: () = {
 //!       trait __AnnounceSentinel {}
-//!       impl __AnnounceSentinel for S where S: KRATE::Announce {}
+//!       impl __AnnounceSentinel for S where S: ANNOUNCE::Announce {}
 //!   };
 //!   ```
 //!
@@ -239,7 +239,7 @@ pub(crate) const RUNNER_FORMAT: &str = "1";
 pub(crate) const RUNNER: &str = "__announce_runner";
 
 /// The name of the `macro_rules!` of the `announce` crate that [`assemble`] calls to put the
-/// attributes in front of an item that is not iterated: `KRATE::__private::__announce_splice!`.
+/// attributes in front of an item that is not iterated: `ANNOUNCE::__private::__announce_splice!`.
 const SPLICE: &str = "__announce_splice";
 
 /// The entry of the arguments that holds the version.
@@ -631,10 +631,10 @@ enum Run {
 /// `&'static $t`) acts like parentheses, and does not survive being read and emitted by a proc
 /// macro: rustc gives the parser a group that it skips, and `&'static dyn A + B` is an error.
 /// The stream that the macro was given keeps its groups when it is passed on as a whole, so if
-/// `krate` is `Some` (the path of the `announce` crate; `None` where the tokens are not
+/// `announce` is `Some` (the path of the `announce` crate; `None` where the tokens are not
 /// emitted as items), the item has such a group, and its attributes are all at the top level
 /// of the stream ([`Outer::needs_splice`]), the result is
-/// `KRATE::__private::__announce_splice! { [ATTRIBUTES] ITEM }`: the macro takes the attributes
+/// `ANNOUNCE::__private::__announce_splice! { [ATTRIBUTES] ITEM }`: the macro takes the attributes
 /// off `ITEM`, which is the stream as it was given (`outer.original()`), and puts `ATTRIBUTES`
 /// (what is emitted otherwise) in front. Everything else is emitted as it always was.
 fn assemble(
@@ -643,7 +643,7 @@ fn assemble(
     moved: &[usize],
     owned: &OwnedAttrs,
     run: Run,
-    krate: Option<&syn::Path>,
+    announce: Option<&syn::Path>,
 ) -> TokenStream {
     let tokens = |k: usize| {
         let a = &outer.attrs[k];
@@ -694,14 +694,14 @@ fn assemble(
         out.extend(attr.clone());
         emit_moved(&mut out);
     }
-    match krate {
-        Some(krate) if outer.needs_splice() => {
+    match announce {
+        Some(announce) if outer.needs_splice() => {
             let splice = Ident::new(SPLICE, Span::call_site());
             let mut call = TokenStream::new();
             call.extend([TokenTree::Group(Group::new(Delimiter::Bracket, out))]);
             // The stream as a whole (`Extend<TokenStream>`), not its tokens: it is not iterated.
             call.extend([outer.original().clone()]);
-            let mut result = quote! { #krate::__private::#splice! };
+            let mut result = quote! { #announce::__private::#splice! };
             result.extend([TokenTree::Group(Group::new(Delimiter::Brace, call))]);
             result
         }
@@ -791,9 +791,9 @@ pub(crate) fn announce(
             opts: opts.clone(),
             sentinel,
         };
-        let krate = opts.krate();
+        let announce = opts.announce();
         let runner = Ident::new(RUNNER, Span::call_site());
-        let attr = quote! { #[#krate::__private::#runner(#args)] };
+        let attr = quote! { #[#announce::__private::#runner(#args)] };
         let mut out = mock_derive_errors(&outer, &derives);
         out.extend([assemble(
             &outer,
@@ -801,7 +801,7 @@ pub(crate) fn announce(
             &moved,
             owned,
             Run::New(attr),
-            Some(&krate),
+            Some(&announce),
         )]);
         if let (Some(sentinel), Some(cfgs)) = (sentinel, cfgs) {
             out.extend(sentinel.tokens(head, opts, &cfgs));
@@ -844,7 +844,7 @@ pub(crate) fn announce(
         &moved,
         &target.owned,
         Run::Replace(last, target.to_token_stream()),
-        Some(&target.opts.krate()),
+        Some(&target.opts.announce()),
     )]);
     out
 }
@@ -936,7 +936,7 @@ pub(crate) fn run(args: TokenStream, item: TokenStream) -> TokenStream {
             &[],
             &target.owned,
             Run::Replace(last, target.to_token_stream()),
-            Some(&target.opts.krate()),
+            Some(&target.opts.announce()),
         );
     }
     // Announcements that a macro below the runner has put on the item.
@@ -1052,14 +1052,14 @@ mod tests {
         let item = alias_with_fragment("#[b]");
         let head = scan::head(&item).unwrap();
         let out = announce(
-            &opts("crate = ::l::announce"),
+            &opts("announce = ::l::announce"),
             &head,
             item,
             &OwnedAttrs::new(),
         );
         let runner = "#[::l::announce::__private::__announce_runner(\
                       __announce_format_version=\"1\",__announce_sentinel=\"macro\",\
-                      crate=::l::announce)]";
+                      announce=::l::announce)]";
         assert_eq!(
             marked(&out),
             format!(
@@ -1071,7 +1071,7 @@ mod tests {
         let item = alias_with_fragment(&format!("#[b] {}", runner));
         let head = scan::head(&item).unwrap();
         let out = announce(
-            &opts("crate = ::l::announce, meta = m::x"),
+            &opts("announce = ::l::announce, meta = m::x"),
             &head,
             item,
             &OwnedAttrs::new(),
@@ -1080,7 +1080,7 @@ mod tests {
         assert!(
             out.starts_with(&format!("{}{{[#[b]#[::l::announce::__private::__announce_runner(", SPLICE_CALL))
                 && out.ends_with("]#[b]#[::l::announce::__private::__announce_runner(\
-                    __announce_format_version=\"1\",__announce_sentinel=\"macro\",crate=::l::announce)]\
+                    __announce_format_version=\"1\",__announce_sentinel=\"macro\",announce=::l::announce)]\
                     pubtypeN=&'static«dynA+B»;}"),
             "{}",
             out
@@ -1091,7 +1091,7 @@ mod tests {
     fn the_runner_that_merges_passes_the_item_through_the_splice_as_well() {
         // The runner of `run`, where another runner is there: it merges into the last one.
         let runner = "#[::l::announce::__private::__announce_runner(\
-                      __announce_format_version=\"1\",crate=::l::announce,meta=m::a)]";
+                      __announce_format_version=\"1\",announce=::l::announce,meta=m::a)]";
         let mut item = ts(&format!("#[b] {} pub type N = &'static", runner));
         item.extend([TokenTree::Group(Group::new(
             Delimiter::None,
@@ -1099,7 +1099,7 @@ mod tests {
         ))]);
         item.extend(ts(";"));
         let out = run(
-            ts("__announce_format_version = \"1\", crate = ::l::announce, meta = m::b"),
+            ts("__announce_format_version = \"1\", announce = ::l::announce, meta = m::b"),
             item,
         );
         let out = marked(&out);
@@ -1114,7 +1114,7 @@ mod tests {
         let item = ts("#[b] pub type N = &'static dyn A + B;");
         let head = scan::head(&item).unwrap();
         let out = marked(&announce(
-            &opts("crate = ::l::announce"),
+            &opts("announce = ::l::announce"),
             &head,
             item,
             &OwnedAttrs::new(),
@@ -1139,7 +1139,7 @@ mod tests {
         item.extend(ts("pub type N = u8;"));
         let head = scan::head(&item).unwrap();
         let out = marked(&announce(
-            &opts("crate = ::l::announce"),
+            &opts("announce = ::l::announce"),
             &head,
             item,
             &OwnedAttrs::new(),
@@ -1160,7 +1160,7 @@ mod tests {
         ))]);
         let head = scan::head(&whole).unwrap();
         let out = marked(&announce(
-            &opts("crate = ::l::announce"),
+            &opts("announce = ::l::announce"),
             &head,
             whole,
             &OwnedAttrs::new(),
@@ -1178,14 +1178,14 @@ mod tests {
     fn the_runner_is_put_last_with_the_version() {
         assert_eq!(
             made(
-                "crate = ::l::announce, meta = a::x",
+                "announce = ::l::announce, meta = a::x",
                 &[],
                 "#[b] #[c(1)] pub struct S(pub u8);"
             ),
             [
                 "#[b]#[c(1)]#[::l::announce::__private::__announce_runner(\
                  __announce_format_version=\"1\",__announce_sentinel=\"impl\",\
-                 crate=::l::announce,meta=a::x)]pubstructS(pubu8);",
+                 announce=::l::announce,meta=a::x)]pubstructS(pubu8);",
                 CHK
             ]
             .concat()
@@ -1198,7 +1198,7 @@ mod tests {
             "type S = u8;",
             "mod S {}",
         ] {
-            let out = made("crate = ::l::announce", &[], &format!("#[x] {}", item));
+            let out = made("announce = ::l::announce", &[], &format!("#[x] {}", item));
             assert!(
                 out.starts_with("#[x]#[::l::announce::__private::__announce_runner(")
                     && out.contains("__announce_format_version=\"1\""),
@@ -1211,8 +1211,8 @@ mod tests {
                 out
             );
         }
-        // No options: the version is all there is. The krate is read from Cargo.toml,
-        // which has `announce` in this crate's dev-dependency graph as `::announce`.
+        // No options: the version is all there is. The path of the `announce` crate is the default,
+        // `::announce`.
         let out = made("", &[], "#[x] struct S;");
         assert!(
             out.contains(
@@ -1227,14 +1227,14 @@ mod tests {
     fn the_names_that_checks_own_are_in_the_runner() {
         assert_eq!(
             made(
-                "crate = ::l::announce, a::check",
+                "announce = ::l::announce, a::check",
                 &["my_lib", "other"],
                 "#[x] pub struct S;"
             ),
             [
                 "#[x]#[::l::announce::__private::__announce_runner(__announce_format_version=\"1\",\
                  __announce_sentinel=\"impl\",__announce_owned(my_lib,other),\
-                 crate=::l::announce,a::check)]pubstructS;",
+                 announce=::l::announce,a::check)]pubstructS;",
                 CHK
             ]
             .concat()
@@ -1247,7 +1247,7 @@ mod tests {
         // owned ones come after the runner, in their order; the others stay.
         assert_eq!(
             made(
-                "crate = ::l::announce, a::check",
+                "announce = ::l::announce, a::check",
                 &["my_lib", "other"],
                 "#[my_lib(1)] #[doc = \"a\"] #[other] #[my_lib::y = 1] #[::my_lib] #[derive(Debug)] struct S;"
             ),
@@ -1255,7 +1255,7 @@ mod tests {
                 "#[doc=\"a\"]#[::my_lib]#[derive(Debug)]\
                  #[::l::announce::__private::__announce_runner(__announce_format_version=\"1\",\
                  __announce_sentinel=\"impl\",__announce_owned(my_lib,other),\
-                 crate=::l::announce,a::check)]\
+                 announce=::l::announce,a::check)]\
                  #[my_lib(1)]#[other]#[my_lib::y=1]structS;",
                 CHK
             ]
@@ -1265,14 +1265,14 @@ mod tests {
         // and so is one nested in another; one that has not is not.
         assert_eq!(
             made(
-                "crate = ::l::announce",
+                "announce = ::l::announce",
                 &["my_lib"],
                 "#[cfg_attr(a, my_lib(1))] #[cfg_attr(a, inline, cfg_attr(b, my_lib))] #[cfg_attr(a, inline)] #[cfg_attr(my_lib, inline)] struct S;"
             ),
             [
                 "#[cfg_attr(a,inline)]#[cfg_attr(my_lib,inline)]\
                  #[::l::announce::__private::__announce_runner(__announce_format_version=\"1\",\
-                 __announce_sentinel=\"impl\",__announce_owned(my_lib),crate=::l::announce)]\
+                 __announce_sentinel=\"impl\",__announce_owned(my_lib),announce=::l::announce)]\
                  #[cfg_attr(a,my_lib(1))]#[cfg_attr(a,inline,cfg_attr(b,my_lib))]structS;",
                 CHK
             ]
@@ -1281,7 +1281,7 @@ mod tests {
         // Merged into the runner: those that were there stay first, the new ones follow.
         assert_eq!(
             made(
-                "crate = ::l::announce, b::check",
+                "announce = ::l::announce, b::check",
                 &["other"],
                 &format!(
                     "#[other(2)] #[x] {} #[my_lib(1)] #[y] struct S;",
@@ -1289,7 +1289,7 @@ mod tests {
                 )
             ),
             "#[x]#[::l::announce::__private::__announce_runner(__announce_format_version=\"1\",\
-             __announce_owned(my_lib,other),crate=::l::announce,b::check)]\
+             __announce_owned(my_lib,other),announce=::l::announce,b::check)]\
              #[my_lib(1)]#[other(2)]#[y]structS;"
         );
     }
@@ -1304,11 +1304,11 @@ mod tests {
                 &["other"],
                 &format!(
                     "#[x] {} #[y] pub struct S(pub u8);",
-                    runner(&format!("{}, __announce_owned(my_lib), crate = ::l::announce, meta = a::x", V))
+                    runner(&format!("{}, __announce_owned(my_lib), announce = ::l::announce, meta = a::x", V))
                 )
             ),
             "#[x]#[::l::announce::__private::__announce_runner(__announce_format_version=\"1\",\
-             __announce_owned(my_lib,other),crate=::l::announce,meta=a::x,meta=b::x,c::check)]#[y]pubstructS(pubu8);"
+             __announce_owned(my_lib,other),announce=::l::announce,meta=a::x,meta=b::x,c::check)]#[y]pubstructS(pubu8);"
         );
         // Options that disagree are one error, with the item.
         let item = format!(
@@ -1330,7 +1330,7 @@ mod tests {
 
     #[test]
     fn an_item_with_inert_attributes_only_is_announced_at_once() {
-        let me = "crate = ::l::announce";
+        let me = "announce = ::l::announce";
         for item in [
             "pub struct S;",
             "/// d\n#[repr(C)] pub struct S;",
@@ -1350,7 +1350,7 @@ mod tests {
 
     #[test]
     fn an_item_with_an_attribute_that_may_expand_has_the_runner() {
-        let me = "crate = ::l::announce";
+        let me = "announce = ::l::announce";
         for item in [
             "/// d\n#[repr(C)] #[derive(Debug)] pub struct S;",
             "#[cfg_attr(a, derive(Debug))] pub struct S;",
@@ -1382,7 +1382,7 @@ mod tests {
         // trampoline is made, and the attribute is stripped from the item that is emitted.
         let state = |item: &str, owned: &str| {
             ts(&format!(
-                "@__announce_attrs [ ::l::announce::__private::finish! ] {{ [7u64; attr (crate=::l::announce,a::check) {{ {} }}] {} }}",
+                "@__announce_attrs [ ::l::announce::__private::finish! ] {{ [7u64; attr (announce=::l::announce,a::check) {{ {} }}] {} }}",
                 item, owned
             ))
         };
@@ -1397,7 +1397,7 @@ mod tests {
             out
         );
         assert!(
-            out.contains("[my_lib];crate=::l::announce,a::check)]"),
+            out.contains("[my_lib];announce=::l::announce,a::check)]"),
             "{}",
             out
         );
@@ -1437,7 +1437,7 @@ mod tests {
             "enum S { A }",
             "pub(crate) union S { a: u8 }",
         ] {
-            let out = made("crate = ::l::announce", &[], &format!("#[x] {}", item));
+            let out = made("announce = ::l::announce", &[], &format!("#[x] {}", item));
             assert!(out.contains("__announce_sentinel=\"impl\""), "{}", out);
             // After the item, a sibling.
             assert!(out.ends_with(CHK), "{}", out);
@@ -1461,7 +1461,7 @@ mod tests {
             ("macro_name = N", "trait S {}", "N"),
             ("macro_name = N, emit_item = false", "mod S {}", "N"),
         ] {
-            let opts = format!("crate = ::l::announce, {}", opts);
+            let opts = format!("announce = ::l::announce, {}", opts);
             let out = made(&opts, &[], &format!("#[x] {}", item));
             assert!(
                 out.contains("__announce_sentinel=\"macro\""),
@@ -1493,7 +1493,7 @@ mod tests {
     fn the_sentinel_has_the_cfgs_of_the_item() {
         // The item and its sentinel go away together.
         let out = made(
-            "crate = ::l::announce",
+            "announce = ::l::announce",
             &[],
             "#[cfg(a)] #[x] #[cfg(not(b))] struct S;",
         );
@@ -1502,7 +1502,7 @@ mod tests {
             "{}",
             out
         );
-        let out = made("crate = ::l::announce", &[], "#[cfg(a)] #[x] trait S {}");
+        let out = made("announce = ::l::announce", &[], "#[cfg(a)] #[x] trait S {}");
         assert!(
             out.ends_with("#[cfg(a)]S!{@announce_format\"1\"@__announce_exists}"),
             "{}",
@@ -1511,7 +1511,7 @@ mod tests {
         // A `cfg_attr` that is not about a `cfg` does not matter; one that can make a `cfg`
         // leaves the sentinel out, as it could not tell if the item is there.
         let out = made(
-            "crate = ::l::announce",
+            "announce = ::l::announce",
             &[],
             "#[cfg_attr(a, derive(Debug))] struct S;",
         );
@@ -1520,7 +1520,7 @@ mod tests {
             "#[cfg_attr(a, cfg(b))] #[x] struct S;",
             "#[x] #[cfg_attr(a, cfg_attr(b, cfg(c)))] trait S {}",
         ] {
-            let out = made("crate = ::l::announce", &[], item);
+            let out = made("announce = ::l::announce", &[], item);
             assert!(
                 out.contains("__announce_runner(__announce_format_version=\"1\"")
                     && !out.contains("__announce_sentinel")
@@ -1559,7 +1559,7 @@ mod tests {
         );
         assert!(!out.contains("__AnnounceSentinel"), "{}", out);
         // At once: no runner, no sentinel.
-        let out = attribute("crate = ::l::announce", "/// d\npub struct S;");
+        let out = attribute("announce = ::l::announce", "/// d\npub struct S;");
         assert!(
             !out.contains("__announce_sentinel") && !out.contains("__AnnounceSentinel"),
             "{}",
@@ -1785,8 +1785,8 @@ mod tests {
 
     #[test]
     fn several_runners_of_the_current_version_are_merged_into_the_last() {
-        let first = "#[::one::announce::__private::__announce_runner(__announce_format_version = \"1\", __announce_owned(a), crate = ::one::announce, meta = one::x)]";
-        let second = "#[::two::announce::__private::__announce_runner(__announce_format_version = \"1\", __announce_owned(b), crate = ::two::announce, meta = two::x)]";
+        let first = "#[::one::announce::__private::__announce_runner(__announce_format_version = \"1\", __announce_owned(a), announce = ::one::announce, meta = one::x)]";
+        let second = "#[::two::announce::__private::__announce_runner(__announce_format_version = \"1\", __announce_owned(b), announce = ::two::announce, meta = two::x)]";
         // From an announcement: the last is the target, the earlier is gone.
         let out = made(
             "meta = three::x",
@@ -1796,17 +1796,17 @@ mod tests {
         assert_eq!(
             out,
             "#[x]#[y]#[::two::announce::__private::__announce_runner(__announce_format_version=\"1\",\
-             __announce_owned(b,a,c),crate=::two::announce,meta=two::x,meta=one::x,meta=three::x)]structS;"
+             __announce_owned(b,a,c),announce=::two::announce,meta=two::x,meta=one::x,meta=three::x)]structS;"
         );
         // From the runner that expands: it goes into the last one, which runs next.
         let out = norm(&run(
-            ts("__announce_format_version = \"1\", crate = ::zero::announce, meta = zero::x"),
+            ts("__announce_format_version = \"1\", announce = ::zero::announce, meta = zero::x"),
             ts(&format!("#[x] {} {} struct S;", first, second)),
         ));
         assert_eq!(
             out,
             "#[x]#[::two::announce::__private::__announce_runner(__announce_format_version=\"1\",\
-             __announce_owned(b,a),crate=::two::announce,meta=two::x,meta=one::x,meta=zero::x)]structS;"
+             __announce_owned(b,a),announce=::two::announce,meta=two::x,meta=one::x,meta=zero::x)]structS;"
         );
         // Options that disagree are one error.
         let clash = "#[::two::announce::__private::__announce_runner(__announce_format_version = \"1\", macro_name = Other)]";
@@ -1824,7 +1824,7 @@ mod tests {
     fn the_runner_makes_the_trampoline_without_the_attributes_that_checks_own() {
         let out = norm(&run(
             ts(&format!(
-                "{}, __announce_owned(my_lib), crate = ::l::announce, a::check",
+                "{}, __announce_owned(my_lib), announce = ::l::announce, a::check",
                 V
             )),
             ts("#[doc = \"d\"] #[my_lib(1)] pub struct S { #[my_lib(2)] pub a: u8 }"),
@@ -1838,7 +1838,7 @@ mod tests {
         );
         assert!(
             out.contains("#[__announce(")
-                && out.contains("[my_lib];crate=::l::announce,a::check)]"),
+                && out.contains("[my_lib];announce=::l::announce,a::check)]"),
             "{}",
             out
         );
@@ -1851,7 +1851,7 @@ mod tests {
     fn an_announcement_below_the_runner_is_an_error_and_is_removed() {
         for late in ["#[::announce::announce(meta = l::x)]", "#[x::announce]"] {
             let out = norm(&run(
-                ts(&format!("{}, crate = ::l::announce", V)),
+                ts(&format!("{}, announce = ::l::announce", V)),
                 ts(&format!("#[x] {} {} pub struct S;", late, "#[y]")),
             ));
             assert!(
@@ -1903,7 +1903,7 @@ mod tests {
     fn the_runner_of_an_item_that_is_not_emitted_drops_it() {
         for opt in ["emit_item = false", "mock = a::B"] {
             let out = norm(&run(
-                ts(&format!("{}, crate = ::l::announce, {}", V, opt)),
+                ts(&format!("{}, announce = ::l::announce, {}", V, opt)),
                 ts("#[doc = \"d\"] pub struct S;"),
             ));
             assert!(
@@ -1939,7 +1939,7 @@ mod tests {
 
     #[test]
     fn a_mock_with_a_derive_is_an_error_and_the_derive_is_removed() {
-        let me = "crate = ::l::announce, mock = ::core::option::Option";
+        let me = "announce = ::l::announce, mock = ::core::option::Option";
         for item in [
             "#[derive(Clone)] pub struct M { a: u8 }",
             "#[derive(Clone)] pub enum M { A }",
@@ -1988,7 +1988,7 @@ mod tests {
     #[test]
     fn a_mock_is_an_error_for_each_derive() {
         let out = made(
-            "crate = ::l::announce, mock = a::B",
+            "announce = ::l::announce, mock = a::B",
             &[],
             "#[derive(Clone)] #[x] #[derive(Debug)] pub struct S;",
         );
@@ -2007,7 +2007,7 @@ mod tests {
             "#[cfg_attr(a, ::core::prelude::v1::derive(Clone))]",
         ] {
             let out = attribute(
-                "crate = ::l::announce, mock = a::B",
+                "announce = ::l::announce, mock = a::B",
                 &format!("{} pub struct S;", attr),
             );
             assert_eq!(
@@ -2034,7 +2034,7 @@ mod tests {
             "::core::prelude::rust_2024::derive",
         ] {
             let out = attribute(
-                "crate = ::l::announce, mock = a::B",
+                "announce = ::l::announce, mock = a::B",
                 &format!("#[{}(Clone)] pub struct S;", path),
             );
             assert_eq!(
@@ -2071,7 +2071,7 @@ mod tests {
             "#[other(derive(Clone))]",
         ] {
             let out = attribute(
-                "crate = ::l::announce, mock = a::B",
+                "announce = ::l::announce, mock = a::B",
                 &format!("{} pub struct S;", attr),
             );
             assert!(!out.contains("compile_error"), "{}: {}", attr, out);
@@ -2082,9 +2082,9 @@ mod tests {
     #[test]
     fn an_item_that_is_emitted_may_have_a_derive() {
         for me in [
-            "crate = ::l::announce",
-            "crate = ::l::announce, emit_item = false",
-            "crate = ::l::announce, meta = a::info",
+            "announce = ::l::announce",
+            "announce = ::l::announce, emit_item = false",
+            "announce = ::l::announce, meta = a::info",
         ] {
             for attr in [
                 "#[derive(Clone)]",
@@ -2102,7 +2102,7 @@ mod tests {
 
     #[test]
     fn a_mock_without_a_derive_is_not_changed() {
-        let me = "crate = ::l::announce, mock = a::B";
+        let me = "announce = ::l::announce, mock = a::B";
         for item in [
             "#[doc = \"d\"] pub struct S { a: u8 }",
             "#[x] #[repr(C)] pub struct S { a: u8 }",
@@ -2162,7 +2162,7 @@ mod tests {
             "#[::core::prelude::v1::derive(Clone)]",
         ] {
             let out = norm(&run(
-                ts(&format!("{}, crate = ::l::announce, mock = a::B", V)),
+                ts(&format!("{}, announce = ::l::announce, mock = a::B", V)),
                 ts(&format!("#[x] {} pub struct S;", derive)),
             ));
             assert_one_mock_derive_error(&out, 1);
@@ -2193,14 +2193,14 @@ mod tests {
         );
         // Without `mock`, the derive stays.
         let out = norm(&run(
-            ts(&format!("{}, crate = ::l::announce, meta = a::info", V)),
+            ts(&format!("{}, announce = ::l::announce, meta = a::info", V)),
             ts("#[x] #[derive(Clone)] pub struct S;"),
         ));
         assert!(!out.contains("compile_error"), "{}", out);
         assert!(out.contains("derive(Clone)"), "{}", out);
         // The error of a late announcement is there as well, and there are two.
         let out = norm(&run(
-            ts(&format!("{}, crate = ::l::announce, mock = a::B", V)),
+            ts(&format!("{}, announce = ::l::announce, mock = a::B", V)),
             ts("#[derive(Clone)] #[::announce::announce] pub struct S;"),
         ));
         assert!(
@@ -2260,7 +2260,7 @@ mod tests {
                 "derive" => rest,
                 "emit" => {
                     let mut out = ts(&format!(
-                        "#[::l::announce::announce(crate = ::l::announce, meta = m::{})]",
+                        "#[::l::announce::announce(announce = ::l::announce, meta = m::{})]",
                         args
                     ));
                     out.extend(rest);
@@ -2271,7 +2271,7 @@ mod tests {
                     let end = o.attrs_end();
                     let mut out: TokenStream = o.tts[..end].iter().cloned().collect();
                     out.extend(ts(&format!(
-                        "#[::l::announce::announce(crate = ::l::announce, meta = m::{})]",
+                        "#[::l::announce::announce(announce = ::l::announce, meta = m::{})]",
                         args
                     )));
                     out.extend(o.tts[end..].iter().cloned());
@@ -2284,7 +2284,7 @@ mod tests {
                         rest
                     } else {
                         let mut out = ts(&format!(
-                            "#[::l::announce::announce(crate = ::l::announce, meta = m::dup{n})] #[dup({m})]",
+                            "#[::l::announce::announce(announce = ::l::announce, meta = m::dup{n})] #[dup({m})]",
                             n = n,
                             m = n - 1
                         ));
@@ -2297,7 +2297,7 @@ mod tests {
         }
     }
 
-    const A: &str = "#[::l::announce::announce(crate = ::l::announce, meta = m::a)]";
+    const A: &str = "#[::l::announce::announce(announce = ::l::announce, meta = m::a)]";
     const B: &str = "#[::l::announce::announce(meta = m::b)]";
     const C: &str = "#[::l::announce::announce(meta = m::c)]";
 
@@ -2330,7 +2330,7 @@ mod tests {
             // no other attribute: at once
             (format!("{} struct S;", A), &["m::a"]),
             // not emitted: through the runner as well
-            (format!("{} {} struct S;", "#[::l::announce::announce(crate = ::l::announce, meta = m::a, emit_item = false)]", B), &["m::a", "m::b"]),
+            (format!("{} {} struct S;", "#[::l::announce::announce(announce = ::l::announce, meta = m::a, emit_item = false)]", B), &["m::a", "m::b"]),
             (format!("{} {} trait S {{}}", A, "#[::l::announce::announce(emit_item = false, meta = m::b)]"), &["m::a", "m::b"]),
         ];
         for (item, metas) in cases {

@@ -85,7 +85,7 @@ pub mod item_syntax {
     }
 
     items! {
-        #[announce::announce(crate = ::announce)]
+        #[announce::announce(announce = ::announce)]
         pub trait T {
             fn f(&self) -> ;
         }
@@ -106,6 +106,34 @@ pub mod removed_options {
 
     #[announce::announce(marker = false)]
     pub struct B;
+}
+
+// `crate = ..` is the old name of `announce = ..`: an error at the key that says so, not "unknown
+// announce option".
+#[subcrate(
+    ::announce,
+    should_error = "announce: `crate = ..` is renamed: write `announce = ..`",
+    should_spanned = "crate",
+    should_error = "aborting due to 1 previous error\n"
+)]
+pub mod crate_option_renamed {
+    #[announce::announce(crate = ::announce)]
+    pub struct S;
+}
+
+// The path to `announce` is `::announce` unless `announce = ..` says otherwise: `Cargo.toml` is not
+// read, so a crate that reaches `announce` under another name (a renamed dependency, here a library
+// that re-exports it) must write the path. Without it the generated code names a crate that is not
+// there. The cases that work, with the option, are those of `tests/renamed`.
+#[subcrate(
+    announce_test_machinery_lib = machinery_lib,
+    should_error = "cannot find `announce` in the list of imported crates",
+    should_spanned = "#[announce_test_machinery_lib::announce::announce]",
+    should_error = "aborting due to 2 previous errors\n"
+)]
+pub mod announce_under_another_name {
+    #[announce_test_machinery_lib::announce::announce]
+    pub struct S;
 }
 
 // An option given twice in one attribute is an error at the second key. The last value used to win
@@ -185,7 +213,7 @@ pub mod machinery_errors {
     pub trait Base {}
     pub struct Local;
 
-    #[tracked(crate = ::announce_test_machinery_lib::announce)]
+    #[tracked(announce = ::announce_test_machinery_lib::announce)]
     pub struct Bounded<T: Base> {
         pub t: T,
         pub l: Local,

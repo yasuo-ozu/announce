@@ -7,7 +7,7 @@ use announce_tests::machinery_lib;
 use subcrate::subcrate;
 use user_defs as lib;
 
-// No `announce` among the links: the macros and `crate = ..` name the re-export.
+// No `announce` among the links: the macros and `announce = ..` name the re-export.
 #[subcrate(machinery_lib)]
 pub mod user_defs {
     use machinery_lib::{pair, tracked};
@@ -32,8 +32,8 @@ pub mod user_defs {
     pair!(Left, Right);
 
     // The attribute of the `announce` crate, through the library's re-export: this crate has
-    // no `announce` dependency, so `crate = ..` names the re-export.
-    #[machinery_lib::announce::announce(crate = ::machinery_lib::announce, macro_name = PlainAnnounce)]
+    // no `announce` dependency, so `announce = ..` names the re-export.
+    #[machinery_lib::announce::announce(announce = ::machinery_lib::announce, macro_name = PlainAnnounce)]
     pub struct PlainStruct(pub u8);
 
     // A check that owns an attribute. The announcement removes it from the item it emits,
@@ -45,7 +45,7 @@ pub mod user_defs {
         pub y: i32,
     }
 
-    #[machinery_lib::announce::announce(crate = ::machinery_lib::announce, macro_name = OwnedPlainAnnounce, ::machinery_lib::owner)]
+    #[machinery_lib::announce::announce(announce = ::machinery_lib::announce, macro_name = OwnedPlainAnnounce, ::machinery_lib::owner)]
     pub struct OwnedPlain(#[field_attr(z)] pub u8);
 
     // Doc attributes: removed from the payload by default, `docs = true`
@@ -66,7 +66,7 @@ pub mod user_defs {
     }
 
     /// Doc of DocsPlain.
-    #[machinery_lib::announce::announce(crate = ::machinery_lib::announce, macro_name = DocsPlainAnnounce)]
+    #[machinery_lib::announce::announce(announce = ::machinery_lib::announce, macro_name = DocsPlainAnnounce)]
     pub struct DocsPlain {
         /// Doc of x.
         pub x: u8,
@@ -76,16 +76,16 @@ pub mod user_defs {
     // the item comes back with the runner, which holds the options, as its last attribute.
     // The other announcement expands next and merges its options into the runner. This crate
     // has no `announce` dependency, so the attribute names the library's re-export and the
-    // crate in `crate = ..`.
+    // crate in `announce = ..`.
     #[tracked(meta = test_lib::tracked)]
-    #[machinery_lib::announce::announce(crate = ::machinery_lib::announce, meta = test_lib::attr)]
+    #[machinery_lib::announce::announce(announce = ::machinery_lib::announce, meta = test_lib::attr)]
     pub struct MergedBelow {
         pub a: u8,
     }
 
     // Here the attribute expands first and puts the runner on the item; `tracked` then
     // announces as well, and its options are merged into the runner.
-    #[machinery_lib::announce::announce(crate = ::machinery_lib::announce, meta = test_lib::attr)]
+    #[machinery_lib::announce::announce(announce = ::machinery_lib::announce, meta = test_lib::attr)]
     #[tracked(meta = test_lib::tracked)]
     pub struct MergedAbove {
         pub a: u8,

@@ -29,7 +29,7 @@ pub(crate) fn capture_output(
     owned: &OwnedAttrs,
     sentinel: Option<sentinel::Sentinel>,
 ) -> TokenStream {
-    let krate = opts.krate();
+    let announce = opts.announce();
     let cap = Ident::new(
         &format!("__AnnounceCap_{}", tokens::hex(random)),
         Span::call_site(),
@@ -44,9 +44,9 @@ pub(crate) fn capture_output(
     });
     quote! {
         #(if emit_item) { #item }
-        #[derive(#krate::__private::Capture)]
+        #[derive(#announce::__private::Capture)]
         #[__announce(#random_lit; #sentinel_arg #owned_arg #attr)]
-        #[#krate::__private::remove]
+        #[#announce::__private::remove]
         #[allow(dead_code, non_camel_case_types)]
         enum #cap { V = { #item 0 } }
     }
@@ -282,7 +282,7 @@ mod tests {
     #[test]
     fn capture_arguments_read_the_owned_names() {
         let with: CaptureArgs =
-            syn::parse2(ts("5u64; [a, b]; crate = ::l::announce, c::check")).unwrap();
+            syn::parse2(ts("5u64; [a, b]; announce = ::l::announce, c::check")).unwrap();
         assert_eq!(with.random, 5);
         assert_eq!(
             with.owned
@@ -294,7 +294,7 @@ mod tests {
         );
         assert_eq!(
             norm(&with.opts.to_token_stream()),
-            "crate=::l::announce,c::check"
+            "announce=::l::announce,c::check"
         );
         let without: CaptureArgs = syn::parse2(ts("5u64; c::check")).unwrap();
         assert!(without.owned.is_empty());
@@ -303,13 +303,13 @@ mod tests {
 
     // ---- the capture dummy, read without a parse ----------------------------
 
-    const DUMMY_ARGS: &str = "7u64; crate = ::l::announce";
+    const DUMMY_ARGS: &str = "7u64; announce = ::l::announce";
 
     #[test]
     fn the_dummy_is_read_from_its_top_level_tokens() {
         let (args, item) =
             scan_dummy(derive_input(DUMMY_ARGS, "pub struct S { pub a: u8 }")).unwrap();
-        assert_eq!(norm(&args), "7u64;crate=::l::announce");
+        assert_eq!(norm(&args), "7u64;announce=::l::announce");
         assert_eq!(norm(&item.unwrap()), "pubstructS{puba:u8}");
         // An item that was `#[cfg]`'d out leaves the block with the `0` only.
         let (_, item) = scan_dummy(derive_input(DUMMY_ARGS, "")).unwrap();
@@ -331,7 +331,7 @@ mod tests {
     fn a_dummy_of_another_shape_is_read_with_syn() {
         // `pub`: the scan does not know it, `syn::DeriveInput` does.
         let input = ts(
-            "#[__announce(7u64; crate = ::l::announce)] pub enum Cap { V = { pub struct S; 0 } }",
+            "#[__announce(7u64; announce = ::l::announce)] pub enum Cap { V = { pub struct S; 0 } }",
         );
         assert!(scan_dummy(input.clone()).is_none());
         let d = read_dummy(input).unwrap();
@@ -358,7 +358,7 @@ mod tests {
     fn capture_keeps_the_real_item_next_to_its_error() {
         // With owned attributes the derive emits the item, so an error in the type
         // context is followed by the item (without the owned attributes and the cfgs).
-        let args = "7u64; [my_lib]; crate = ::l::announce";
+        let args = "7u64; [my_lib]; announce = ::l::announce";
         let out = norm(
             &capture(derive_input(
                 args,
@@ -379,7 +379,7 @@ mod tests {
     fn the_capture_arguments_read_the_sentinel() {
         use sentinel::Sentinel;
         let with: CaptureArgs =
-            syn::parse2(ts("5u64; sentinel_impl; [a]; crate = ::l::announce")).unwrap();
+            syn::parse2(ts("5u64; sentinel_impl; [a]; announce = ::l::announce")).unwrap();
         assert_eq!(with.sentinel, Some(Sentinel::Impl));
         assert_eq!(with.owned.names().len(), 1);
         let with: CaptureArgs = syn::parse2(ts("5u64; sentinel_macro; c::check")).unwrap();
@@ -408,7 +408,7 @@ mod tests {
     fn capture_leaves_what_the_sentinel_needs_next_to_its_error() {
         // The error is reported; the sentinel of the announcement is satisfied, so that it
         // does not add an error about the same item.
-        let args = "7u64; sentinel_impl; crate = ::l::announce";
+        let args = "7u64; sentinel_impl; announce = ::l::announce";
         for body in ["pub struct S { pub a: Local }", "pub struct S { pub a: }"] {
             let out = norm(&capture(derive_input(args, body)).unwrap());
             assert!(
@@ -424,7 +424,7 @@ mod tests {
                 out
             );
         }
-        let args = "7u64; sentinel_macro; crate = ::l::announce, macro_name = N";
+        let args = "7u64; sentinel_macro; announce = ::l::announce, macro_name = N";
         for body in [
             "pub trait S { fn f(&self) -> Local; }",
             "pub trait S { fn }",
@@ -454,7 +454,7 @@ mod tests {
             out
         );
         // The item is `cfg`'d out: nothing, as its sentinel.
-        let args = "7u64; sentinel_macro; crate = ::l::announce";
+        let args = "7u64; sentinel_macro; announce = ::l::announce";
         assert!(capture(derive_input(args, "")).unwrap().is_empty());
     }
 }

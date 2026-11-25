@@ -234,6 +234,16 @@
 - Breaking: an option that is given twice in one `#[announce(..)]` is an error at the second key
   (``announce: `macro_name` is given twice``). Before, the last value won silently:
   `emit_item = false, emit_item = true` emitted the item. `meta` and the checks may repeat.
+- Breaking: the option `crate = path` of `#[announce]` is `announce = path` (`Options::krate` and
+  `Options::krate()` are `Options::announce` and `Options::announce()`). `crate = ..` is an error at
+  the key (``announce: `crate = ..` is renamed: write `announce = ..` ``). The `Cargo.toml` of the
+  crate being compiled is no longer scanned for a renamed `announce` dependency, so without the
+  option the generated code names `::announce`. A crate that renames the dependency
+  (`ann = { package = "announce" }`), or a macro crate that re-exports `announce`, writes the path on
+  the topmost `#[announce]`. To migrate, `#[announce(crate = ::x::announce)]` becomes
+  `#[announce(announce = ::x::announce)]`, and an `#[announce]` that relied on the scan gets
+  `announce = ::ann`; it fails with E0433 ("cannot find `announce` in the list of imported crates")
+  until it has the option.
 - Reading the `type_leak(..)` META of an older announce: the error names what is missing
   (`context`, `referrer` or both), and a META of announce 0.2 gets an error that names announce
   (before, type-leak's "incompatible type-leak").

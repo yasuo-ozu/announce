@@ -30,7 +30,7 @@
 //!
 //!     // ... then announce it, with the options of `#[announce(..)]`.
 //!     let mut opts: announce::machinery::Options = syn::parse(attr).unwrap();
-//!     opts.krate = Some(syn::parse_quote!(::my_lib::announce));
+//!     opts.announce = Some(syn::parse_quote!(::my_lib::announce));
 //!     announce::machinery::announce(quote::ToTokens::to_token_stream(&opts), item).into()
 //! }
 //! ```
@@ -39,18 +39,18 @@
 //!
 //! The generated code names the `announce` crate: for the hidden derive and
 //! attribute that capture the item (`announce::__private`), and for the
-//! [`Announce`](crate::Announce) impl. That path is the `crate = ..` option
-//! ([`Options::krate()`]). Without the option it is read from the `Cargo.toml` of
-//! the crate being compiled, which is the crate that uses the library's macro. It
-//! is the name that crate gives to its `announce` dependency, or `::announce` if
-//! there is none.
+//! [`Announce`](crate::Announce) impl. That path is the `announce = ..` option
+//! ([`Options::announce()`]). Without the option it is `::announce`, which the crate
+//! that uses the library's macro reaches only if it depends on `announce` under that
+//! name: `Cargo.toml` is not read, so a renamed dependency is not found.
 //!
 //! So a library whose users do not depend on `announce` must pass the option, with
 //! a path that its users can reach. The library re-exports the crate
 //! (`#[doc(hidden)] pub use announce;`, next to the re-export of its macros), and
-//! the macro passes `crate = ::my_lib::announce`. If the users do depend on
-//! `announce`, nothing is needed. When the item has several announcements, the option
-//! counts on the first one to expand, or on every one (see [Several announcements on one
+//! the macro passes `announce = ::my_lib::announce`. If the users do depend on
+//! `announce` under that name, nothing is needed. When the item has several
+//! announcements, the option counts on the first one to expand, or on every one (see
+//! [Several announcements on one
 //! item](macro@crate::announce#several-announcements-on-one-item)).
 //!
 //! # Output
@@ -66,7 +66,7 @@
 //! use announce::machinery::announce;
 //! use proc_macro2::TokenStream;
 //!
-//! let attr: TokenStream = "crate = ::my_lib::announce, macro_name = Hello".parse().unwrap();
+//! let attr: TokenStream = "announce = ::my_lib::announce, macro_name = Hello".parse().unwrap();
 //! let item: TokenStream = "pub struct S { pub a: u8 }".parse().unwrap();
 //! let out = announce(attr, item).to_string();
 //! assert!(out.contains(":: my_lib :: announce :: __private :: Capture"));
@@ -92,7 +92,7 @@
 //! use announce::machinery::announce;
 //! use proc_macro2::TokenStream;
 //!
-//! let attr: TokenStream = "crate = ::my_lib::announce, meta = my_lib::info".parse().unwrap();
+//! let attr: TokenStream = "announce = ::my_lib::announce, meta = my_lib::info".parse().unwrap();
 //! let item: TokenStream = "#[derive(Debug)] pub struct S;".parse().unwrap();
 //! let out = announce(attr, item).to_string();
 //! assert!(out.contains("__private ::__announce_runner"));
@@ -109,7 +109,7 @@
 //! which attributes it owns (the protocol is in
 //! [`announce::check`][check]). The last element of the query's list is
 //! `<crate path>::__private::finish!`, a hidden macro of the `announce` crate. The
-//! path in `crate = ..` must reach it, which a library that re-exports `announce`
+//! path in `announce = ..` must reach it, which a library that re-exports `announce`
 //! does. `finish!` expands to the output above, without the attributes that the
 //! checks own. A library does not call it.
 //!
@@ -117,7 +117,7 @@
 //! use announce::machinery::announce;
 //! use proc_macro2::TokenStream;
 //!
-//! let attr: TokenStream = "crate = ::my_lib::announce, ::my_lib::check".parse().unwrap();
+//! let attr: TokenStream = "announce = ::my_lib::announce, ::my_lib::check".parse().unwrap();
 //! let item: TokenStream = "pub struct S { #[my_lib(skip)] pub a: u8 }".parse().unwrap();
 //! let out = announce(attr, item).to_string();
 //! assert!(out.starts_with(":: my_lib :: check ! { @ announce_format \"1\" @ __announce_attrs"));

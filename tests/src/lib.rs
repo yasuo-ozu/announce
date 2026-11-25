@@ -2554,7 +2554,7 @@ pub mod defs {
 
         /// Options that differ but do not conflict are all kept. Both announcements name the
         /// trampoline `Renamed` (it is one trampoline, so one name).
-        #[announce(crate = ::announce, macro_name = Renamed, allow_std_prelude = true, meta = merge::a)]
+        #[announce(announce = ::announce, macro_name = Renamed, allow_std_prelude = true, meta = merge::a)]
         #[::announce::announce(macro_name = Renamed, layout = single, docs = true, meta = merge::b)]
         pub struct DifferentOptions(pub String);
 
@@ -3019,11 +3019,11 @@ pub mod defs {
         pub use announce as __announce;
 
         /// A macro that defines announced items in the caller's crate, as a library would:
-        /// `crate = $crate::__announce` and a check path with `$crate`.
+        /// `announce = $crate::__announce` and a check path with `$crate`.
         #[macro_export]
         macro_rules! make_owned {
             ($name:ident) => {
-                #[$crate::owned::__announce::announce(crate = $crate::owned::__announce, $crate::plain_rules_check, $crate::rules_check, announce_test_derive::no_tuple)]
+                #[$crate::owned::__announce::announce(announce = $crate::owned::__announce, $crate::plain_rules_check, $crate::rules_check, announce_test_derive::no_tuple)]
                 pub struct $name {
                     #[rules(made)]
                     pub x: u8,
@@ -4954,7 +4954,7 @@ pub mod defs {
         pub struct ArrAbs(pub [u8; crate::audit3::N]);
     }
 
-    /// `crate = path`: an explicit path to the announce crate in generated code.
+    /// `announce = path`: an explicit path to the announce crate in generated code.
     pub mod crate_opt {
         use super::announce;
 
@@ -4966,17 +4966,17 @@ pub mod defs {
             pub trait Announce {}
         }
 
-        #[announce(crate = crate::crate_opt::spy)]
+        #[announce(announce = crate::crate_opt::spy)]
         pub struct ViaSpy {
             pub a: u8,
         }
 
-        #[announce(crate = crate::crate_opt::spy)]
+        #[announce(announce = crate::crate_opt::spy)]
         pub trait SpyTrait {
             fn f(&self) -> u8;
         }
 
-        #[announce(crate = ::announce)]
+        #[announce(announce = ::announce)]
         pub struct Explicit {
             pub a: u8,
         }
@@ -5282,7 +5282,7 @@ pub mod defs {
 
 // The proc-macro crate of a library that builds or rewrites items and announces them with
 // `announce::machinery` (machinery.rs, ui_errors.rs). Its users link `machinery_lib` only:
-// the macros pass `crate = ::machinery_lib::announce`.
+// the macros pass `announce = ::machinery_lib::announce`.
 #[subcrate(proc_macro, ::announce, ::syn, ::proc_macro2, ::template_quote)]
 pub mod machinery {
     use announce::machinery::{self, Options};
@@ -5302,7 +5302,7 @@ pub mod machinery {
             Ok(o) => o,
             Err(e) => return e.to_compile_error().into(),
         };
-        opts.krate.get_or_insert_with(facade);
+        opts.announce.get_or_insert_with(facade);
         let mut s: syn::ItemStruct = match syn::parse(item) {
             Ok(s) => s,
             Err(e) => return e.to_compile_error().into(),
@@ -5330,7 +5330,7 @@ pub mod machinery {
             Err(e) => return e.to_compile_error().into(),
         };
         let krate = facade();
-        let attr = |n: &syn::Ident| quote! { crate = #krate, meta = test_lib::pair(#n) };
+        let attr = |n: &syn::Ident| quote! { announce = #krate, meta = test_lib::pair(#n) };
         let mut out = TokenStream2::new();
         out.extend(machinery::announce(
             attr(&l),
@@ -5409,7 +5409,7 @@ pub mod ui_lib {
     #[macro_export]
     macro_rules! announced {
         ($item:item) => {
-            #[$crate::announce::announce(crate = $crate::announce)]
+            #[$crate::announce::announce(announce = $crate::announce)]
             $item
         };
     }

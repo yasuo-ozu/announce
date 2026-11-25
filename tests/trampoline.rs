@@ -648,7 +648,7 @@ macro_rules! announced {
 
 mod crate_opt {
     use announce_tests::defs::crate_opt as d;
-    // `crate = crate::crate_opt::spy`: the marker impl names the spy's `Announce`.
+    // `announce = crate::crate_opt::spy`: the marker impl names the spy's `Announce`.
     pub fn spy<T: ?Sized + d::spy::Announce>() {}
     pub fn real<T: ?Sized + announce_tests::defs::announce::Announce>() {}
     d::ViaSpy! { [d::ViaSpy!, capture!] }
@@ -662,7 +662,7 @@ fn crate_option_names_the_announce_crate() {
     // The default path (`::announce`) was not used for these items.
     assert!(!announced!(d::ViaSpy));
     assert!(!announced!(dyn d::SpyTrait));
-    // `crate = ::announce` is the same as the default.
+    // `announce = ::announce` is the same as the default.
     crate_opt::real::<d::Explicit>();
     assert!(announced!(d::Explicit));
     // The trampoline does not depend on the option.
