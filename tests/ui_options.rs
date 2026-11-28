@@ -5,8 +5,8 @@ use subcrate::subcrate;
 
 #[subcrate(
     ::announce,
-    should_error = "add `repeater = ..` to the `#[announce]`, or write these types with absolute paths: `u8`",
-    should_spanned = "NoPrim",
+    should_error = "announce: `u8` is relative to this crate, so it may not resolve where a callback copies the item: write it with an absolute path, or add `repeater = crate::__repeater` to the `#[announce]` (define the module with `announce::define_repeater!(crate::__repeater)`)",
+    should_spanned = "u8",
     should_error = "expected boolean literal",
     should_spanned = "yes",
     should_error = "aborting due to 2 previous errors\n"
@@ -190,11 +190,11 @@ pub mod reserved_meta_names {
     should_spanned = "fn",
     // The errors of type-leak and the relative types are errors at the definition through the
     // machinery too: in type-leak's own words at the user's tokens, and in announce's, at the
-    // name of the user's item.
+    // user's type.
     should_error = "use absolute path: 'Base'",
     should_spanned = "Base",
-    should_error = "add `repeater = ..` to the `#[announce]`, or write these types with absolute paths: `Local`",
-    should_spanned = "Bounded",
+    should_error = "announce: `Local` is relative to this crate, so it may not resolve where a callback copies the item: write it with an absolute path, or add `repeater = crate::__repeater` to the `#[announce]` (define the module with `announce::define_repeater!(crate::__repeater)`)",
+    should_spanned = "Local",
     should_error = "aborting due to 4 previous errors\n"
 )]
 pub mod machinery_errors {

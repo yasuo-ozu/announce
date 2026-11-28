@@ -110,25 +110,31 @@
   A definition with only such errors compiles. Without a `repeater` nothing is carried: every
   one of them is an error at the definition, in type-leak's own words and at its own tokens
   (`Self` in a type alias too, which takes no `repeater`), reported at once with announce's own
-  error below.
-- Breaking: `allow_std_prelude = true` accepts type-leak's prelude only (`Rules::prelude()`).
-  `TryFrom`, `TryInto` and `FromIterator` are no longer accepted bare, and a bare `Sized` bound
-  needs `allow_std_prelude = true` like the other prelude traits (`?Sized` needs nothing). 0.2
-  accepted them. Each is now an error of type-leak (`use absolute path: 'Sized'`, with
-  `::core::marker::Sized` to write instead): an error at the definition without a `repeater`,
-  and in the `referrer` of the META, for the consumer, with one (the definition compiles, and
-  `Entry::item_resolved()` reports it). Write the absolute path.
+  errors below.
+- Breaking: `allow_std_prelude = true` accepts type-leak's prelude (`Rules::prelude()`), and also
+  `TryFrom`, `TryInto` and `FromIterator`, which type-leak leaves out on purpose: they are in the
+  2021 prelude, so a copy in a crate of edition 2015 or 2018 cannot resolve them. 0.2 accepted
+  them, and announce keeps them. A bare `Sized` bound needs `allow_std_prelude = true` like the
+  other prelude traits (`?Sized` needs nothing). 0.2 accepted it. It is now an error of
+  type-leak (`use absolute path: 'Sized'`, with `::core::marker::Sized` to write instead): an
+  error at the definition without a `repeater`, and in the `referrer` of the META, for the
+  consumer, with one (the definition compiles, and `Entry::item_resolved()` reports it). Write
+  the absolute path.
 - Breaking: the errors at the definition are type-leak's own (the errors of the `Referrer`, as
   `Referrer::finish()` gives them), at its own tokens. With a `repeater` there are none: a const
   parameter of a type that is not a primitive (`const N: Size`) is no `EncodeError` of an entry
   without an impl any more, but an error of type-leak (`Reason::ConstWithoutSlot`) at each type
-  that uses the parameter, which travels in the table like the others. announce has one error of
+  that uses the parameter, which travels in the table like the others. announce has an error of
   its own: without a `repeater` (a type alias takes none), an item with types that need one gets
-  a single error, at its name, that lists them (``add `repeater = ..` to the `#[announce]`, or
-  write these types with absolute paths: `Local`, `Other` ``), reported with the errors of
-  type-leak. Before, there was one error at the first such type, which gave the number of them
-  (`(2 such types)`) and did not list them. A `Self` that no item declares (`type A = Self;`) is
-  no error of type-leak: rustc reports it where the alias is written.
+  one error at each such type (once for the same text), with the `announce:` prefix, the reason
+  and the hint to define a repeater (``announce: `Local` is relative to this crate, so it may not
+  resolve where a callback copies the item: write it with an absolute path, or add `repeater =
+  crate::__repeater` to the `#[announce]` (define the module with
+  `announce::define_repeater!(crate::__repeater)`)``; a type alias is told to write the type with
+  an absolute path), reported with the errors of type-leak. Before, there was one error at the
+  first such type, which gave the number of them (`(2 such types)`) and did not list them. A
+  `Self` that no item declares (`type A = Self;`) is no error of type-leak: rustc reports it
+  where the alias is written.
 - A `Self` next to an elided lifetime that a path hides is no error at a definition without a
   `repeater`: `T: Fn(Iter<u8>, Self) -> &u8` in an item with a lifetime parameter, which 0.2.0
   rejected (`use absolute path: 'Self'`). Callbacks copy `Self` as written, which compiles, and

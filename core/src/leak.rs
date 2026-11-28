@@ -20,8 +20,9 @@
 //!   error of type-leak that such a copy has is an error at the definition, in type-leak's own
 //!   words and at its own tokens; one that only a type written for `Self` makes is not. If the
 //!   item also has types that need a repeater (the entries: relative types, which resolve in the
-//!   item's module only), there is one error of announce's own at the name of the item that
-//!   lists them (a type alias takes no repeater). All of them are reported at once.
+//!   item's module only), there is one error of announce's own at each of those types, with the
+//!   hint to add a repeater (a type alias takes none, so its hint is to write the type with an
+//!   absolute path). All of them are reported at once.
 //!
 //! announce also emits type-leak's check of the primitive names ([`Referrer::assertions`]): the
 //! module of the definition must not shadow a primitive that a callback copies as written. It is
@@ -123,10 +124,16 @@ fn tidy(text: &str) -> String {
     text.replace(LEADING, "::")
 }
 
+/// The names of the 2021 prelude that `allow_std_prelude` allows, and that [`Rules::prelude`]
+/// leaves out on purpose: a copy in a crate of an older edition cannot resolve them.
+const LATER_PRELUDE: [&str; 3] = ["TryFrom", "TryInto", "FromIterator"];
+
 /// The rules of type-leak for `opts`: what a copy may write as written. `crate::` paths, and
 /// every absolute path (the same crate on both sides); primitives with `allow_primitive`; the
-/// prelude with `allow_std_prelude`. Besides the paths, two promises about what a copy relies on,
-/// which type-leak asks as [`Assumption`]s:
+/// prelude with `allow_std_prelude`, and with it `TryFrom`, `TryInto` and `FromIterator` too (the
+/// prelude of type-leak is that of every edition and leaves them out; they are in the 2021 prelude,
+/// so a copy in a crate of edition 2015 or 2018 cannot resolve them). Besides the paths, two
+/// promises about what a copy relies on, which type-leak asks as [`Assumption`]s:
 ///
 /// - [`Assumption::IsType`] ([`Rules::bare_types`]): a bare name in generic arguments (`Item` in
 ///   `T: AsRef<Item>`, `LEN` in `W<'_, LEN>`) is a type, not a const. Where type-leak cannot leak
@@ -146,7 +153,18 @@ pub(crate) fn rules(opts: &Options) -> impl Allow {
     if opts.allow_std_prelude {
         rules = rules.prelude();
     }
-    rules.or_if(|assumption: &Assumption| matches!(assumption, Assumption::NoLifetimes(_)))
+    let later_prelude = opts.allow_std_prelude;
+    rules.or_if(move |assumption: &Assumption| match assumption {
+        Assumption::NoLifetimes(_) => true,
+        Assumption::Resolves(path) => {
+            later_prelude
+                && path.leading_colon.is_none()
+                && (path.segments.first()).map_or(false, |seg| {
+                    LATER_PRELUDE.iter().any(|name| seg.ident == *name)
+                })
+        }
+        _ => false,
+    })
 }
 
 /// Runs type-leak over `item`, which [`table`] has found to be analysed. Gives the `Referrer` (the
@@ -174,20 +192,18 @@ fn intern(item: &Item, opts: &Options) -> (Referrer, ContextId) {
     (leaker.into_referrer(), context)
 }
 
-/// The types of the item that need a `repeater`, as the definer wrote them (the entries of the
-/// `Referrer`, each once, in order); `None` if there are none.
-fn types_needing_repeater(referrer: &Referrer) -> Option<Vec<String>> {
-    if referrer.is_empty() {
-        return None;
-    }
-    let mut names = Vec::<String>::new();
+/// The types of the item that need a `repeater` (the entries of the `Referrer`): one for each
+/// distinct text (as the definer wrote it, [`as_written`]), the first occurrence, in the order of
+/// the entries.
+fn types_needing_repeater(referrer: &Referrer) -> Vec<(String, &Type)> {
+    let mut found = Vec::<(String, &Type)>::new();
     for (_, ty, _) in referrer.iter() {
         let name = as_written(ty);
-        if !names.contains(&name) {
-            names.push(name);
+        if !found.iter().any(|(seen, _)| *seen == name) {
+            found.push((name, ty));
         }
     }
-    Some(names)
+    found
 }
 
 /// The tokens of `ty` as the definer reads them.
@@ -230,22 +246,36 @@ fn mock_self_error(referrer: &Referrer) -> Option<syn::Error> {
     error
 }
 
-/// The one error of announce at an item without a `repeater` that has types that need one, at the
-/// name of the item: what the definer can do, and the types.
-fn needs_repeater_error(item: &Item, names: &[String]) -> Result<syn::Error> {
-    let (ident, _) = crate::generate::ident_vis(item)?;
-    let fix = if matches!(item, Item::Type(_)) {
-        "a type alias takes no `repeater`: write these types with absolute paths"
-    } else {
-        "add `repeater = ..` to the `#[announce]`, or write these types with absolute paths"
-    };
-    let message = if names.is_empty() {
-        fix.to_string()
-    } else {
-        let list: Vec<String> = names.iter().map(|n| format!("`{}`", n)).collect();
-        format!("{}: {}", fix, list.join(", "))
-    };
-    Ok(syn::Error::new_spanned(ident, message))
+/// The errors of announce at an item without a `repeater` that has types that need one: one at
+/// each of `types`, with the reason and what the definer can do. A type alias takes no `repeater`,
+/// so it is told to write the type with an absolute path. `None` if `types` is empty.
+fn needs_repeater_error(item: &Item, types: &[(String, &Type)]) -> Option<syn::Error> {
+    let alias = matches!(item, Item::Type(_));
+    let mut error: Option<syn::Error> = None;
+    for (name, ty) in types {
+        let message = if alias {
+            format!(
+                "announce: `{}` is relative to this crate, so it may not resolve where a callback \
+                 copies the item, and a type alias takes no `repeater`: write it with an absolute \
+                 path",
+                name
+            )
+        } else {
+            format!(
+                "announce: `{}` is relative to this crate, so it may not resolve where a callback \
+                 copies the item: write it with an absolute path, or add `repeater = \
+                 crate::__repeater` to the `#[announce]` (define the module with \
+                 `announce::define_repeater!(crate::__repeater)`)",
+                name
+            )
+        };
+        let new = syn::Error::new_spanned(ty, message);
+        match &mut error {
+            Some(error) => error.combine(new),
+            None => error = Some(new),
+        }
+    }
+    error
 }
 
 /// Enforces `repeater` when it is needed, and builds the table, or reports why there is none. The
@@ -260,8 +290,8 @@ fn needs_repeater_error(item: &Item, names: &[String]) -> Result<syn::Error> {
 /// that a copy as written has are errors at the definition (those that `Entry::item_resolved`
 /// reports with a `repeater`: `Referrer::finish` after a visit of a copy with no type written for
 /// `Self`; with entries, all of them). If the item has types that need a repeater
-/// ([`types_needing_repeater`]) there is one more error, announce's own, at the name of the item:
-/// it lists the types. Both are reported at once, announce's first.
+/// ([`types_needing_repeater`]) there is one more error each, announce's own, at that type
+/// ([`needs_repeater_error`]). All are reported at once, announce's first.
 pub(crate) fn table(item: &Item, opts: &crate::options::Options, random: u64) -> Result<Outcome> {
     let repeater = opts.repeater.as_ref();
     // The path was checked when the options were parsed. `Options` can be built by hand too
@@ -293,9 +323,7 @@ pub(crate) fn table(item: &Item, opts: &crate::options::Options, random: u64) ->
     let projection = match repeater {
         Some(repeater) => Projection::new(repeater.clone(), random),
         None => {
-            let own = types_needing_repeater(&referrer)
-                .map(|names| needs_repeater_error(item, &names))
-                .transpose()?;
+            let own = needs_repeater_error(item, &types_needing_repeater(&referrer));
             // A callback gets no table and copies the item as written, `Self` too. Visit a copy
             // as `TypeLeak::resolve` does, with no type written for `Self`: `finish()` then
             // reports the errors of that copy, not those that only a type written for `Self`
@@ -407,7 +435,33 @@ mod tests {
     /// The types of `it` that need a repeater, as text; `None` if it has none.
     fn needing(it: TokenStream) -> Option<Vec<String>> {
         let (referrer, _) = intern(&item(it), &opts());
-        types_needing_repeater(&referrer)
+        let found = types_needing_repeater(&referrer);
+        if found.is_empty() {
+            None
+        } else {
+            Some(found.into_iter().map(|(name, _)| name).collect())
+        }
+    }
+
+    /// The error of announce for the relative type `ty` (as text) of a struct, enum, union or
+    /// trait without a `repeater`.
+    fn needs_repeater_text(ty: &str) -> String {
+        format!(
+            "announce: `{}` is relative to this crate, so it may not resolve where a callback \
+             copies the item: write it with an absolute path, or add `repeater = \
+             crate::__repeater` to the `#[announce]` (define the module with \
+             `announce::define_repeater!(crate::__repeater)`)",
+            ty
+        )
+    }
+
+    /// The same for a type alias, which takes no `repeater`.
+    fn alias_needs_repeater_text(ty: &str) -> String {
+        format!(
+            "announce: `{}` is relative to this crate, so it may not resolve where a callback \
+             copies the item, and a type alias takes no `repeater`: write it with an absolute path",
+            ty
+        )
     }
 
     /// `ty` is the one relative type of `it`: a type that needs a repeater without one, an entry
@@ -549,13 +603,8 @@ mod tests {
     }
 
     #[test]
-    fn a_type_alias_with_a_relative_type_has_an_error_that_lists_it() {
-        let text = |ty: &str| {
-            format!(
-                "a type alias takes no `repeater`: write these types with absolute paths: `{}`",
-                ty
-            )
-        };
+    fn a_type_alias_with_a_relative_type_has_an_error_at_the_type() {
+        let text = alias_needs_repeater_text;
         assert_eq!(
             errors_of_definition(quote! { type A = Local; }, &opts()),
             [text("Local")]
@@ -569,12 +618,13 @@ mod tests {
             errors_of_definition(quote! { type C = Vec<u8>; }, &opts()),
             [text("Vec<u8>")]
         );
+        // One error for each distinct type, in order.
         assert_eq!(
             errors_of_definition(
                 quote! { type D = Wrap<Local, Self, Other, Local>; },
                 &opts()
-            )[0],
-            text("Local`, `Other")
+            ),
+            [text("Local"), text("Other")]
         );
     }
 
@@ -657,6 +707,55 @@ mod tests {
     }
 
     #[test]
+    fn allow_std_prelude_allows_try_from_try_into_and_from_iterator() {
+        // type-leak's prelude leaves them out (the prelude of every edition); announce allows them
+        // with the option.
+        for (name, bound) in [
+            ("TryFrom", "TryFrom<u8>"),
+            ("TryInto", "TryInto<u8>"),
+            ("FromIterator", "FromIterator<u8>"),
+        ] {
+            let it = format!("pub trait X: {} {{}}", bound);
+            let it: TokenStream = it.parse().unwrap();
+            assert!(
+                errors_of_definition(it.clone(), &opts())
+                    .iter()
+                    .any(|e| e.contains(name)),
+                "{}: an error without the option",
+                name
+            );
+            assert!(clean(it.clone(), &prelude()), "{}: no error with it", name);
+            // As a bound of a parameter, too.
+            let it: TokenStream = format!("pub struct S<T: {}>(pub T);", bound)
+                .parse()
+                .unwrap();
+            assert!(!clean(it.clone(), &opts()), "{}", name);
+            assert!(clean(it, &prelude()), "{}", name);
+        }
+        // Only a bare name of the three: not a path that has them in the middle, and not another
+        // name of a later prelude.
+        for it in [
+            quote! { pub trait X: m::TryFrom<u8> {} },
+            quote! { pub trait X: Future {} },
+            quote! { pub trait X: IntoFuture {} },
+        ] {
+            assert!(!clean(it.clone(), &prelude()), "{}", it);
+        }
+        // An absolute path was fine before.
+        assert!(clean(
+            quote! { pub trait X: ::core::convert::TryFrom<u8> {} },
+            &opts()
+        ));
+    }
+
+    #[test]
+    fn future_is_still_an_error_with_allow_std_prelude() {
+        let it = quote! { pub trait X: Future {} };
+        assert!(!clean(it.clone(), &opts()));
+        assert!(!clean(it, &prelude()));
+    }
+
+    #[test]
     fn types_in_associated_const_defaults_are_carried() {
         // type-leak reads the default of an associated const (`check_values`), so its type is an
         // entry.
@@ -684,9 +783,7 @@ mod tests {
     }
 
     #[test]
-    fn relative_types_without_repeater_are_one_error_at_the_name_of_the_item() {
-        let fix = "add `repeater = ..` to the `#[announce]`, or write these types with absolute \
-                   paths";
+    fn relative_types_without_repeater_are_one_error_at_each_type() {
         for (it, ty) in [
             (quote! { pub struct S { pub a: Local } }, "Local"),
             // Tokens print with a space between them here (not in a proc macro).
@@ -697,24 +794,30 @@ mod tests {
         ] {
             assert_eq!(
                 errors_of_definition(it.clone(), &opts()),
-                [format!("{}: `{}`", fix, ty)],
+                [needs_repeater_text(ty)],
                 "{}",
                 it
             );
         }
+        // One error for each distinct type, in the order of the entries; the first occurrence.
         let it = quote! { struct S { a: Local, b: Other, c: Local, d: u8 } };
         assert_eq!(
             errors_of_definition(it, &opts()),
-            [format!("{}: `Local`, `Other`", fix)]
+            [needs_repeater_text("Local"), needs_repeater_text("Other")]
         );
-        // Should the list be empty, the sentence stands alone.
-        let e = needs_repeater_error(&item(quote! { struct S; }), &[]).unwrap();
-        assert_eq!(e.to_string(), fix);
-        let e = needs_repeater_error(&item(quote! { type A = u8; }), &[]).unwrap();
-        assert_eq!(
-            e.to_string(),
-            "a type alias takes no `repeater`: write these types with absolute paths"
-        );
+    }
+
+    #[test]
+    fn the_types_that_need_a_repeater_are_distinct_and_in_order() {
+        let it = item(quote! { struct S { a: Local, b: Other, c: Local } });
+        let (referrer, _) = intern(&it, &opts());
+        let found = types_needing_repeater(&referrer);
+        let texts: Vec<&str> = found.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(texts, ["Local", "Other"]);
+        // One error each; none where there is no type.
+        let error = needs_repeater_error(&it, &found).unwrap();
+        assert_eq!(error.into_iter().count(), 2);
+        assert!(needs_repeater_error(&it, &[]).is_none());
     }
 
     #[test]
@@ -810,22 +913,21 @@ mod tests {
     }
 
     #[test]
-    fn without_a_repeater_every_entry_is_listed_and_every_const_error_is_type_leaks() {
-        let fix = "add `repeater = ..` to the `#[announce]`, or write these types with absolute \
-                   paths";
-        // The entries of the `Referrer` are listed, each once and in order (also the one that
-        // names `Self`).
+    fn without_a_repeater_every_entry_has_an_error_and_every_const_error_is_type_leaks() {
+        let text = needs_repeater_text;
+        // Each entry of the `Referrer` has an error, once and in order (also the one that names
+        // `Self`).
         let it = quote! { struct S { a: inner::G<Self>, b: Local } };
         assert_eq!(
             errors_of_definition(it, &opts()),
-            [format!("{}: `inner::G<Self>`, `Local`", fix)]
+            [text("inner::G<Self>"), text("Local")]
         );
-        // A type that uses a const of a type that is no primitive is no entry: it is not in the
-        // list, and type-leak's error for it is reported at the definition.
+        // A type that uses a const of a type that is no primitive is no entry: it has no error of
+        // announce's, and type-leak's error for it is reported at the definition.
         let it = quote! { struct S<const N: crate::Idx> { a: Local<N>, b: Other } };
         let all = errors_of_definition(it, &opts());
         assert_eq!(all.len(), 2, "{:?}", all);
-        assert_eq!(all[0], format!("{}: `Other`", fix));
+        assert_eq!(all[0], text("Other"));
         assert!(
             all[1].starts_with("use absolute path: 'Local<N>'"),
             "{:?}",
@@ -956,14 +1058,13 @@ mod tests {
         let it = quote! { struct S { a: Wrap<Self> } };
         let impls = squash(&tabled(it.clone()).impls);
         assert!(impls.contains("forS{typeType=Wrap<Self>;}"), "{}", impls);
-        // A mock without a `repeater` has its own error, which lists the type: no new one.
+        // A mock without a `repeater` has its own error, at the type: no new one.
         let mock = Options {
             mock: Some(syn::parse_quote!(::core::option::Option)),
             ..opts()
         };
         let errors = errors_of_definition(it, &mock);
-        assert_eq!(errors.len(), 1, "{:?}", errors);
-        assert!(errors[0].contains("add `repeater = ..`"), "{:?}", errors);
+        assert_eq!(errors, [needs_repeater_text("Wrap<Self>")]);
     }
 
     #[test]
@@ -1053,7 +1154,7 @@ mod tests {
     }
 
     #[test]
-    fn the_error_of_announce_and_those_of_type_leak_are_reported_at_once_without_a_repeater() {
+    fn the_errors_of_announce_and_those_of_type_leak_are_reported_at_once_without_a_repeater() {
         // A relative type (announce's error) and a relative trait path (type-leak's error),
         // and a `'_` and a macro in an array length, in one item.
         let it = quote! {
@@ -1063,13 +1164,7 @@ mod tests {
         let all = errors_of_definition(it.clone(), &opts());
         assert_eq!(all.len(), 4, "{:?}", all);
         // announce's error comes first, then type-leak's errors in the order that it found them.
-        assert_eq!(
-            all[0],
-            "add `repeater = ..` to the `#[announce]`, or write these types with absolute paths: \
-             `Local`",
-            "{:?}",
-            all
-        );
+        assert_eq!(all[0], needs_repeater_text("Local"), "{:?}", all);
         assert!(all[1].starts_with("use absolute path: 'Base'"), "{:?}", all);
         assert!(
             all[2].starts_with("use absolute path: 'Wrap<'_>'"),
@@ -1082,12 +1177,7 @@ mod tests {
         let it = quote! { type A = Wrap<Local, Self>; };
         let all = errors_of_definition(it.clone(), &opts());
         assert_eq!(all.len(), 1, "{:?}", all);
-        assert_eq!(
-            all[0],
-            "a type alias takes no `repeater`: write these types with absolute paths: `Local`",
-            "{:?}",
-            all
-        );
+        assert_eq!(all[0], alias_needs_repeater_text("Local"), "{:?}", all);
     }
 
     #[test]

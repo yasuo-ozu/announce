@@ -1,7 +1,7 @@
 //! UI tests: names that do not resolve outside the module of the item, and what a `repeater`
-//! cannot carry. Without a `repeater` nothing is carried: an item with types that need one has a
-//! single error of announce's at its name that lists them, and every error of type-leak is an
-//! error at the definition, in type-leak's own words (`leak_definition_errors`). With a `repeater`
+//! cannot carry. Without a `repeater` nothing is carried: an item with types that need one has an
+//! error of announce's at each of those types, and every error of type-leak is an error at the
+//! definition, in type-leak's own words (`leak_definition_errors`). With a `repeater`
 //! the errors of type-leak are not the definition's: it compiles, and the consumer that applies the
 //! table reports them (`leak_at_the_consumer`). A const generic of a type that is not a primitive
 //! is one of them: the type that uses it is no entry (`leak_errors`, `leak_unsupported`,
@@ -11,8 +11,8 @@
 
 use subcrate::subcrate;
 
-// An item without a `repeater` that has relative types has one error, at its name, that lists
-// them all; the item is still emitted. A type alias takes no `repeater`, and says so. The errors of
+// An item without a `repeater` that has relative types has one error at each of them (once for
+// the same text); the item is still emitted. A type alias takes no `repeater`, and says so. The errors of
 // type-leak (a trait path, a value path, a type that type-leak cannot leak) are reported at the
 // definition too when there is no `repeater` (`leak_definition_errors`), and carried to the
 // callback with one (`leak_at_the_consumer`).
@@ -20,19 +20,16 @@ use subcrate::subcrate;
     ::announce,
     announce_test_derive = derive,
     announce_test_ui_lib = ui_lib,
-    should_error = "add `repeater = ..` to the `#[announce]`, or write these types with absolute paths: `UiLocal`",
-    should_spanned = "Plain",
-    should_spanned = "Runner",
-    should_spanned = "Twice",
-    should_spanned = "Checked",
-    should_spanned = "FromLibrary",
-    // Both types of `Sub`, in one error at its name.
-    should_error = "add `repeater = ..` to the `#[announce]`, or write these types with absolute paths: `UiLocal`, `[u8; LEN]`",
-    should_spanned = "Sub",
-    should_error = "a type alias takes no `repeater`: write these types with absolute paths: `Option<(UiArr<{ LEN }>, T)>`",
-    should_spanned = "Alias",
-    // `Plain`, `Runner`, `Twice`, `Checked`, `Sub`, `FromLibrary` and `Alias`, one each.
-    should_error = "aborting due to 7 previous errors\n"
+    should_error = "announce: `UiLocal` is relative to this crate, so it may not resolve where a callback copies the item: write it with an absolute path, or add `repeater = crate::__repeater` to the `#[announce]` (define the module with `announce::define_repeater!(crate::__repeater)`)",
+    should_spanned = "UiLocal",
+    // Both types of `Sub`, one error each: `UiLocal` and `[u8; LEN]`.
+    should_error = "announce: `[u8; LEN]` is relative to this crate, so it may not resolve where a callback copies the item: write it with an absolute path, or add `repeater = crate::__repeater` to the `#[announce]` (define the module with `announce::define_repeater!(crate::__repeater)`)",
+    should_spanned = "[u8; LEN]",
+    should_error = "announce: `Option<(UiArr<{ LEN }>, T)>` is relative to this crate, so it may not resolve where a callback copies the item, and a type alias takes no `repeater`: write it with an absolute path",
+    should_spanned = "Option<(UiArr<{ LEN }>, T)>",
+    // `UiLocal` of `Plain`, `Runner`, `Twice`, `Checked`, `Sub` and `FromLibrary`, `[u8; LEN]` of
+    // `Sub`, and the right-hand side of `Alias`.
+    should_error = "aborting due to 8 previous errors\n"
 )]
 pub mod leak_errors {
     #[macro_export]
@@ -85,7 +82,7 @@ pub mod leak_errors {
             pub a: UiLocal,
         }
 
-        // The relative types, in one error: an array length makes the type relative.
+        // Two relative types, an error each: an array length makes the type relative.
         #[announce::announce]
         pub trait Sub {
             fn f(&self, b: UiLocal, c: [u8; LEN]);
@@ -108,7 +105,7 @@ pub mod leak_errors {
         #[announce::announce(repeater = crate::__repeater)]
         pub struct ConstTy<const N: UiIdx>(pub UiArr<N>);
 
-        // A macro of a library announces the user's item: the error is at the user's name.
+        // A macro of a library announces the user's item: the error is at the user's type.
         announce_test_ui_lib::announced! {
             pub struct FromLibrary {
                 pub a: UiLocal,
@@ -393,15 +390,15 @@ pub mod leak_at_the_consumer {
 }
 
 // Without a `repeater` nothing is carried: every error of type-leak is an error at the definition,
-// in type-leak's own words and at its own tokens, and so is announce's own error (the relative
-// types, listed in one error at the name of the item), all of an item at once. The same items with
-// a `repeater` compile (`Carries*`), and the errors go to the callback (`leak_at_the_consumer`).
+// in type-leak's own words and at its own tokens, and so is announce's own error (one at each
+// relative type), all of an item at once. The same items with a `repeater` compile (`Carries*`),
+// and the errors go to the callback (`leak_at_the_consumer`).
 #[subcrate(
     ::announce,
     should_error = "use absolute path: 'UiBase'",
     should_spanned = "UiBase",
-    should_error = "add `repeater = ..` to the `#[announce]`, or write these types with absolute paths: `UiLocal`",
-    should_spanned = "Mixed",
+    should_error = "announce: `UiLocal` is relative to this crate, so it may not resolve where a callback copies the item: write it with an absolute path, or add `repeater = crate::__repeater` to the `#[announce]` (define the module with `announce::define_repeater!(crate::__repeater)`)",
+    should_spanned = "UiLocal",
     should_error = "use absolute path: 'UiWrap<'_>'",
     should_spanned = "UiWrap<'_>",
     should_error = "use absolute path: 'LEN'",
@@ -428,7 +425,7 @@ pub mod leak_definition_errors {
         #[announce::announce]
         pub struct OnlyTrait<T: UiBase>(pub T);
 
-        // A relative type (announce's, at the name) and two errors of type-leak: all at once.
+        // A relative type (announce's, at the type) and two errors of type-leak: all at once.
         #[announce::announce]
         pub trait Mixed: UiBase {
             fn f(&self, a: UiLocal, b: UiWrap<'_>);
@@ -498,12 +495,12 @@ pub mod leak_unsupported {
 
 #[subcrate(
     ::announce,
-    should_error = "add `repeater = ..` to the `#[announce]`, or write these types with absolute paths: `Local`",
-    should_spanned = "NeedsRepeater",
-    should_error = "a type alias takes no `repeater`: write these types with absolute paths: `Option<Local>`",
-    should_spanned = "Rel",
-    should_error = "a type alias takes no `repeater`: write these types with absolute paths: `Vec<u8>`",
-    should_spanned = "Prelude",
+    should_error = "announce: `Local` is relative to this crate, so it may not resolve where a callback copies the item: write it with an absolute path, or add `repeater = crate::__repeater` to the `#[announce]` (define the module with `announce::define_repeater!(crate::__repeater)`)",
+    should_spanned = "Local",
+    should_error = "announce: `Option<Local>` is relative to this crate, so it may not resolve where a callback copies the item, and a type alias takes no `repeater`: write it with an absolute path",
+    should_spanned = "Option<Local>",
+    should_error = "announce: `Vec<u8>` is relative to this crate, so it may not resolve where a callback copies the item, and a type alias takes no `repeater`: write it with an absolute path",
+    should_spanned = "Vec<u8>",
     should_error = "aborting due to 3 previous errors\n"
 )]
 pub mod repeater_required {
@@ -647,8 +644,8 @@ pub mod mock_self {
     ::announce,
     should_error = "`repeater` must be a module of this crate defined by define_repeater!",
     should_spanned = "::core::marker::PhantomData",
-    should_error = "add `repeater = ..` to the `#[announce]`, or write these types with absolute paths: `[u8; N]`",
-    should_spanned = "RelLen",
+    should_error = "announce: `[u8; N]` is relative to this crate, so it may not resolve where a callback copies the item: write it with an absolute path, or add `repeater = crate::__repeater` to the `#[announce]` (define the module with `announce::define_repeater!(crate::__repeater)`)",
+    should_spanned = "[u8; N]",
     // `NonLocal` is still emitted after the error in its options, so the import is used.
     should_error = "aborting due to 2 previous errors\n"
 )]
@@ -670,13 +667,13 @@ pub mod audit3_errors {
 
 // A std prelude name around `Self::Out`. The names of the prelude are relative
 // paths here, so `Option<Self::Out>` is a relative type that names `Self`: without a repeater
-// the item needs one (the error is at its name), with one it is carried (its impl is for any
+// the item needs one (the error is at the type), with one it is carried (its impl is for any
 // implementor of the trait). The ways out are to accept prelude names, or to write the absolute
 // path.
 #[subcrate(
     ::announce,
-    should_error = "add `repeater = ..` to the `#[announce]`, or write these types with absolute paths: `Option<Self::Out>`",
-    should_spanned = "Plain",
+    should_error = "announce: `Option<Self::Out>` is relative to this crate, so it may not resolve where a callback copies the item: write it with an absolute path, or add `repeater = crate::__repeater` to the `#[announce]` (define the module with `announce::define_repeater!(crate::__repeater)`)",
+    should_spanned = "Option<Self::Out>",
     // Only `Plain`.
     should_error = "aborting due to 1 previous error\n"
 )]

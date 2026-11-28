@@ -139,8 +139,8 @@ pub mod owned_bad {
 #[subcrate(
     ::announce,
     announce_test_derive = derive,
-    should_error = "add `repeater = ..` to the `#[announce]`, or write these types with absolute paths: `Local`",
-    should_spanned = "S",
+    should_error = "announce: `Local` is relative to this crate, so it may not resolve where a callback copies the item: write it with an absolute path, or add `repeater = crate::__repeater` to the `#[announce]` (define the module with `announce::define_repeater!(crate::__repeater)`)",
+    should_spanned = "Local",
     should_error = "aborting due to 1 previous error\n"
 )]
 pub mod owned_error_keeps_item {

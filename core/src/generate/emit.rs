@@ -440,6 +440,17 @@ mod tests {
         }
     }
 
+    /// The error of announce for a relative type without a `repeater`.
+    fn needs_repeater(ty: &str) -> String {
+        format!(
+            "announce: `{}` is relative to this crate, so it may not resolve where a callback \
+             copies the item: write it with an absolute path, or add `repeater = \
+             crate::__repeater` to the `#[announce]` (define the module with \
+             `announce::define_repeater!(crate::__repeater)`)",
+            ty
+        )
+    }
+
     #[test]
     fn a_failure_is_an_error_at_the_definition() {
         let attempt = |opts: &str, item: TokenStream| {
@@ -455,13 +466,7 @@ mod tests {
             .into_iter()
             .map(|e| e.to_string())
             .collect();
-        assert_eq!(
-            errors,
-            [
-                "add `repeater = ..` to the `#[announce]`, or write these types with absolute \
-                 paths: `Local`, `Other`"
-            ]
-        );
+        assert_eq!(errors, [needs_repeater("Local"), needs_repeater("Other")]);
         // The errors of type-leak are errors here too without a `repeater` (nothing is carried),
         // together with announce's own: a relative trait path, and a relative type.
         let item = quote! { pub struct S<T: Base> { pub a: Local, pub t: T } };
@@ -472,13 +477,7 @@ mod tests {
             .map(|e| e.to_string())
             .collect();
         assert_eq!(errors.len(), 2, "{:?}", errors);
-        assert_eq!(
-            errors[0],
-            "add `repeater = ..` to the `#[announce]`, or write these types with absolute paths: \
-             `Local`",
-            "{:?}",
-            errors
-        );
+        assert_eq!(errors[0], needs_repeater("Local"), "{:?}", errors);
         assert!(
             errors[1].starts_with("use absolute path: 'Base'"),
             "{:?}",
