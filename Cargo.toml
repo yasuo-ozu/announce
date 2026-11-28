@@ -32,9 +32,9 @@ all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
 [dependencies]
-announce-macros = { path = "announce-macros", version = "=0.2.0" }
+announce-macros = { path = "macros", version = "=0.2.0" }
 # Optional: `announce-macros` depends on it anyway, but only for the host.
-announce-core = { path = "announce-core", version = "=0.2.0", optional = true }
+announce-core = { path = "core", version = "=0.2.0", optional = true }
 # The same version as announce-core's, so both are one crate in the graph.
 type-leak = { version = "0.10.0", optional = true }
 
@@ -47,9 +47,9 @@ template-quote = "0.4"
 [workspace]
 # The root package `announce` is a member implicitly.
 members = [
-    "announce-core",
-    "announce-macros",
-    "announce-std",
+    "core",
+    "macros",
+    "std",
     "tests",
     "tests/renamed",
 ]
@@ -58,9 +58,9 @@ members = [
 # covering the whole workspace, as `--workspace` does.
 default-members = [
     ".",
-    "announce-core",
-    "announce-macros",
-    "announce-std",
+    "core",
+    "macros",
+    "std",
     "tests",
     "tests/renamed",
 ]

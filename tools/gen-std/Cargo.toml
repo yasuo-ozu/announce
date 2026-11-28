@@ -3,7 +3,7 @@ name = "gen-std"
 version = "0.0.0"
 edition = "2021"
 publish = false
-description = "Reads the rust-src of a toolchain and writes announce-std/std-traits.txt"
+description = "Reads the rust-src of a toolchain and writes std/std-traits.txt"
 
 [dependencies]
 proc-macro2 = "1"

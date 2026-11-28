@@ -192,7 +192,7 @@ pub fn generate(data: &str, minor: u32) -> String {
     let mut out = String::new();
     let _ = writeln!(
         out,
-        "// Made by announce-std/build.rs from std-traits.txt for rustc 1.{}.\n",
+        "// Made by std/build.rs from std-traits.txt for rustc 1.{}.\n",
         minor
     );
     for module in modules {

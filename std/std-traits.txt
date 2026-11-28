@@ -2,8 +2,8 @@
 # Read from the rust-src of rustc 1.99.1 (58cf8f9c3 2026-10-13) by tools/gen-std.
 # Do not edit by hand: run
 #   cargo run --manifest-path tools/gen-std/Cargo.toml --target-dir target/gen-std
-# announce-std/build.rs keeps the records and items that the compiling rustc has,
-# and writes the mocks. The format is described in announce-std/build.rs.
+# std/build.rs keeps the records and items that the compiling rustc has,
+# and writes the mocks. The format is described in std/build.rs.
 
 glob-since 1.94
 

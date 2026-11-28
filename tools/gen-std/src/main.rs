@@ -1,4 +1,4 @@
-//! Writes `announce-std/std-traits.txt`: the signatures of the std traits that
+//! Writes `std/std-traits.txt`: the signatures of the std traits that
 //! announce-std mocks, read from the rust-src of a toolchain.
 //!
 //! ```text
@@ -9,11 +9,11 @@
 //! ```
 //!
 //! Options: `--sysroot DIR` (default: `rustc +stable --print sysroot`), `--out FILE`
-//! (default: `announce-std/std-traits.txt` of this repository).
+//! (default: `std/std-traits.txt` of this repository).
 //!
 //! `--target-dir target/gen-std` keeps the build under the repository's ignored `target/`.
 //!
-//! `announce-std/build.rs` makes the mocks from the file, for the compiling rustc.
+//! `std/build.rs` makes the mocks from the file, for the compiling rustc.
 //! The lists of what to mock are in `config.rs`; everything else about an item (its
 //! signature, whether it is provided, since which version it is stable) is read from
 //! std. An item that is unstable or missing in std is an error.
@@ -69,7 +69,7 @@ fn repo_root() -> PathBuf {
 fn parse_args() -> Res<Args> {
     let mut args = Args {
         sysroot: None,
-        out: repo_root().join("announce-std").join("std-traits.txt"),
+        out: repo_root().join("std").join("std-traits.txt"),
         check: false,
     };
     let mut it = std::env::args().skip(1);
@@ -83,7 +83,7 @@ fn parse_args() -> Res<Args> {
             "-h" | "--help" => {
                 println!(
                     "usage: gen-std [--sysroot DIR] [--out FILE] [--check]\n\
-                     Writes announce-std/std-traits.txt from the rust-src of a toolchain\n\
+                     Writes std/std-traits.txt from the rust-src of a toolchain\n\
                      (default: the stable one). --check compares instead and exits 1 on a difference."
                 );
                 process::exit(0);
