@@ -510,14 +510,6 @@ pub use announce_macros::signature_only;
 /// A consumer can require `T: Announce` next to a trampoline call. That gives a
 /// clear error when the callee was not announced.
 #[cfg_attr(
-    feature = "proc-macro-api",
-    doc = "[`check::check_type`] and [`check::check_trait`] write that bound."
-)]
-#[cfg_attr(
-    not(feature = "proc-macro-api"),
-    doc = "`announce::check::check_type` and `announce::check::check_trait` write that bound. They need the feature `proc-macro-api`."
-)]
-#[cfg_attr(
     announce_diagnostic,
     diagnostic::on_unimplemented(
         message = "`{Self}` is not announced: its definition has no `#[announce]`",

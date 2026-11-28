@@ -69,16 +69,17 @@ pub mod check_rules_no_answer {
 
 #[subcrate(
     ::announce,
-    announce_test_derive = derive,
     should_error = "`Plain` is not announced",
     should_spanned = "Plain",
     should_spanned = "pub struct Plain",
-    should_spanned = "announce_test_derive::check_marker!(Plain)",
     should_error = "aborting due to 1 previous error\n"
 )]
 pub mod not_announced {
     pub struct Plain;
-    announce_test_derive::check_marker!(Plain);
+    fn announced<T: ?Sized + ::announce::Announce>() {}
+    const _: () = {
+        let _ = announced::<Plain>;
+    };
 }
 
 // A check that owns `my_lib` sees the attributes and can reject them where the

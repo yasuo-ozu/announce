@@ -141,8 +141,6 @@
 //!   version, and [`Input::format`] is the version that a call has.
 //! - **Transform and check.** Running a transformer and running a check are in their own modules,
 //!   [`announce::transform`](crate::transform) and [`announce::check`](crate::check).
-//!   [`check_type`](crate::check::check_type) and [`check_trait`](crate::check::check_trait)
-//!   there write the `announce::Announce` bound for a consumer.
 //!
 //! # The format prefix
 //!

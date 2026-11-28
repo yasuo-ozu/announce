@@ -20,9 +20,6 @@
 //! - [`OwnedAttrs`](crate::format::OwnedAttrs), in [`announce::format`](crate::format), is a set
 //!   of owned attribute names. It finds and removes these attributes in an item. Its docs say
 //!   what a name matches.
-//! - [`check_type`] and [`check_trait`] have another job. A macro that calls a trampoline (the
-//!   `macro_rules!` that `#[announce]` emits) puts the bound `announce::Announce` that they write
-//!   next to the call. If the called item was not announced, rustc then gives a clear error.
 //!
 //! # Writing a check
 //!
@@ -147,11 +144,9 @@
 //! [calling]: https://docs.rs/announce/latest/announce/attr.announce.html#calling-a-trampoline
 
 // `finish` is `pub(crate)`, not private: the hidden root re-exports `finish` and `try_finish`.
-mod announced;
 mod attrs;
 pub(crate) mod finish;
 mod run;
 
-pub use announced::{check_trait, check_type};
 pub use attrs::{CheckCall, Query};
 pub use run::{check, CheckInput};

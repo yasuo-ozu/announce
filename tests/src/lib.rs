@@ -391,29 +391,6 @@ pub mod derive {
         }
     }
 
-    /// `check_marker!(TYPE)`: best-effort `announce::Announce` check for a type.
-    /// `check_marker!(crate = PATH, TYPE)` names the `announce` crate.
-    #[proc_macro]
-    pub fn check_marker(input: TokenStream) -> TokenStream {
-        struct Marker(syn::Path, syn::Type);
-        impl syn::parse::Parse for Marker {
-            fn parse(input: syn::parse::ParseStream) -> syn::Result<Self> {
-                let mut krate = syn::parse_quote!(::announce);
-                if input.peek(syn::Token![crate]) && input.peek2(syn::Token![=]) {
-                    input.parse::<syn::Token![crate]>()?;
-                    input.parse::<syn::Token![=]>()?;
-                    krate = input.parse()?;
-                    input.parse::<syn::Token![,]>()?;
-                }
-                Ok(Marker(krate, input.parse()?))
-            }
-        }
-        match syn::parse::<Marker>(input) {
-            Ok(Marker(krate, ty)) => announce::check::check_type(&krate, &ty).into(),
-            Err(e) => e.to_compile_error().into(),
-        }
-    }
-
     /// A derive of a library that emits a trampoline of a copy of its input, with
     /// `#[announce(emit_item = false)]`: the item it is on is not announced by it, and the
     /// copy is not emitted.

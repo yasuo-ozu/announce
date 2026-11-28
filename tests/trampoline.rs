@@ -1,4 +1,4 @@
-use announce_tests::derive::{check_marker, summary};
+use announce_tests::derive::summary;
 use subcrate::subcrate;
 
 macro_rules! capture {
@@ -176,24 +176,6 @@ mod dollar_crate {
 fn dollar_crate_in_list() {
     assert!(norm(dollar_crate::VIA_DOLLAR_CRATE).contains("pubtraitGreet"));
 }
-
-// Through the `announce` that `defs` links (see `Probe` below).
-check_marker!(
-    crate = ::announce_tests::defs::announce,
-    ::announce_tests::defs::kinds::Named
-);
-check_marker!(
-    crate = ::announce_tests::defs::announce,
-    ::announce_tests::defs::kinds::Tuple<u8>
-);
-check_marker!(
-    crate = ::announce_tests::defs::announce,
-    dyn ::announce_tests::defs::markers::Simple
-);
-check_marker!(
-    crate = ::announce_tests::defs::announce,
-    dyn ::announce_tests::defs::kinds::Greet
-);
 
 #[test]
 fn same_crate_calls() {

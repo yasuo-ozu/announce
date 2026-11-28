@@ -8,8 +8,6 @@
 use announce::check::{
     // Functions.
     check,
-    check_trait,
-    check_type,
     // Types.
     CheckCall,
     CheckInput,
@@ -215,10 +213,6 @@ fn checks_and_attributes() {
     assert_eq!(owned.find(&item).len(), 1);
     assert!(owned.owns(&owned.find(&item)[0]));
     assert!(owned.strip(&mut item).unwrap());
-
-    let krate: syn::Path = syn::parse_quote!(::announce);
-    assert!(squash(check_type(&krate, &syn::parse_quote!(S))).contains("::announce::Announce"));
-    assert!(squash(check_trait(&krate, &syn::parse_quote!(Tr))).contains("dynTr"));
 }
 
 #[test]

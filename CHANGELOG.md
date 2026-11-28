@@ -213,7 +213,7 @@
   `format_prefix`, `Input`, `Gather`, `Entry`, `Meta`, `OwnedAttrs`, `Cont`, `ContList`,
   `TypeLeak`, `callback`, `redirect` and `is_expression_position`, and the description of the
   wire format, which was in the docs of `announce::helper::Input`. `announce::check` has `check`,
-  `CheckInput`, `Query`, `CheckCall`, `check_type` and `check_trait`, with the docs of the
+  `CheckInput`, `Query` and `CheckCall`, with the docs of the
   attribute query (`announce::helper::attrs`, which is gone). `announce::transform` has
   `transformer` and `signature_only`.
 - Breaking: `check::check` takes the names of the attributes it owns as `&[Ident]`
@@ -261,6 +261,8 @@
 
 ### Removed
 
+- `announce::helper::check_type` and `check_trait`. To get the error "`X` is not announced" for
+  an item without `#[announce]`, write the bound `X: announce::Announce` yourself.
 - `announce::helper::callback!` and `transformer!`, the macros that kept 0.1 working, and
   `announce::helper::__private`, which only they used. Call the functions
   `announce::format::callback` and `announce::transform::transformer` from a `#[proc_macro]`
