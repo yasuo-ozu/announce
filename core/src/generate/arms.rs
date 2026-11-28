@@ -44,8 +44,7 @@ pub(crate) fn is_single(layout: Layout, size: usize) -> bool {
 const BAD_INPUT: &str =
     "announce: invalid trampoline input; expected `Item! { [Item!, next!, ..] .. }` \
      (a head and at least one continuation; a derive or attribute head goes through \
-     `announce::format::redirect`) with an optional leading `@announce_format \"2\"` \
-     (another version is from an incompatible announce)";
+     `announce::format::redirect`) with an optional leading `@announce_format \"2\"`";
 
 /// The derive/attribute route emits an item (the dummy enum): an error in
 /// expression position (`(expr)`).
@@ -65,8 +64,8 @@ fn opts_out() -> TokenStream {
 /// next element and to itself. The trampolines write it with the version of this
 /// crate ([`ANNOUNCE_FORMAT`](crate::format::ANNOUNCE_FORMAT)); a pattern that reads
 /// a call from outside takes it as optional ([`format_pat`]), because a call by
-/// hand has none. A call with another version matches no arm and ends at the
-/// catch-all, whose message tells so (a macro cannot compare versions).
+/// hand has none. A call with another version has an arm of its own ([`arms`]), whose
+/// error names both versions, like the error of the parsers.
 fn format_out() -> TokenStream {
     crate::format::format_prefix()
 }
@@ -270,7 +269,15 @@ fn arms(fallback: &Ident, plain: &Variant, single: bool) -> TokenStream {
     } else {
         direct_arms(fallback, plain)
     });
+    // A call with this version that no arm took is malformed. A call with another version comes
+    // from another `announce`: its error names both versions.
+    let format_out = format_out();
+    let (head, tail) = crate::format::format_error_parts();
     out.extend(quote! {
+        (#format_out $($t:tt)*) => { compile_error! { #BAD_INPUT } };
+        (@announce_format $__announce_v:literal $($t:tt)*) => {
+            compile_error! { concat!(#head, stringify!($__announce_v), #tail) }
+        };
         ($($t:tt)*) => { compile_error! { #BAD_INPUT } };
     });
     out
@@ -738,11 +745,17 @@ mod tests {
                 let pat = squash(pat.clone());
                 // Every arm that a call from outside can reach takes the prefix as
                 // optional (a call by hand has none), the arms that the trampoline
-                // calls itself take it, and the last arm takes anything.
+                // calls itself take it, two error arms take a malformed call of this
+                // version and a call of another version, and the last arm takes anything.
                 let last = i == arms.len() - 1;
+                let errors = [
+                    format!("{}$($t:tt)*", PREFIX),
+                    "@announce_format$__announce_v:literal$($t:tt)*".to_string(),
+                ];
                 assert!(
                     last == (pat == "$($t:tt)*")
                         && (last
+                            || errors.contains(&pat)
                             || pat.starts_with(&format!("$({})?", PREFIX))
                             || pat.starts_with(&format!("{}@__announce_emit", PREFIX))),
                     "{:?} arm {}: {}",
@@ -797,15 +810,24 @@ mod tests {
     }
 
     #[test]
-    fn both_layouts_end_with_one_shared_catch_all() {
+    fn both_layouts_end_with_the_error_arms() {
+        // A malformed call of this version and a call without the prefix get the one text; a call
+        // with another version gets the error of the parsers, with the version it has.
+        let (head, tail) = crate::format::format_error_parts();
+        let version_arm = squash(quote! {
+            (@announce_format $__announce_v:literal $($t:tt)*) => {
+                compile_error! { concat!(#head, stringify!($__announce_v), #tail) }
+            };
+        });
         for layout in [Layout::Direct, Layout::Single] {
             let out = emitted(layout, struct_of(2));
             assert_eq!(
                 out.matches(squash(BAD_INPUT).as_str()).count(),
-                1,
+                2,
                 "{}",
                 out
             );
+            assert!(out.contains(&version_arm), "{}", out);
             assert!(out.contains(squash(DERIVE_IN_EXPR).as_str()), "{}", out);
         }
     }

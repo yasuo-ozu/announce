@@ -251,17 +251,24 @@ pub fn format_prefix() -> TokenStream {
     quote! { @announce_format #ANNOUNCE_FORMAT }
 }
 
-fn format_error(span: Span, found: &str) -> syn::Error {
-    syn::Error::new(
-        span,
+/// The text of the error for a call with `@announce_format FOUND`: what comes before FOUND (a
+/// literal, with its quotes) and what comes after it. A trampoline writes FOUND with
+/// `stringify!`, so its error reads like the one of the parsers.
+pub(crate) fn format_error_parts() -> (String, String) {
+    (
+        format!("{}: found `@announce_format ", FORMAT_ERROR),
         format!(
-            "{}: found `@announce_format {:?}`, expected `@announce_format {:?}`. The item was \
-             announced, or the macro that reads it was built, with another version of \
-             `announce`, whose wire format this version cannot read: use one version of \
-             `announce` in the whole chain",
-            FORMAT_ERROR, found, ANNOUNCE_FORMAT
+            "`, expected `@announce_format {:?}`. The item was announced, or the macro that \
+             reads it was built, with another version of `announce`, whose wire format this \
+             version cannot read: use one version of `announce` in the whole chain",
+            ANNOUNCE_FORMAT
         ),
     )
+}
+
+fn format_error(span: Span, found: &str) -> syn::Error {
+    let (head, tail) = format_error_parts();
+    syn::Error::new(span, format!("{}{:?}{}", head, found, tail))
 }
 
 pub(crate) fn is_format_error(e: &syn::Error) -> bool {
