@@ -213,12 +213,38 @@
   `format_prefix`, `Input`, `Gather`, `Entry`, `Meta`, `Cont`, `ContList`,
   `TypeLeak`, `callback`, `redirect` and `is_expression_position`, and the description of the
   wire format, which was in the docs of `announce::helper::Input`. `announce::check` has `checker` (0.2.0's `check`),
-  `CheckInput`, `Query` and `CheckCall`, with the docs of the
+  `CheckInput` and `CheckCall`, with the docs of the
   attribute query (`announce::helper::attrs`, which is gone). `announce::transform` has
   `transformer` and `signature_only`.
+- Breaking: the attribute query that `#[announce(my_lib::check)]` sends to its checks is an
+  ordinary `format::Input`, and `check::Query` is removed (it was in `announce::helper` in 0.2.0).
+  There is no marker in the call. It has one entry for the item, `NAME! => [] { ITEM }`, and the
+  state in REST:
+  `a::check! { @announce_format "2" [ a::check!, b::check!, ::announce::__private::finish! ] NAME! => [] { ITEM } { [ RANDOM u64 ; attr ( OPTIONS ) ] } }`
+  (the wire format stays "2"; `@__announce_attrs` is gone).
+  - `Input::is_attrs_query()` tells the query from a callback call: the last element of its list
+    is the `finish!` of announce (a path that ends with `__private::finish`).
+    `format::callback` and `transform::transformer` report an error for a query, which only a
+    check answers.
+  - A check answers with `Input::answer(&owned)`: it adds one `attrs(name, ..)` element to the
+    `META` of the entry (none for an empty slice) and calls the next element, like a transformer.
+    `check::checker` does it for a proc-macro check, and `CheckCall::Query` holds an `Input`.
+    `CheckCall` takes `(ARGS), ITEM` for the check itself, and anything else as an `Input`.
+  - `finish!` reads the names from the `META` of the entry (`Entry::owned_attrs`), the item from
+    the entry and the rest from REST. The trampoline and the checks' own calls are as before.
+  - A `macro_rules!` check tells the two calls apart by the first token after the prefix, `[` for
+    the query and `(` for its own input, and its query arm changes. The `META` of the entry is
+    empty or ends with a comma, so the check writes its element and a comma after it:
+    ```text
+    (@announce_format "2" [ $($hp:ident)? $(:: $hs:ident)* ! , $($np:ident)? $(:: $ns:ident)* ! $(, $($rest:tt)*)? ] $key:ident ! => [ $($meta:tt)* ] { $($item:tt)* } $state:tt) => {
+        $($np)? $(:: $ns)* ! { @announce_format "2" [ $($np)? $(:: $ns)* ! $(, $($rest)*)? ] $key ! => [ $($meta)* attrs(my_lib), ] { $($item)* } $state }
+    };
+    ```
+    A check that owns no names writes `[ $($meta)* ]`.
 - Breaking: `OwnedAttrs` is no longer public. The names are `Ident`s now:
-  - `Query::answer` takes the names as `&[Ident]` (`q.answer(&[syn::parse_quote!(my_lib)])`),
-    where 0.2.0 took an `OwnedAttrs`.
+  - `Input::answer`, which replaces `Query::answer`, takes the names as `&[Ident]`
+    (`q.answer(&[syn::parse_quote!(my_lib)])`), where 0.2.0's `Query::answer` took an
+    `OwnedAttrs`.
   - `Entry::owned_attrs()` returns a `Vec<Ident>`, the names of the `attrs(..)` element.
   - The new `Entry::owned_attributes()` gives the owned attributes of the item, in source order.
     Where 0.2.0 wrote `entry.owned_attrs().find(&item)`, write `entry.owned_attributes()?`.

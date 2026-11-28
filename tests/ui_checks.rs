@@ -35,7 +35,7 @@ pub mod check_fails_with_derive {
 #[subcrate(
     ::announce,
     announce_test_derive = derive,
-    should_error = "this check received the attribute query `@__announce_attrs` that `#[announce]` sends first, and does not answer it",
+    should_error = "this check received the attribute query that `#[announce]` sends first, and does not answer it",
     should_spanned = "#[announce::announce(announce_test_derive::old_style_check)]",
     should_error = "aborting due to 1 previous error\n"
 )]
@@ -46,11 +46,34 @@ pub mod check_no_answer {
     }
 }
 
-// A `macro_rules!` check without the `@__announce_attrs` arm: rustc reports the
+// A callback or a transformer that is listed in `#[announce(..)]`, which is for checks, gets the
+// attribute query, and says that only a check answers it.
+#[subcrate(
+    ::announce,
+    announce_test_derive = derive,
+    should_error = "this callback received the attribute query that `#[announce]` sends to its checks",
+    should_spanned = "#[announce::announce(announce_test_derive::format_report)]",
+    should_error = "this transformer received the attribute query that `#[announce]` sends to its checks",
+    should_spanned = "#[announce::announce(announce::signature_only)]",
+    should_error = "aborting due to 2 previous errors\n"
+)]
+pub mod check_is_a_callback {
+    #[announce::announce(announce_test_derive::format_report)]
+    pub struct S {
+        pub a: u8,
+    }
+
+    #[announce::announce(announce::signature_only)]
+    pub struct T {
+        pub a: u8,
+    }
+}
+
+// A `macro_rules!` check without the arm for the query: rustc reports the
 // call, and `S` is not emitted until the check answers.
 #[subcrate(
     ::announce,
-    should_error = "no rules expected `@`",
+    should_error = "no rules expected `[`",
     should_spanned = "#[announce::announce(check)]",
     should_spanned = "macro_rules! check",
     should_spanned = "(",
@@ -194,8 +217,8 @@ pub mod owned_reserved {
 
     // A `macro_rules!` check reports it at `finish!`, at the name it wrote.
     macro_rules! cfg_owner {
-        (@announce_format "2" @__announce_attrs [ $($hp:ident)? $(:: $hs:ident)* ! , $($np:ident)? $(:: $ns:ident)* ! $(, $($rest:tt)*)? ] { $($state:tt)* }) => {
-            $($np)? $(:: $ns)* ! { @announce_format "2" @__announce_attrs [ $($np)? $(:: $ns)* ! $(, $($rest)*)? ] { $($state)* attrs(cfg) } }
+        (@announce_format "2" [ $($hp:ident)? $(:: $hs:ident)* ! , $($np:ident)? $(:: $ns:ident)* ! $(, $($rest:tt)*)? ] $key:ident ! => [ $($meta:tt)* ] { $($item:tt)* } $state:tt) => {
+            $($np)? $(:: $ns)* ! { @announce_format "2" [ $($np)? $(:: $ns)* ! $(, $($rest)*)? ] $key ! => [ $($meta)* attrs(cfg), ] { $($item)* } $state }
         };
         (@announce_format "2" ($($args:tt)*), $($item:tt)*) => {};
     }
@@ -206,8 +229,8 @@ pub mod owned_reserved {
     }
 
     macro_rules! announce_owner {
-        (@announce_format "2" @__announce_attrs [ $($hp:ident)? $(:: $hs:ident)* ! , $($np:ident)? $(:: $ns:ident)* ! $(, $($rest:tt)*)? ] { $($state:tt)* }) => {
-            $($np)? $(:: $ns)* ! { @announce_format "2" @__announce_attrs [ $($np)? $(:: $ns)* ! $(, $($rest)*)? ] { $($state)* attrs(rustc_thing) } }
+        (@announce_format "2" [ $($hp:ident)? $(:: $hs:ident)* ! , $($np:ident)? $(:: $ns:ident)* ! $(, $($rest:tt)*)? ] $key:ident ! => [ $($meta:tt)* ] { $($item:tt)* } $state:tt) => {
+            $($np)? $(:: $ns)* ! { @announce_format "2" [ $($np)? $(:: $ns)* ! $(, $($rest)*)? ] $key ! => [ $($meta)* attrs(rustc_thing), ] { $($item)* } $state }
         };
         (@announce_format "2" ($($args:tt)*), $($item:tt)*) => {};
     }
@@ -223,27 +246,27 @@ pub mod owned_reserved {
 #[subcrate(
     ::announce,
     announce_test_derive = derive,
-    should_error = "the state of the attribute query was changed by a check",
+    should_error = "the attribute query was changed by a check",
     should_spanned = "oops",
     should_spanned = "#[announce::announce(bad_state)]",
     should_error = "the list of the attribute query is empty or does not start with a macro",
-    should_spanned = "$np)? $(:: $ns)* ! { @announce_format \"2\" @__announce_attrs [] { $($state)* } }",
+    should_spanned = "$np)? $(:: $ns)* ! { @announce_format \"2\" [] $key ! => [ $($meta)* ] { $($item)* } $state }",
     should_spanned = "#[announce::announce(drops_list, announce_test_derive::no_tuple)]",
     should_error = "the attribute query reached `finish!` with an empty list",
-    should_spanned = ":: $ns)* ! { @announce_format \"2\" @__announce_attrs [] { $($state)* } }",
+    should_spanned = ":: $ns)* ! { @announce_format \"2\" [] $key ! => [ $($meta)* ] { $($item)* } $state }",
     should_spanned = "#[announce::announce(drops_list)]",
     should_error = "the attribute query reached `finish!` with elements left in its list",
-    should_spanned = ":: $ns)* ! { @announce_format \"2\" @__announce_attrs [ $($hp)? $(:: $hs)* ! , $($np)? $(:: $ns)* ! $(, $($rest)*)? ] { $($state)* } }",
+    should_spanned = ":: $ns)* ! { @announce_format \"2\" [ $($hp)? $(:: $hs)* ! , $($np)? $(:: $ns)* ! $(, $($rest)*)? ] $key ! => [ $($meta)* ] { $($item)* } $state }",
     should_spanned = "#[announce::announce(keeps_head)]",
     should_error = "head_probe: the list does not start with `head_probe!`",
-    should_spanned = "$np)? $(:: $ns)* ! { @announce_format \"2\" @__announce_attrs [ $($hp)? $(:: $hs)* ! , $($np)? $(:: $ns)* ! $(, $($rest)*)? ] { $($state)* } }",
+    should_spanned = "$np)? $(:: $ns)* ! { @announce_format \"2\" [ $($hp)? $(:: $hs)* ! , $($np)? $(:: $ns)* ! $(, $($rest)*)? ] $key ! => [ $($meta)* ] { $($item)* } $state }",
     should_spanned = "#[announce::announce(keeps_head, announce_test_derive::head_probe)]",
     should_error = "aborting due to 5 previous errors\n"
 )]
 pub mod owned_wrong_state {
     macro_rules! bad_state {
-        (@announce_format "2" @__announce_attrs [ $($hp:ident)? $(:: $hs:ident)* ! , $($np:ident)? $(:: $ns:ident)* ! $(, $($rest:tt)*)? ] { $($state:tt)* }) => {
-            $($np)? $(:: $ns)* ! { @announce_format "2" @__announce_attrs [ $($np)? $(:: $ns)* ! $(, $($rest)*)? ] { $($state)* oops(my_lib) } }
+        (@announce_format "2" [ $($hp:ident)? $(:: $hs:ident)* ! , $($np:ident)? $(:: $ns:ident)* ! $(, $($rest:tt)*)? ] $key:ident ! => [ $($meta:tt)* ] { $($item:tt)* } $state:tt) => {
+            $($np)? $(:: $ns)* ! { @announce_format "2" [ $($np)? $(:: $ns)* ! $(, $($rest)*)? ] $key ! => [ $($meta)* oops(my_lib), ] { $($item)* } $state }
         };
         (@announce_format "2" ($($args:tt)*), $($item:tt)*) => {};
     }
@@ -256,8 +279,8 @@ pub mod owned_wrong_state {
     // A check that drops the rest of the list: `finish!` is never reached, and the
     // next check says so.
     macro_rules! drops_list {
-        (@announce_format "2" @__announce_attrs [ $($hp:ident)? $(:: $hs:ident)* ! , $($np:ident)? $(:: $ns:ident)* ! $(, $($rest:tt)*)? ] { $($state:tt)* }) => {
-            $($np)? $(:: $ns)* ! { @announce_format "2" @__announce_attrs [] { $($state)* } }
+        (@announce_format "2" [ $($hp:ident)? $(:: $hs:ident)* ! , $($np:ident)? $(:: $ns:ident)* ! $(, $($rest:tt)*)? ] $key:ident ! => [ $($meta:tt)* ] { $($item:tt)* } $state:tt) => {
+            $($np)? $(:: $ns)* ! { @announce_format "2" [] $key ! => [ $($meta)* ] { $($item)* } $state }
         };
         (@announce_format "2" ($($args:tt)*), $($item:tt)*) => {};
     }
@@ -277,8 +300,8 @@ pub mod owned_wrong_state {
     // list that the next macro receives is not headed by that macro. `finish!` wants
     // exactly `[ finish! ]` ...
     macro_rules! keeps_head {
-        (@announce_format "2" @__announce_attrs [ $($hp:ident)? $(:: $hs:ident)* ! , $($np:ident)? $(:: $ns:ident)* ! $(, $($rest:tt)*)? ] { $($state:tt)* }) => {
-            $($np)? $(:: $ns)* ! { @announce_format "2" @__announce_attrs [ $($hp)? $(:: $hs)* ! , $($np)? $(:: $ns)* ! $(, $($rest)*)? ] { $($state)* } }
+        (@announce_format "2" [ $($hp:ident)? $(:: $hs:ident)* ! , $($np:ident)? $(:: $ns:ident)* ! $(, $($rest:tt)*)? ] $key:ident ! => [ $($meta:tt)* ] { $($item:tt)* } $state:tt) => {
+            $($np)? $(:: $ns)* ! { @announce_format "2" [ $($hp)? $(:: $hs)* ! , $($np)? $(:: $ns)* ! $(, $($rest)*)? ] $key ! => [ $($meta)* ] { $($item)* } $state }
         };
         (@announce_format "2" ($($args:tt)*), $($item:tt)*) => {};
     }

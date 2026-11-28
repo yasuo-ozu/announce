@@ -126,7 +126,8 @@
 //!
 //! The options can name checks, such as `my_lib::check`. A check is a macro that runs where the
 //! item is defined. Then the output is not the one above yet. It is a call of the first check,
-//! with the *query*. The query asks each check which attribute names it owns. The protocol is in
+//! with the *query*. The query asks each check which attribute names it owns. It is an
+//! `announce::format::Input` with one entry, the item. The protocol is in
 //! [`announce::check`][check].
 //!
 //! The last element of the query's list is `<crate path>::__private::finish!`, a hidden macro of
@@ -141,7 +142,7 @@
 //! let attr: TokenStream = "announce = ::my_lib::announce, ::my_lib::check".parse().unwrap();
 //! let item: TokenStream = "pub struct S { #[my_lib(skip)] pub a: u8 }".parse().unwrap();
 //! let out = announce(attr, item).to_string();
-//! assert!(out.starts_with(":: my_lib :: check ! { @ announce_format \"2\" @ __announce_attrs"));
+//! assert!(out.starts_with(":: my_lib :: check ! { @ announce_format \"2\" ["));
 //! // The list starts with the macro that is called, and ends with `finish!`.
 //! assert!(out.contains("[:: my_lib :: check ! , :: my_lib :: announce :: __private :: finish !]"));
 //! ```

@@ -46,10 +46,12 @@ pub(crate) fn derive_input(args: &str, body: &str) -> TokenStream {
 pub(crate) const CHK: &str = "#[allow(deprecated)]const_:()={trait__AnnounceSentinel{}\
                    impl__AnnounceSentinelforSwhereS:::l::announce::Announce{}};";
 
-/// The state group of a query for `S`, as `query` writes it, to feed `finish`.
+/// The query for `S` as the last check forwards it to `finish!`: the one entry, with the META
+/// `answers` (the `attrs(..)` elements of the checks, separated by commas), and the state of
+/// `#[announce]` in REST.
 pub(crate) fn finish_input(attr: &str, item: &str, answers: &str) -> TokenStream {
     ts(&format!(
-        "@__announce_attrs [ ::l::announce::__private::finish! ] {{ [7u64; attr ({}) {{ {} }}] {} }}",
-        attr, item, answers
+        "@announce_format \"2\" [ ::l::announce::__private::finish! ] S! => [ {} ] {{ {} }} {{ [7u64; attr ({})] }}",
+        answers, item, attr
     ))
 }

@@ -197,7 +197,7 @@ pub mod format_mismatch {
 
     // The end of the attribute query (`finish!`).
     announce::__private::finish! {
-        @announce_format "1" @__announce_attrs [announce::__private::finish!] { [1u64; attr () { struct T; }] }
+        @announce_format "1" [announce::__private::finish!] T! => [] { struct T; } { [1u64; attr ()] }
     }
 
     // A trampoline is a `macro_rules!`: it cannot compare versions, and its error says

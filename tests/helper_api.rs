@@ -11,7 +11,6 @@ use announce::check::{
     // Types.
     CheckCall,
     CheckInput,
-    Query,
 };
 use announce::format::{
     // Functions.
@@ -172,7 +171,9 @@ fn derive_route() {
 fn checks_and_attributes() {
     // `check` answers the query and runs the closure for its own input.
     let q = checker(
-        syn::parse_quote! { @__announce_attrs [ me!, next! ] { st } },
+        syn::parse_quote! {
+            [ me!, next!, ::announce::__private::finish! ] S! => [] { struct S; } { st }
+        },
         &[syn::parse_quote!(my_lib)],
         |_| unreachable!("a query is answered without running the check"),
     );
@@ -188,15 +189,28 @@ fn checks_and_attributes() {
     );
     assert!(run.is_empty());
 
-    // By hand: `CheckCall` and `Query`.
-    let call: CheckCall = syn::parse_quote! { @__announce_attrs [ me!, next! ] { st } };
-    let query: &Query = match &call {
+    // By hand: `CheckCall`, and the query as an `Input`.
+    let call: CheckCall = syn::parse_quote! {
+        [ me!, next!, ::announce::__private::finish! ] S! => [] { struct S; } { st }
+    };
+    let query: &Input = match &call {
         CheckCall::Query(q) => q,
         CheckCall::Run(_) => panic!("a query"),
     };
-    assert_eq!(query.list.0.len(), 2);
-    assert!(squash(query.answer(&[syn::parse_quote!(my_lib)]))
-        .starts_with("next!{@announce_format\"2\"@__announce_attrs"));
+    assert!(query.is_attrs_query());
+    assert_eq!(query.list.0.len(), 3);
+    assert_eq!(query.entries.len(), 1);
+    assert!(
+        squash(query.answer(&[syn::parse_quote!(my_lib)])).starts_with(
+            "next!{@announce_format\"2\"[next!,::announce::__private::finish!]S!=>[attrs(my_lib),]"
+        )
+    );
+    // A callback and a transformer refuse the query.
+    let refused = squash(callback(
+        syn::parse_quote! { [ me!, ::announce::__private::finish! ] S! => [] { struct S; } },
+        |_| unreachable!(),
+    ));
+    assert!(refused.contains("compile_error") && refused.contains("attributequery"));
     let call: CheckCall = syn::parse_quote! { (a), struct S; };
     let input: CheckInput = match call {
         CheckCall::Run(i) => i,

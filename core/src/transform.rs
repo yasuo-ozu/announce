@@ -63,8 +63,9 @@ impl Input {
 ///   rewritten one, or a `syn::Error`.
 ///
 /// The result forwards the input, with the newest entry replaced by the rewritten one, to the
-/// next element of the list ([`Input::forward`]). A `syn::Error` (the input does not parse,
-/// there is no entry, the transformer is the last element of the list, or `f` fails) becomes a
+/// next element of the list ([`Input::forward`]). A `syn::Error` (the input does not parse, it is
+/// the attribute query that `#[announce]` sends to its checks ([`Input::is_attrs_query`]), there
+/// is no entry, the transformer is the last element of the list, or `f` fails) becomes a
 /// `compile_error!`, so the result can be returned from the proc macro as it is.
 ///
 /// ```
@@ -124,10 +125,14 @@ impl Input {
 /// // Nothing to transform, and nothing to forward to.
 /// assert!(run(syn::parse_quote! { [t!, cb!] REST }).contains("compile_error"));
 /// assert!(run(syn::parse_quote! { [t!] a::S! => [] { struct S; } REST }).contains("compile_error"));
+/// // The attribute query is for checks: a transformer that gets it reports an error.
+/// let query = syn::parse_quote! { [t!, ::announce::__private::finish!] S! => [] { struct S; } };
+/// assert!(run(query).contains("attribute query"));
 /// ```
 pub fn transformer(input: TokenStream, f: impl FnOnce(Entry) -> Result<Entry>) -> TokenStream {
     let run = || -> Result<TokenStream> {
         let input: Input = syn::parse2(input)?;
+        input.refuse_query("transformer")?;
         let newest = input.newest().cloned().ok_or_else(|| {
             Error::new(
                 proc_macro2::Span::call_site(),

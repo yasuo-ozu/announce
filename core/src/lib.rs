@@ -112,7 +112,7 @@ pub fn try_announce(attr: TokenStream, item: TokenStream) -> syn::Result<TokenSt
         // `macro_rules!` fragments make, so the item starts the query with the parentheses they
         // stand for.
         let item = generate::parenthesized(&item).unwrap_or(item);
-        check::finish::query(&opts, &attr, &item, random, &opts.checks)
+        check::finish::query(&opts, &attr, &item, &head.ident, random, &opts.checks)
     };
     t.step("emit");
     Ok(out)
@@ -493,13 +493,13 @@ mod tests {
         ));
         assert!(
             out.starts_with(
-                "a::check!{@announce_format\"2\"@__announce_attrs[a::check!,b::check!,::l::announce::__private::finish!]{[",
+                "a::check!{@announce_format\"2\"[a::check!,b::check!,::l::announce::__private::finish!]S!=>[]{pubstructS{puba:u8}}{[",
             ),
             "{}",
             out
         );
         assert!(
-            out.contains(";attr(announce=::l::announce,meta=m::info,a::check,b::check(x)){pubstructS{puba:u8}}]}}"),
+            out.contains(";attr(announce=::l::announce,meta=m::info,a::check,b::check(x))]}}"),
             "{}",
             out
         );
@@ -515,7 +515,7 @@ mod tests {
             ts("pub struct S;"),
         ));
         assert!(
-            !out.contains("__announce_attrs") && out.contains("Capture"),
+            !out.contains("finish!") && out.contains("Capture"),
             "{}",
             out
         );
@@ -560,8 +560,8 @@ mod tests {
             assert!(!has_invisible_group(&out), "{}", out);
             let out = norm(&out);
             assert!(
-                out.ends_with(&format!(
-                    "{}pubtypeN=(&'static(dynA+B),[u8;(1+2)*3]);}}]}}}}",
+                out.contains(&format!(
+                    "N!=>[]{{{}pubtypeN=(&'static(dynA+B),[u8;(1+2)*3]);}}{{[",
                     attrs.replace(' ', "")
                 )),
                 "{}",
@@ -592,14 +592,13 @@ mod tests {
         let mut queries = 0;
         let mut out = announce(attr.clone(), item.clone());
         for _ in 0..20 {
-            if norm(&out).contains("@__announce_attrs") {
+            let query = syn::parse2::<syn::Macro>(out.clone())
+                .ok()
+                .and_then(|m| syn::parse2::<format::Input>(m.tokens).ok())
+                .filter(|input| input.is_attrs_query());
+            if let Some(q) = query {
                 // Play the checks: each adds its `attrs(..)`, `finish!` ends the query.
                 queries += 1;
-                let group = match out.clone().into_iter().last() {
-                    Some(proc_macro2::TokenTree::Group(g)) => g,
-                    _ => panic!("{}", out),
-                };
-                let q: check::Query = syn::parse2(group.stream()).unwrap();
                 let mut names = OwnedAttrs::new();
                 for c in &q.list.0 {
                     let text: String = norm(&c.to_token_stream()).replace('!', "");
@@ -609,8 +608,12 @@ mod tests {
                         }
                     }
                 }
-                let (state, last) = (&q.state, q.list.0.last().unwrap());
-                out = finish(quote! { @__announce_attrs [ #last ] { #state #names } });
+                let mut entry = q.entries[0].clone();
+                if !names.is_empty() {
+                    entry.meta.push(syn::parse2(quote! { #names }).unwrap());
+                }
+                let (last, rest) = (q.list.0.last().unwrap(), &q.rest);
+                out = finish(quote! { [ #last ] #entry #rest });
                 continue;
             }
             if norm(&out).contains("Capture") {
@@ -658,7 +661,7 @@ mod tests {
             ts("#[other] #[my_lib(x)] pub struct S;"),
         ));
         assert!(
-            first.starts_with("a::check!{@announce_format\"2\"@__announce_attrs"),
+            first.starts_with("a::check!{@announce_format\"2\"[a::check!,"),
             "{}",
             first
         );
@@ -759,7 +762,7 @@ mod tests {
             assert_eq!(out.matches("pubstructS").count(), 1, "{}", out);
             let out = norm(&announce(ts(&format!("{}, a::check", attr)), ts(&item)));
             assert!(
-                out.starts_with("a::check!{@announce_format\"2\"@__announce_attrs"),
+                out.starts_with("a::check!{@announce_format\"2\"[a::check!,"),
                 "{}",
                 out
             );

@@ -347,7 +347,7 @@ pub mod derive {
 
     /// A check that reads the attribute query by hand and asserts that the list is headed by
     /// this very macro (`head_probe!`, whatever path it is written with). It owns `probed`,
-    /// and answers with `Query::answer`, which drops the head and calls the next element.
+    /// and answers with `Input::answer`, which drops the head and calls the next element.
     #[proc_macro]
     pub fn head_probe(input: TokenStream) -> TokenStream {
         use announce::check::CheckCall;
@@ -967,34 +967,13 @@ pub mod derive {
             std::cell::RefCell::new(std::collections::HashMap::new());
     }
 
-    /// The name of the item in the state of an attribute query
-    /// (`[RANDOM; attr (OPTIONS) { ITEM }] attrs(..)*`): the identifier after the first
-    /// `struct`, `enum`, `union` or `trait` in it.
-    fn queried_item(state: &TokenStream2) -> String {
-        use proc_macro2::TokenTree;
-        fn find(ts: TokenStream2) -> Option<String> {
-            let mut prev_kw = false;
-            for t in ts {
-                match t {
-                    TokenTree::Ident(i) if prev_kw => return Some(i.to_string()),
-                    TokenTree::Ident(i) => {
-                        prev_kw = matches!(
-                            i.to_string().as_str(),
-                            "struct" | "enum" | "union" | "trait"
-                        )
-                    }
-                    TokenTree::Group(g) => {
-                        if let Some(found) = find(g.stream()) {
-                            return Some(found);
-                        }
-                        prev_kw = false;
-                    }
-                    _ => prev_kw = false,
-                }
-            }
-            None
-        }
-        find(state.clone()).unwrap_or_default()
+    /// The name of the item of an attribute query: the key of its one entry (`NAME!`).
+    fn queried_item(query: &announce::format::Input) -> String {
+        query
+            .entries
+            .first()
+            .and_then(|e| e.key.path().segments.last().map(|s| s.ident.to_string()))
+            .unwrap_or_default()
     }
 
     /// A check that counts the queries it is asked. It answers the query of an item with the
@@ -1006,7 +985,7 @@ pub mod derive {
         use announce::check::CheckCall;
         match syn::parse::<CheckCall>(input) {
             Ok(CheckCall::Query(q)) => {
-                let item = queried_item(&q.state);
+                let item = queried_item(&q);
                 let n = QUERIES.with(|c| {
                     let mut c = c.borrow_mut();
                     let n = c.entry(item).or_insert(0);
@@ -1295,8 +1274,8 @@ pub mod defs {
         #[macro_export]
         #[doc(hidden)]
         macro_rules! record_item {
-            (@announce_format "2" @__announce_attrs [ $($hp:ident)? $(:: $hs:ident)* ! , $($np:ident)? $(:: $ns:ident)* ! $(, $($rest:tt)*)? ] { $($state:tt)* }) => {
-                $($np)? $(:: $ns)* ! { @announce_format "2" @__announce_attrs [ $($np)? $(:: $ns)* ! $(, $($rest)*)? ] { $($state)* } }
+            (@announce_format "2" [ $($hp:ident)? $(:: $hs:ident)* ! , $($np:ident)? $(:: $ns:ident)* ! $(, $($rest:tt)*)? ] $key:ident ! => [ $($meta:tt)* ] { $($item:tt)* } $state:tt) => {
+                $($np)? $(:: $ns)* ! { @announce_format "2" [ $($np)? $(:: $ns)* ! $(, $($rest)*)? ] $key ! => [ $($meta)* ] { $($item)* } $state }
             };
             (@announce_format "2" ($($args:tt)*), $($item:tt)*) => {
                 /// What the check received.
@@ -2711,8 +2690,8 @@ pub mod defs {
         /// `rules` (the one arm every check needs), and does nothing else.
         #[macro_export]
         macro_rules! rules_check {
-            (@announce_format "2" @__announce_attrs [ $($hp:ident)? $(:: $hs:ident)* ! , $($np:ident)? $(:: $ns:ident)* ! $(, $($rest:tt)*)? ] { $($state:tt)* }) => {
-                $($np)? $(:: $ns)* ! { @announce_format "2" @__announce_attrs [ $($np)? $(:: $ns)* ! $(, $($rest)*)? ] { $($state)* attrs(rules) } }
+            (@announce_format "2" [ $($hp:ident)? $(:: $hs:ident)* ! , $($np:ident)? $(:: $ns:ident)* ! $(, $($rest:tt)*)? ] $key:ident ! => [ $($meta:tt)* ] { $($item:tt)* } $state:tt) => {
+                $($np)? $(:: $ns)* ! { @announce_format "2" [ $($np)? $(:: $ns)* ! $(, $($rest)*)? ] $key ! => [ $($meta)* attrs(rules), ] { $($item)* } $state }
             };
             (@announce_format "2" ($($args:tt)*), $($item:tt)*) => {};
         }
@@ -2720,8 +2699,8 @@ pub mod defs {
         /// A `macro_rules!` check that owns nothing: it forwards the state unchanged.
         #[macro_export]
         macro_rules! plain_rules_check {
-            (@announce_format "2" @__announce_attrs [ $($hp:ident)? $(:: $hs:ident)* ! , $($np:ident)? $(:: $ns:ident)* ! $(, $($rest:tt)*)? ] { $($state:tt)* }) => {
-                $($np)? $(:: $ns)* ! { @announce_format "2" @__announce_attrs [ $($np)? $(:: $ns)* ! $(, $($rest)*)? ] { $($state)* } }
+            (@announce_format "2" [ $($hp:ident)? $(:: $hs:ident)* ! , $($np:ident)? $(:: $ns:ident)* ! $(, $($rest:tt)*)? ] $key:ident ! => [ $($meta:tt)* ] { $($item:tt)* } $state:tt) => {
+                $($np)? $(:: $ns)* ! { @announce_format "2" [ $($np)? $(:: $ns)* ! $(, $($rest)*)? ] $key ! => [ $($meta)* ] { $($item)* } $state }
             };
             (@announce_format "2" ($($args:tt)*), $($item:tt)*) => {};
         }
@@ -2732,8 +2711,8 @@ pub mod defs {
         /// prefix as optional, so it also answers a query by hand.
         #[macro_export]
         macro_rules! unprefixed_rules_check {
-            ($(@announce_format "2")? @__announce_attrs [ $($hp:ident)? $(:: $hs:ident)* ! , $($np:ident)? $(:: $ns:ident)* ! $(, $($rest:tt)*)? ] { $($state:tt)* }) => {
-                $($np)? $(:: $ns)* ! { @__announce_attrs [ $($np)? $(:: $ns)* ! $(, $($rest)*)? ] { $($state)* attrs(unprefixed) } }
+            ($(@announce_format "2")? [ $($hp:ident)? $(:: $hs:ident)* ! , $($np:ident)? $(:: $ns:ident)* ! $(, $($rest:tt)*)? ] $key:ident ! => [ $($meta:tt)* ] { $($item:tt)* } $state:tt) => {
+                $($np)? $(:: $ns)* ! { [ $($np)? $(:: $ns)* ! $(, $($rest)*)? ] $key ! => [ $($meta)* attrs(unprefixed), ] { $($item)* } $state }
             };
             ($(@announce_format "2")? ($($args:tt)*), $($item:tt)*) => {};
         }
@@ -2745,8 +2724,8 @@ pub mod defs {
         // `crate::head_check` in the pattern is the path the item below writes, on purpose.
         #[allow(clippy::crate_in_macro_def)]
         macro_rules! head_check {
-            (@announce_format "2" @__announce_attrs [ crate::head_check ! , $($np:ident)? $(:: $ns:ident)* ! $(, $($rest:tt)*)? ] { $($state:tt)* }) => {
-                $($np)? $(:: $ns)* ! { @announce_format "2" @__announce_attrs [ $($np)? $(:: $ns)* ! $(, $($rest)*)? ] { $($state)* attrs(head_seen) } }
+            (@announce_format "2" [ crate::head_check ! , $($np:ident)? $(:: $ns:ident)* ! $(, $($rest:tt)*)? ] $key:ident ! => [ $($meta:tt)* ] { $($item:tt)* } $state:tt) => {
+                $($np)? $(:: $ns)* ! { @announce_format "2" [ $($np)? $(:: $ns)* ! $(, $($rest)*)? ] $key ! => [ $($meta)* attrs(head_seen), ] { $($item)* } $state }
             };
             (@announce_format "2" ($($args:tt)*), $($item:tt)*) => {};
         }

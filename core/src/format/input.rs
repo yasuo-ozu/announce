@@ -1,7 +1,7 @@
 //! What a callback receives, [`Input`], and [`Gather`], the answer of [`Input::gather`].
 
-use crate::format::{parse_format, Cont, ContList, Entry, Meta};
-use proc_macro2::{Ident, TokenStream};
+use crate::format::{parse_format, Cont, ContList, Entry, Meta, OwnedAttrs};
+use proc_macro2::{Ident, Span, TokenStream};
 use syn::parse::{Parse, ParseStream};
 use syn::punctuated::Punctuated;
 use syn::{Path, Result, Token};
@@ -383,6 +383,132 @@ impl Input {
         Gather::Fetch(self.fetch_conts(missing))
     }
 
+    /// Whether this call is the attribute query that `#[announce(my_lib::check, ..)]` sends to its
+    /// checks: the last element of the list is the hidden macro `finish!` of announce, a path that
+    /// ends with `__private::finish` (`::announce::__private::finish!`; the leading part is the
+    /// path of the `announce` crate, as the definer gave it).
+    ///
+    /// The query is an ordinary `Input` with one entry, `NAME! => [..] { ITEM }`. Only a check
+    /// answers it, with [`answer`](Self::answer) (`announce::check` has the protocol).
+    /// [`callback()`](crate::format::callback) and
+    /// [`transformer()`](crate::transform::transformer) report an error when they get one.
+    ///
+    /// ```
+    /// # use announce_core as announce;
+    /// use announce::format::Input;
+    /// let query: Input = syn::parse_quote! {
+    ///     [a::check!, ::announce::__private::finish!] S! => [] { struct S; } { [1u64; attr ()] }
+    /// };
+    /// assert!(query.is_attrs_query());
+    /// let call: Input = syn::parse_quote! { [cb!] a::S! => [] { struct S; } };
+    /// assert!(!call.is_attrs_query());
+    /// ```
+    pub fn is_attrs_query(&self) -> bool {
+        match self.list.0.last() {
+            Some(Cont::Bang(p)) => {
+                let mut names = p.segments.iter().rev().map(|s| &s.ident);
+                matches!(
+                    (names.next(), names.next()),
+                    (Some(a), Some(b)) if a == "finish" && b == "__private"
+                )
+            }
+            _ => false,
+        }
+    }
+
+    /// An error for a callback or a transformer (`who`) that got the attribute query.
+    pub(crate) fn refuse_query(&self, who: &str) -> Result<()> {
+        if !self.is_attrs_query() {
+            return Ok(());
+        }
+        Err(syn::Error::new(
+            Span::call_site(),
+            format!(
+                "announce: this {who} received the attribute query that `#[announce]` sends to \
+                 its checks (the last element of its list is the `finish!` of announce), and only \
+                 a check answers it. Is the {who} listed in `#[announce(..)]`? That list is for \
+                 checks: name a {who} in the call of a trampoline instead. See the \
+                 `announce::check` docs",
+                who = who
+            ),
+        ))
+    }
+
+    /// Answers the attribute query for a check that owns the names `owned`: the call to the
+    /// next element of the list. It is a transformer step. The call has the prefix
+    /// `@announce_format "2"`, the list without its head, the entry with `attrs(..)` added to
+    /// its `META` (nothing is added if `owned` is empty), and the rest unchanged. The `META` of
+    /// the call ends with a comma, so that a `macro_rules!` check can write its own element after
+    /// it.
+    ///
+    /// A repeated name is kept once, and a raw identifier (`r#type`) is its plain name. The
+    /// result is a `compile_error!` in these cases:
+    ///
+    /// - a name is reserved (a name that rustc, a standard tool or announce uses);
+    /// - the list is empty, does not start with a macro, or has no element after its head;
+    /// - the call is not the attribute query ([`is_attrs_query`](Self::is_attrs_query));
+    /// - the query has not exactly one entry.
+    ///
+    /// [`checker`](crate::check::checker) does this for a proc-macro check. The
+    /// [module docs](crate::check#the-query) have the protocol.
+    ///
+    /// ```
+    /// # use announce_core as announce;
+    /// use announce::format::Input;
+    /// let query: Input = syn::parse_quote! {
+    ///     @announce_format "2"
+    ///     [a::check!, b::check!, ::announce::__private::finish!]
+    ///     S! => [] { struct S; }
+    ///     { [1u64; attr ()] }
+    /// };
+    /// // `a::check` owns `my_lib`: the call goes to `b::check`.
+    /// let out = query.answer(&[syn::parse_quote!(my_lib)]).to_string();
+    /// assert!(out.starts_with("b :: check !"), "{}", out);
+    /// assert!(out.contains("S ! => [attrs (my_lib) ,] { struct S ; }"), "{}", out);
+    /// ```
+    pub fn answer(&self, owned: &[Ident]) -> TokenStream {
+        self.try_answer(owned)
+            .unwrap_or_else(|e| e.to_compile_error())
+    }
+
+    fn try_answer(&self, owned: &[Ident]) -> Result<TokenStream> {
+        let here = Span::call_site();
+        let owned = OwnedAttrs::from_idents(owned.iter().cloned());
+        owned.check_names()?;
+        let mut it = self.list.0.iter();
+        if !matches!(it.next(), Some(Cont::Bang(_))) {
+            return Err(syn::Error::new(here, "announce: the list of the attribute query is empty or does not start with a macro: it must start with the macro that is called (this check) and end with `finish!`. A check before this one did not forward its list (without its own first element)"));
+        }
+        if !matches!(it.clone().next(), Some(Cont::Bang(_))) {
+            return Err(syn::Error::new(here, "announce: the attribute query has no macro to call after this check: the list ends with this check, and `finish!` must end it. A check before this one forwarded too little of its list"));
+        }
+        if !self.is_attrs_query() {
+            return Err(syn::Error::new(here, "announce: this check received a call that is neither its own input, `(ARGS), ITEM`, nor the attribute query that `#[announce]` sends first (the last element of the list of the query is the `finish!` of announce). If it is the query, a check before this one dropped the end of its list. See the `announce::check` docs"));
+        }
+        let entry = match self.entries.as_slice() {
+            [entry] => entry,
+            entries => {
+                return Err(syn::Error::new(
+                    here,
+                    format!(
+                        "announce: the attribute query must have exactly one entry, `NAME! => [..] {{ ITEM }}`, but this one has {}. A check before this one changed the query: a check must forward the entry, and may only add `attrs(name, ..)` to its `META`",
+                        entries.len()
+                    ),
+                ));
+            }
+        };
+        let mut meta: Vec<Meta> = entry.meta.clone();
+        if !owned.is_empty() {
+            meta.push(syn::parse2(owned.to_token_stream())?);
+        }
+        let tail: ContList = it.cloned().collect();
+        let (key, item, rest) = (&entry.key, &entry.item, &self.rest);
+        Ok(tail.invoke_with_options(
+            self.options.as_ref(),
+            quote! { #key => [ #(#meta ,)* ] { #item } #rest },
+        ))
+    }
+
     /// Continues the chain: drops the head and invokes the next element. Returns
     /// `None` if the head was the last element.
     pub fn forward(&self) -> Option<TokenStream> {
@@ -444,6 +570,162 @@ mod tests {
         assert_eq!(order, ["p::D", "a::F"]);
         let fwd = input.forward().unwrap().to_string();
         assert!(fwd.contains("__AnnouncePayload"), "{}", fwd);
+    }
+
+    /// The query for `S`, as `a::check!` gets it.
+    fn query() -> Input {
+        syn::parse_quote! {
+            @announce_format "2"
+            [a::check!, b::check!, ::announce::__private::finish!]
+            S! => [] { struct S; }
+            { [1u64; attr (x)] }
+        }
+    }
+
+    /// Plays the call that `answer` made, as the next check receives it.
+    fn received(call: TokenStream) -> Input {
+        syn::parse2(syn::parse2::<syn::Macro>(call).unwrap().tokens).unwrap()
+    }
+
+    #[test]
+    fn the_attribute_query_is_an_input_with_one_entry() {
+        let q = query();
+        assert!(q.is_attrs_query());
+        assert_eq!(q.format.as_deref(), Some("2"));
+        assert_eq!(q.entries.len(), 1);
+        assert_eq!(s(q.entries[0].key.path()), "S");
+        assert!(q.entries[0].meta.is_empty());
+        assert_eq!(s(&q.entries[0].item), "structS;");
+        assert_eq!(s(&q.rest), "{[1u64;attr(x)]}");
+        // Only a list that ends with the `finish!` of announce is a query, whatever the path of the
+        // `announce` crate is.
+        for last in [
+            "::announce::__private::finish!",
+            "ann::__private::finish!",
+            "crate::__private::finish!",
+            "::my_lib::announce::__private::finish!",
+        ] {
+            let i: Input =
+                syn::parse_str(&format!("[a!, {}] S! => [] {{ struct S; }}", last)).unwrap();
+            assert!(i.is_attrs_query(), "{}", last);
+        }
+        for list in [
+            "[]",
+            "[a!]",
+            "[a!, finish!]",
+            "[a!, __private::other!]",
+            "[a!, x::finish!]",
+            "[a!, ::announce::__private::finish!, cb!]",
+            "[#[derive(p::D)] N]",
+        ] {
+            let i: Input = syn::parse_str(&format!("{} S! => [] {{ struct S; }}", list)).unwrap();
+            assert!(!i.is_attrs_query(), "{}", list);
+        }
+    }
+
+    #[test]
+    fn answer_adds_attrs_to_the_meta_and_calls_the_next_element() {
+        let out = s(query().answer(&crate::test_util::idents(&["a", "c"])));
+        assert_eq!(
+            out,
+            "b::check!{@announce_format\"2\"[b::check!,::announce::__private::finish!]S!=>[attrs(a,c),]{structS;}{[1u64;attr(x)]}}"
+        );
+        // Nothing is added for a check that owns no name.
+        let out = s(query().answer(&[]));
+        assert_eq!(
+            out,
+            "b::check!{@announce_format\"2\"[b::check!,::announce::__private::finish!]S!=>[]{structS;}{[1u64;attr(x)]}}"
+        );
+        // A repeated name is kept once, and a raw identifier is its plain name.
+        let names = [
+            syn::parse_quote!(a),
+            syn::parse_quote!(r#a),
+            syn::parse_quote!(r#b),
+        ];
+        assert!(s(query().answer(&names)).contains("[attrs(a,b),]"));
+    }
+
+    #[test]
+    fn two_checks_answer_with_two_elements_in_the_meta() {
+        let first = received(query().answer(&crate::test_util::idents(&["a"])));
+        assert!(first.is_attrs_query());
+        assert_eq!(first.list.0.len(), 2);
+        assert_eq!(s(&first.entries[0].meta[0]), "attrs(a)");
+        let second = first.answer(&crate::test_util::idents(&["b", "a"]));
+        assert_eq!(
+            s(&second),
+            "::announce::__private::finish!{@announce_format\"2\"[::announce::__private::finish!]S!=>[attrs(a),attrs(b,a),]{structS;}{[1u64;attr(x)]}}"
+        );
+        let last = received(second);
+        assert_eq!(s(&last.list), "[::announce::__private::finish!]");
+        // The names are merged, in the order of first use.
+        let names: Vec<String> = last.entries[0]
+            .owned_attrs()
+            .iter()
+            .map(|n| n.to_string())
+            .collect();
+        assert_eq!(names, ["a", "b"]);
+        // A check that owns nothing in between changes nothing.
+        let mid = received(query().answer(&crate::test_util::idents(&["a"])));
+        let after = received(mid.answer(&[]));
+        assert_eq!(s(&after.entries[0].meta[0]), "attrs(a)");
+    }
+
+    #[test]
+    fn answer_is_a_compile_error_for_a_call_that_does_not_fit() {
+        use crate::test_util::idents;
+        let err = |input: Input, owned: &[&str]| {
+            let out = s(input.answer(&idents(owned)));
+            assert!(out.starts_with("::core::compile_error!"), "{}", out);
+            out
+        };
+        // Not the query: a callback call, and a list that lost its end.
+        let call: Input = syn::parse_quote! { [a!, b!] S! => [] { struct S; } };
+        assert!(err(call, &[]).contains("neitheritsowninput"));
+        // Not exactly one entry.
+        let none: Input = syn::parse_quote! { [a!, ::p::__private::finish!] };
+        assert!(err(none, &[]).contains("exactlyoneentry"));
+        let two: Input = syn::parse_quote! {
+            [a!, ::p::__private::finish!] S! => [] { struct S; } T! => [] { struct T; }
+        };
+        assert!(err(two, &[]).contains("exactlyoneentry"));
+        // The list: empty, no macro first, nothing after the head.
+        for (list, said) in [
+            ("[]", "muststartwiththemacrothatiscalled"),
+            ("[#[derive(A)], b!]", "muststartwiththemacrothatiscalled"),
+            ("[a!]", "nomacrotocallafterthischeck"),
+            ("[a!, #[derive(A)]]", "nomacrotocallafterthischeck"),
+        ] {
+            let i: Input = syn::parse_str(&format!("{} S! => [] {{ struct S; }}", list)).unwrap();
+            assert!(err(i, &[]).contains(said), "{}", list);
+        }
+        // A reserved name.
+        assert!(err(query(), &["doc"]).contains("`doc`cannotbeanownedattributename"));
+    }
+
+    #[test]
+    fn a_callback_and_a_transformer_refuse_the_attribute_query() {
+        let q = template_quote::quote! {
+            [a!, ::announce::__private::finish!] S! => [] { struct S; } { st }
+        };
+        let out = s(crate::format::callback(q.clone(), |_| unreachable!()));
+        assert!(
+            out.starts_with("::core::compile_error!")
+                && out.contains("thiscallbackreceivedtheattributequery")
+                && out.contains("onlyacheckanswersit"),
+            "{}",
+            out
+        );
+        let out = s(crate::transform::transformer(q, |_| unreachable!()));
+        assert!(
+            out.starts_with("::core::compile_error!")
+                && out.contains("thistransformerreceivedtheattributequery"),
+            "{}",
+            out
+        );
+        // The same input without the `finish!` is an ordinary call.
+        let call = template_quote::quote! { [a!, cb!] S! => [] { struct S; } };
+        assert!(!s(crate::transform::transformer(call, Ok)).contains("compile_error"));
     }
 
     #[test]

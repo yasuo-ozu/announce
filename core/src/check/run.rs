@@ -10,8 +10,9 @@ use syn::{Attribute, Result, Token};
 /// and that answers `#[announce]`'s attribute query.
 ///
 /// - `input` is the input of the proc macro: either the attribute query
-///   `@__announce_attrs [..] { .. }` or the check's own input, `(ARGS), ITEM`
-///   ([`CheckCall`]), each after the prefix `@announce_format "2"` that announce writes.
+///   (`[LIST] NAME! => [..] { ITEM } REST`, an [`Input`](crate::format::Input)) or the check's own input,
+///   `(ARGS), ITEM` ([`CheckCall`]), each after the prefix `@announce_format "2"` that announce
+///   writes.
 /// - `attributes` lists the attribute names that the check owns, as identifiers:
 ///   `#[announce(my_lib::my_check)]` then lets the item carry `#[my_lib]`,
 ///   `#[my_lib(..)]` and `#[my_lib::..]` attributes. Write them with `syn::parse_quote!(my_lib)`,
@@ -23,7 +24,7 @@ use syn::{Attribute, Result, Token};
 ///   the owned attributes, and `owned_attrs`, the names in `attributes`) and returns the tokens
 ///   to emit, or a `syn::Error`. A check usually returns nothing, or an `Err`.
 ///
-/// The query is answered with `attributes` ([`Query::answer`](crate::check::Query::answer)) and `f` is not called.
+/// The query is answered with `attributes` ([`Input::answer`](crate::format::Input::answer)) and `f` is not called.
 /// For the check's own input, the result is what `f` returns. A `syn::Error` (the
 /// input does not parse, a name in `attributes` is reserved (a name
 /// that rustc, a standard tool or announce uses), or `f` fails) becomes a `compile_error!`, like in
@@ -79,7 +80,9 @@ use syn::{Attribute, Result, Token};
 /// assert_eq!(run(syn::parse_quote! { (), struct S { a: u8 } }), "");
 /// assert!(run(syn::parse_quote! { (), struct S(u8); }).contains("compile_error"));
 /// // The query is answered with the names, and the check is not run.
-/// let out = run(syn::parse_quote! { @__announce_attrs [ me!, next! ] { st } });
+/// let out = run(syn::parse_quote! {
+///     [ me!, next!, ::announce::__private::finish! ] S! => [] { struct S; } { st }
+/// });
 /// assert!(out.contains("next !") && out.contains("attrs (my_lib)"), "{}", out);
 /// ```
 pub fn checker(
@@ -181,13 +184,13 @@ impl CheckInput {
 impl Parse for CheckInput {
     fn parse(input: ParseStream) -> Result<Self> {
         parse_format(input)?;
-        if input.peek(Token![@]) {
+        if input.peek(syn::token::Bracket) {
             return Err(input.error(
-                "announce: this check received the attribute query `@__announce_attrs` that \
-                 `#[announce]` sends first, and does not answer it. Run the check with \
+                "announce: this check received the attribute query that `#[announce]` sends \
+                 first, and does not answer it. Run the check with \
                  `announce::check::checker`, or parse `announce::check::CheckCall` and answer \
-                 `Query` (a `macro_rules!` check needs one more arm); every check must \
-                 answer. See the `announce::check` docs",
+                 the query with `Input::answer` (a `macro_rules!` check needs one more arm); \
+                 every check must answer. See the `announce::check` docs",
             ));
         }
         let content;
@@ -210,14 +213,19 @@ mod tests {
     use syn::parse_quote;
     use template_quote::quote;
 
+    /// The query that `b::check!` gets from `a::check!`.
+    fn query() -> TokenStream {
+        template_quote::quote! {
+            [ a::check!, b::check!, f::__private::finish! ] S! => [] { struct S; } { st }
+        }
+    }
+
     #[test]
     fn check_input_reports_the_query_it_does_not_answer() {
-        let e = syn::parse2::<CheckInput>(template_quote::quote! {
-            @__announce_attrs [ c!, f! ] { st }
-        })
-        .err()
-        .unwrap()
-        .to_string();
+        let e = syn::parse2::<CheckInput>(query())
+            .err()
+            .unwrap()
+            .to_string();
         assert!(
             e.contains("does not answer it") && e.contains("announce::check::checker`"),
             "{}",
@@ -231,29 +239,30 @@ mod tests {
 
     #[test]
     fn check_answers_the_query_without_running_the_closure() {
-        let q = || -> TokenStream {
-            syn::parse_quote! { @__announce_attrs [ a::check!, b::check!, f::finish! ] { st } }
-        };
         let mut ran = false;
-        let out = checker(q(), &[parse_quote!(my_lib), parse_quote!(other)], |_| {
-            ran = true;
-            Ok(TokenStream::new())
-        });
+        let out = checker(
+            query(),
+            &[parse_quote!(my_lib), parse_quote!(other)],
+            |_| {
+                ran = true;
+                Ok(TokenStream::new())
+            },
+        );
         assert!(!ran);
         assert_eq!(
             s(out),
-            "b::check!{@announce_format\"2\"@__announce_attrs[b::check!,f::finish!]{stattrs(my_lib,other)}}"
+            "b::check!{@announce_format\"2\"[b::check!,f::__private::finish!]S!=>[attrs(my_lib,other),]{structS;}{st}}"
         );
-        let out = checker(q(), &[], |_| panic!("the query is not a call"));
+        let out = checker(query(), &[], |_| panic!("the query is not a call"));
         assert_eq!(
             s(out),
-            "b::check!{@announce_format\"2\"@__announce_attrs[b::check!,f::finish!]{st}}"
+            "b::check!{@announce_format\"2\"[b::check!,f::__private::finish!]S!=>[]{structS;}{st}}"
         );
         // A raw identifier is its plain name, also when it comes first, and a repeated name
         // is kept once, in the order of first use.
         let plain_type = Ident::new("type", Span::call_site());
         let out = checker(
-            q(),
+            query(),
             &[
                 parse_quote!(r#type),
                 plain_type,
@@ -264,20 +273,31 @@ mod tests {
         );
         assert_eq!(
             s(out),
-            "b::check!{@announce_format\"2\"@__announce_attrs[b::check!,f::finish!]{stattrs(type,a)}}"
+            "b::check!{@announce_format\"2\"[b::check!,f::__private::finish!]S!=>[attrs(type,a),]{structS;}{st}}"
         );
-        let out = checker(q(), &[parse_quote!(r#type)], |_| unreachable!());
+        let out = checker(query(), &[parse_quote!(r#type)], |_| unreachable!());
         assert_eq!(
             s(out),
-            "b::check!{@announce_format\"2\"@__announce_attrs[b::check!,f::finish!]{stattrs(type)}}"
+            "b::check!{@announce_format\"2\"[b::check!,f::__private::finish!]S!=>[attrs(type),]{structS;}{st}}"
         );
-        // The answer of `Query` is kept as is: a list that does not fit is a compile error.
+        // The answer of `Input::answer` is kept as is: a list that does not fit is a compile error.
         let out = s(checker(
-            syn::parse_quote! { @__announce_attrs [ a::check! ] { st } },
+            syn::parse_quote! { [ a::check! ] S! => [] { struct S; } { st } },
             &[],
             |_| unreachable!(),
         ));
         assert!(out.contains("compile_error") && out.contains("nomacrotocallafterthischeck"));
+        // A call that is neither the check's own input nor the query.
+        let out = s(checker(
+            syn::parse_quote! { (expr) [ a::check!, b::check! ] S! => [] { struct S; } },
+            &[],
+            |_| unreachable!(),
+        ));
+        assert!(
+            out.contains("compile_error") && out.contains("neitheritsowninput"),
+            "{}",
+            out
+        );
     }
 
     #[test]
@@ -336,7 +356,7 @@ mod tests {
         }));
         assert!(!ran && out.contains("compile_error"), "{}", out);
         for input in [
-            syn::parse_quote! { @__announce_attrs [ a!, f::finish! ] { st } },
+            syn::parse_quote! { [ a!, f::__private::finish! ] S! => [] { struct S; } { st } },
             syn::parse_quote! { (), struct S; },
         ] {
             let out = s(checker(

@@ -57,8 +57,8 @@ pub struct ViaSpy;
 /// A check that owns an attribute: the query ends at `finish!`, which is reached
 /// through the renamed dependency (`::ann::__private::finish!`).
 macro_rules! rename_check {
-    (@announce_format "2" @__announce_attrs [ $($hp:ident)? $(:: $hs:ident)* ! , $($np:ident)? $(:: $ns:ident)* ! $(, $($rest:tt)*)? ] { $($state:tt)* }) => {
-        $($np)? $(:: $ns)* ! { @announce_format "2" @__announce_attrs [ $($np)? $(:: $ns)* ! $(, $($rest)*)? ] { $($state)* attrs(renamed_attr) } }
+    (@announce_format "2" [ $($hp:ident)? $(:: $hs:ident)* ! , $($np:ident)? $(:: $ns:ident)* ! $(, $($rest:tt)*)? ] $key:ident ! => [ $($meta:tt)* ] { $($item:tt)* } $state:tt) => {
+        $($np)? $(:: $ns)* ! { @announce_format "2" [ $($np)? $(:: $ns)* ! $(, $($rest)*)? ] $key ! => [ $($meta)* attrs(renamed_attr), ] { $($item)* } $state }
     };
     (@announce_format "2" ($($args:tt)*), $($item:tt)*) => {};
 }

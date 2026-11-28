@@ -1,5 +1,5 @@
 //! `OwnedAttrs`: the attribute names that checks own. It is private: the public API reads and
-//! gives the names as `Ident`s (`Query::answer`, `Entry::owned_attrs`).
+//! gives the names as `Ident`s (`Input::answer`, `Entry::owned_attrs`).
 
 use crate::format::Meta;
 use proc_macro2::{Ident, Span, TokenStream};

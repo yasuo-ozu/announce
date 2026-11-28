@@ -158,9 +158,12 @@
 //! - A trampoline can get two more prefixes after the format prefix, before the rest of the
 //!   input: `@announce_format "2" @__announce_self { PATH } @__announce_dollar { $ } ..`. Only
 //!   trampolines and [`redirect`] use them. Parsing an [`Input`] skips them.
-//! - The calls that announce makes to a check have the prefix too: the query
-//!   `@announce_format "2" @__announce_attrs [..] { STATE }` and the check itself,
-//!   `@announce_format "2" (ARGS), ITEM` ([`check`](crate::check)).
+//! - The calls that announce makes to a check have the prefix too: the query,
+//!   `@announce_format "2" [..] NAME! => [..] { ITEM } REST`, and the check itself,
+//!   `@announce_format "2" (ARGS), ITEM` ([`check`](crate::check)). The query is an ordinary
+//!   [`Input`] with one entry. [`Input::is_attrs_query`] tells it from a callback call, and only
+//!   a check answers it ([`Input::answer`]): a callback or a transformer that gets one reports
+//!   an error.
 //!
 //! The *runner* is a hidden attribute that `#[announce]` puts on an item that has other
 //! attributes. It is not a call of a chain, so it has no `@announce_format`. Its arguments have
@@ -313,7 +316,7 @@ pub(crate) fn split_format(ts: TokenStream) -> (Option<TokenStream>, TokenStream
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::check::{checker, CheckCall, CheckInput, Query};
+    use crate::check::{checker, CheckCall, CheckInput};
     use crate::format::derive_route::payload;
     use crate::test_util::idents;
     use crate::transform::transformer;
@@ -329,6 +332,13 @@ mod tests {
     }
 
     const PREFIX: &str = "@announce_format\"2\"";
+
+    /// The attribute query for `S`, as it reaches the check `me!`, after `prefix`.
+    fn query(prefix: TokenStream) -> TokenStream {
+        template_quote::quote! {
+            #prefix [ me!, ::f::__private::finish! ] S! => [] { struct S; } { st }
+        }
+    }
 
     #[test]
     fn the_version_is_written_once_and_the_prefix_is_made_of_it() {
@@ -393,12 +403,12 @@ mod tests {
             "{}",
             e
         );
-        let query = template_quote::quote! { @announce_format "7" @__announce_attrs [ f! ] { } };
+        let query = template_quote::quote! { @announce_format "7" [ f! ] { } };
         let call = template_quote::quote! { @announce_format "7" (), struct S; };
         let errors = vec![
             syn::parse2::<CheckCall>(query.clone()).err().unwrap(),
             syn::parse2::<CheckCall>(call.clone()).err().unwrap(),
-            syn::parse2::<Query>(query).err().unwrap(),
+            syn::parse2::<Input>(query).err().unwrap(),
             syn::parse2::<CheckInput>(call).err().unwrap(),
         ];
         for e in errors {
@@ -443,19 +453,17 @@ mod tests {
                 CheckCall::Query(_) => panic!("the check itself"),
             }
         }
-        for tokens in [
-            template_quote::quote! { @announce_format "2" @__announce_attrs [ me!, f! ] { st } },
-            template_quote::quote! { @__announce_attrs [ me!, f! ] { st } },
-        ] {
-            let q: Query = syn::parse2(tokens.clone()).unwrap();
+        for tokens in [query(format_prefix()), query(TokenStream::new())] {
+            let q: Input = syn::parse2(tokens.clone()).unwrap();
             assert_eq!(q.list.0.len(), 2);
+            assert!(q.is_attrs_query());
             assert!(matches!(
                 syn::parse2::<CheckCall>(tokens).unwrap(),
                 CheckCall::Query(_)
             ));
             // The answer has the prefix, whatever the query had.
             assert!(
-                s(q.answer(&[])).starts_with(&format!("f!{{{}", PREFIX)),
+                s(q.answer(&[])).starts_with(&format!("::f::__private::finish!{{{}", PREFIX)),
                 "{}",
                 s(q.answer(&[]))
             );
@@ -473,7 +481,7 @@ mod tests {
         }
         // The query of the other version is a `compile_error!`, and the check is not run.
         let out = s(checker(
-            template_quote::quote! { @announce_format "3" @__announce_attrs [ me!, f! ] { st } },
+            template_quote::quote! { @announce_format "3" [ me!, f! ] S! => [] { struct S; } { st } },
             &[],
             |_| unreachable!(),
         ));
@@ -530,10 +538,10 @@ mod tests {
             "::x::Y!{{{}@__announce_self{{::x::Y}}@__announce_dollar{{$}}",
             PREFIX
         )));
-        let q: Query = syn::parse_quote! { @__announce_attrs [ me!, f! ] { st } };
+        let q: Input = syn::parse2(query(TokenStream::new())).unwrap();
         starts(q.answer(&[]));
         starts(checker(
-            template_quote::quote! { @__announce_attrs [ me!, f! ] { st } },
+            query(TokenStream::new()),
             &[syn::parse_quote!(a)],
             |_| unreachable!(),
         ));
@@ -612,10 +620,10 @@ mod tests {
             let out = s(callback(call.clone(), |_| Ok(TokenStream::new())));
             assert_eq!(out, "", "{}", s(&call));
         }
-        let query = template_quote::quote! { @__announce_attrs [ me!, f! ] { st } };
+        let query = query(TokenStream::new());
         let own = template_quote::quote! { (a), struct S; };
-        let q: Query = syn::parse2(query.clone()).unwrap();
-        no_error("Query::answer", &s(q.answer(&idents(&["x"]))));
+        let q: Input = syn::parse2(query.clone()).unwrap();
+        no_error("Input::answer", &s(q.answer(&idents(&["x"]))));
         assert!(matches!(
             syn::parse2::<CheckCall>(query.clone()).unwrap(),
             CheckCall::Query(_)
@@ -628,7 +636,7 @@ mod tests {
         let answered = s(checker(query, &[syn::parse_quote!(x)], |_| unreachable!()));
         no_error("check (query)", &answered);
         assert!(
-            answered.starts_with(&format!("f!{{{}", PREFIX)),
+            answered.starts_with(&format!("::f::__private::finish!{{{}", PREFIX)),
             "{}",
             answered
         );
@@ -662,14 +670,15 @@ mod tests {
                 |_| unreachable!(),
             ))
         };
-        let with = answer(template_quote::quote! {
-            @announce_format "2" @__announce_attrs [ me!, f! ] { st }
-        });
-        let without = answer(template_quote::quote! { @__announce_attrs [ me!, f! ] { st } });
+        let with = answer(query(format_prefix()));
+        let without = answer(query(TokenStream::new()));
         assert_eq!(with, without);
         assert_eq!(
             with,
-            format!("f!{{{}@__announce_attrs[f!]{{stattrs(my_lib)}}}}", PREFIX)
+            format!(
+                "::f::__private::finish!{{{}[::f::__private::finish!]S!=>[attrs(my_lib),]{{structS;}}{{st}}}}",
+                PREFIX
+            )
         );
     }
 

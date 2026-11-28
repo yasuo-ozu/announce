@@ -94,7 +94,7 @@ pub mod macros {
 
     /// A check that reads the attribute query by hand and asserts that the list is
     /// headed by this very macro, whatever path it is written with. It owns `probed`, and
-    /// answers with `Query::answer`, which drops the head and calls the next element.
+    /// answers with `Input::answer`, which drops the head and calls the next element.
     #[proc_macro]
     pub fn head_probe(input: TokenStream) -> TokenStream {
         match syn::parse::<CheckCall>(input) {
