@@ -32,13 +32,13 @@ all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
 [dependencies]
-announce-macros = { path = "announce-macros", version = "0.2.0" }
+announce-macros = { path = "announce-macros", version = "=0.2.0" }
 # Re-exported as `announce::machinery` (the generation code behind `#[announce]`
 # callable from other proc-macro crates) and as
 # `announce::format`, `announce::check` and `announce::transform` (the helpers
 # for callbacks, checks and transformers, and the wire format). Optional:
 # `announce-macros` depends on it anyway, but only for the host.
-announce-core = { path = "announce-core", version = "0.2.0", optional = true }
+announce-core = { path = "announce-core", version = "=0.2.0", optional = true }
 # Re-exported as `announce::type_leak`. Optional, like announce-core. The same
 # version as announce-core's, so both are one crate in the graph.
 type-leak = { version = "0.10.0", optional = true }
