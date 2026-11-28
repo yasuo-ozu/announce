@@ -39,7 +39,7 @@ pub mod dollar_no_prefix {
     announce_test_defs = defs,
     should_error = "a derive/attribute continuation emits items, so it cannot be used with `(expr)`",
     should_spanned = "announce_test_defs::kinds::Greet! { (expr) [announce_test_defs::kinds::Greet!, #[derive(::announce_test_defs::conflict::Parse)] N, cb!] }",
-    should_spanned = "announce_test_defs::kinds::Greet! { @announce_format \"1\" (expr) [announce_test_defs::kinds::Greet!, #[derive(::announce_test_defs::conflict::Parse)] N, cb!] }",
+    should_spanned = "announce_test_defs::kinds::Greet! { @announce_format \"2\" (expr) [announce_test_defs::kinds::Greet!, #[derive(::announce_test_defs::conflict::Parse)] N, cb!] }",
     should_warn = "unused macro definition: `cb`",
     should_spanned = "cb",
     should_error = "aborting due to 2 previous errors; 1 warning emitted\n"
@@ -58,7 +58,7 @@ pub mod expr_position {
         };
         // The same with the format prefix, as a call from a helper has it.
         let _ = announce_test_defs::kinds::Greet! {
-            @announce_format "1" (expr) [announce_test_defs::kinds::Greet!, #[derive(::announce_test_defs::conflict::Parse)] N, cb!]
+            @announce_format "2" (expr) [announce_test_defs::kinds::Greet!, #[derive(::announce_test_defs::conflict::Parse)] N, cb!]
         };
     }
 }
@@ -170,7 +170,7 @@ pub mod large_errors {
     }
 }
 
-// A call with `@announce_format "2"`, a version of the wire format that this announce
+// A call with `@announce_format "1"`, a version of the wire format that this announce
 // does not read: an item announced, or a macro written, with another version of
 // announce. The parsers of announce say so in one error that names both versions.
 #[subcrate(
@@ -178,47 +178,47 @@ pub mod large_errors {
     announce_test_defs = defs,
     announce_test_derive = derive,
     should_error = "incompatible wire format",
-    should_spanned = "\"2\"",
+    should_spanned = "\"1\"",
     should_error = "invalid trampoline input",
     should_error = "this error originates in the macro `announce_test_defs::kinds::Greet`",
     should_error = "this error originates in the macro `announce_test_defs::kinds::with_macro`",
     should_error = "this error originates in the macro `announce_test_defs::large::BigTrait`",
     should_error = "this error originates in the macro `announce_test_defs::large::big_mod`",
-    should_spanned = "announce_test_defs::kinds::Greet! { @announce_format \"2\" [announce_test_defs::kinds::Greet!, announce_test_derive::format_report!] B }",
-    should_spanned = "announce_test_defs::kinds::with_macro! { @announce_format \"2\" [announce_test_defs::kinds::with_macro!, announce_test_derive::format_report!] C }",
-    should_spanned = "announce_test_defs::large::BigTrait! { @announce_format \"2\" [announce_test_defs::large::BigTrait!, announce_test_derive::format_report!] D }",
-    should_spanned = "announce_test_defs::large::big_mod! { @announce_format \"2\" @__announce_self { announce_test_defs::large::big_mod } @__announce_dollar { $ } (my_opt) [announce_test_defs::large::big_mod!, announce_test_derive::format_report!] E }",
+    should_spanned = "announce_test_defs::kinds::Greet! { @announce_format \"1\" [announce_test_defs::kinds::Greet!, announce_test_derive::format_report!] B }",
+    should_spanned = "announce_test_defs::kinds::with_macro! { @announce_format \"1\" [announce_test_defs::kinds::with_macro!, announce_test_derive::format_report!] C }",
+    should_spanned = "announce_test_defs::large::BigTrait! { @announce_format \"1\" [announce_test_defs::large::BigTrait!, announce_test_derive::format_report!] D }",
+    should_spanned = "announce_test_defs::large::big_mod! { @announce_format \"1\" @__announce_self { announce_test_defs::large::big_mod } @__announce_dollar { $ } (my_opt) [announce_test_defs::large::big_mod!, announce_test_derive::format_report!] E }",
     should_error = "aborting due to 7 previous errors\n"
 )]
 pub mod format_mismatch {
     // A proc-macro callback (`announce::format::Input`).
-    announce_test_derive::format_report! { @announce_format "2" [announce_test_derive::format_report!] A }
+    announce_test_derive::format_report! { @announce_format "1" [announce_test_derive::format_report!] A }
 
     // A proc-macro check, called by the definition (`announce::check::check`).
-    announce_test_derive::no_tuple! { @announce_format "2" (), struct S { a: u8 } }
+    announce_test_derive::no_tuple! { @announce_format "1" (), struct S { a: u8 } }
 
     // The end of the attribute query (`finish!`).
     announce::__private::finish! {
-        @announce_format "2" @__announce_attrs [announce::__private::finish!] { [1u64; attr () { struct T; }] }
+        @announce_format "1" @__announce_attrs [announce::__private::finish!] { [1u64; attr () { struct T; }] }
     }
 
     // A trampoline is a `macro_rules!`: it cannot compare versions, and its error says
     // which one it takes.
     announce_test_defs::kinds::Greet! {
-        @announce_format "2" [announce_test_defs::kinds::Greet!, announce_test_derive::format_report!] B
+        @announce_format "1" [announce_test_defs::kinds::Greet!, announce_test_derive::format_report!] B
     }
 
     // The same for the other layouts (`$` in the item; the item held once), with and without
     // the other prefixes of a call. Only a version that is given is wrong: the same calls
     // without the prefix are fine (format.rs).
     announce_test_defs::kinds::with_macro! {
-        @announce_format "2" [announce_test_defs::kinds::with_macro!, announce_test_derive::format_report!] C
+        @announce_format "1" [announce_test_defs::kinds::with_macro!, announce_test_derive::format_report!] C
     }
     announce_test_defs::large::BigTrait! {
-        @announce_format "2" [announce_test_defs::large::BigTrait!, announce_test_derive::format_report!] D
+        @announce_format "1" [announce_test_defs::large::BigTrait!, announce_test_derive::format_report!] D
     }
     announce_test_defs::large::big_mod! {
-        @announce_format "2" @__announce_self { announce_test_defs::large::big_mod } @__announce_dollar { $ }
+        @announce_format "1" @__announce_self { announce_test_defs::large::big_mod } @__announce_dollar { $ }
         (my_opt) [announce_test_defs::large::big_mod!, announce_test_derive::format_report!] E
     }
 }
@@ -232,7 +232,7 @@ pub mod format_mismatch {
     announce_test_defs = defs,
     announce_test_derive = derive,
     should_error = "`forwards_only!` was fetched but did not provide a definition",
-    should_spanned = "$n)? $(:: $ns)* ! { @announce_format \"1\" ($($o)*) [$($n)? $(:: $ns)* ! $($tail)*] $($r)* }",
+    should_spanned = "$n)? $(:: $ns)* ! { @announce_format \"2\" ($($o)*) [$($n)? $(:: $ns)* ! $($tail)*] $($r)* }",
     should_spanned = "fetched_raw! { [fetched_raw!] (forwards_only) F }",
     should_spanned = "fetched_raw! { [fetched_raw!] (::announce_test_defs::kinds::Shape, forwards_only) G }",
     should_error = "aborting due to 2 previous errors\n"
@@ -241,10 +241,10 @@ pub mod fetch_not_trampoline {
     use announce_test_derive::fetched_raw;
 
     macro_rules! forwards_only {
-        (@announce_format "1" ($($o:tt)*)
+        (@announce_format "2" ($($o:tt)*)
          [$($h:ident)? $(:: $hs:ident)* ! , $($n:ident)? $(:: $ns:ident)* ! $($tail:tt)*]
          $($r:tt)*) => {
-            $($n)? $(:: $ns)* ! { @announce_format "1" ($($o)*) [$($n)? $(:: $ns)* ! $($tail)*] $($r)* }
+            $($n)? $(:: $ns)* ! { @announce_format "2" ($($o)*) [$($n)? $(:: $ns)* ! $($tail)*] $($r)* }
         };
     }
 
@@ -261,7 +261,7 @@ pub mod fetch_not_trampoline {
     ::announce,
     announce_test_derive = derive,
     should_error = "`forwards_only!` was fetched but did not provide a definition",
-    should_spanned = "$n)? $(:: $ns)* ! { @announce_format \"1\" ($($o)*) [$($n)? $(:: $ns)* ! $($tail)*] $($r)* }",
+    should_spanned = "$n)? $(:: $ns)* ! { @announce_format \"2\" ($($o)*) [$($n)? $(:: $ns)* ! $($tail)*] $($r)* }",
     should_spanned = "gathered! { [gathered!] (forwards_only) G }",
     should_error = "aborting due to 1 previous error\n"
 )]
@@ -269,10 +269,10 @@ pub mod gather_not_trampoline {
     use announce_test_derive::gathered;
 
     macro_rules! forwards_only {
-        (@announce_format "1" ($($o:tt)*)
+        (@announce_format "2" ($($o:tt)*)
          [$($h:ident)? $(:: $hs:ident)* ! , $($n:ident)? $(:: $ns:ident)* ! $($tail:tt)*]
          $($r:tt)*) => {
-            $($n)? $(:: $ns)* ! { @announce_format "1" ($($o)*) [$($n)? $(:: $ns)* ! $($tail)*] $($r)* }
+            $($n)? $(:: $ns)* ! { @announce_format "2" ($($o)*) [$($n)? $(:: $ns)* ! $($tail)*] $($r)* }
         };
     }
 

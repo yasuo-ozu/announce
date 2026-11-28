@@ -36,12 +36,12 @@ pub(crate) fn payload(item: TokenStream) -> Option<TokenStream> {
 }
 
 /// For a derive or attribute whose name clashes with a trampoline: if `item` is a
-/// trampoline dummy, returns `target! { @announce_format "1" @__announce_self {
+/// trampoline dummy, returns `target! { @announce_format "2" @__announce_self {
 /// target } @__announce_dollar { $ } payload }`. Otherwise returns `None`.
 ///
 /// `target` is the absolute path of the `#[announce(macro_name = ..)]` macro. Pick
 /// a path that is valid at the user's site. The prefixes are for the trampoline (see
-/// [the wire format](crate::format)). `@announce_format "1"` is the version of
+/// [the wire format](crate::format)). `@announce_format "2"` is the version of
 /// the format; the payload of the dummy starts with it, and it is moved to the front
 /// of the call. The trampoline needs its own path to call itself again, when it holds
 /// a large item once, and a real `$` to un-escape an item or a META that has `$` in it.
@@ -126,7 +126,7 @@ mod tests {
         let out_s = s(&out);
         assert!(
             out_s.starts_with(
-                "::x::Y!{@announce_format\"1\"@__announce_self{::x::Y}@__announce_dollar{$}[#[derive(p::D)]__AnnounceT_"
+                "::x::Y!{@announce_format\"2\"@__announce_self{::x::Y}@__announce_dollar{$}[#[derive(p::D)]__AnnounceT_"
             ),
             "{}",
             out_s

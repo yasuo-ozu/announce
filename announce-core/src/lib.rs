@@ -446,7 +446,7 @@ mod tests {
         assert_eq!(
             out,
             [
-                "#[derive(Debug)]#[::l::announce::__private::__announce_runner(__announce_format_version=\"1\",__announce_sentinel=\"impl\",announce=::l::announce)]pubstructS{puba:u8}",
+                "#[derive(Debug)]#[::l::announce::__private::__announce_runner(__announce_format_version=\"2\",__announce_sentinel=\"impl\",announce=::l::announce)]pubstructS{puba:u8}",
                 CHK
             ]
             .concat()
@@ -514,7 +514,7 @@ mod tests {
         ));
         assert!(
             out.contains(
-                "__announce_runner(__announce_format_version=\"1\",__announce_sentinel=\"impl\",layout=single)"
+                "__announce_runner(__announce_format_version=\"2\",__announce_sentinel=\"impl\",layout=single)"
             ),
             "{}",
             out
@@ -531,7 +531,7 @@ mod tests {
         // `finish!` follow, like a continuation list.
         assert!(
             out.starts_with(
-                "a::check!{@announce_format\"1\"@__announce_attrs[a::check!,b::check!,::l::announce::__private::finish!]{[",
+                "a::check!{@announce_format\"2\"@__announce_attrs[a::check!,b::check!,::l::announce::__private::finish!]{[",
             ),
             "{}",
             out
@@ -710,7 +710,7 @@ mod tests {
             ts("#[other] #[my_lib(x)] pub struct S;"),
         ));
         assert!(
-            first.starts_with("a::check!{@announce_format\"1\"@__announce_attrs"),
+            first.starts_with("a::check!{@announce_format\"2\"@__announce_attrs"),
             "{}",
             first
         );
@@ -722,7 +722,7 @@ mod tests {
         assert_eq!(
             runner,
             [
-                "#[other]#[::l::announce::__private::__announce_runner(__announce_format_version=\"1\",__announce_sentinel=\"impl\",__announce_owned(my_lib),announce=::l::announce,a::check)]#[my_lib(x)]pubstructS;",
+                "#[other]#[::l::announce::__private::__announce_runner(__announce_format_version=\"2\",__announce_sentinel=\"impl\",__announce_owned(my_lib),announce=::l::announce,a::check)]#[my_lib(x)]pubstructS;",
                 CHK
             ]
             .concat()
@@ -798,7 +798,7 @@ mod tests {
             let out = norm(&announce(ts(&attr), ts(&item)));
             // The item is not emitted, so the sentinel is the call of the trampoline.
             let want = format!(
-                "{}#[::l::announce::__private::__announce_runner(__announce_format_version=\"1\",__announce_sentinel=\"macro\",announce=::l::announce,{})]pubstructS;S!{{@announce_format\"1\"@__announce_exists}}",
+                "{}#[::l::announce::__private::__announce_runner(__announce_format_version=\"2\",__announce_sentinel=\"macro\",announce=::l::announce,{})]pubstructS;S!{{@announce_format\"2\"@__announce_exists}}",
                 norm(&ts(other)),
                 opt.replace(' ', "")
             );
@@ -814,7 +814,7 @@ mod tests {
             );
             assert_eq!(out.matches("pubstructS").count(), 1, "{}", out);
             // The runner makes the trampoline and drops the item.
-            let args = format!("__announce_format_version = \"1\", {}", attr);
+            let args = format!("__announce_format_version = \"2\", {}", attr);
             let out = norm(&run_announce(ts(&args), ts("#[doc = \"d\"] pub struct S;")));
             assert!(
                 out.starts_with("#[derive(::l::announce::__private::Capture)]"),
@@ -825,7 +825,7 @@ mod tests {
             // With a check, the query comes first, then the runner.
             let out = norm(&announce(ts(&format!("{}, a::check", attr)), ts(&item)));
             assert!(
-                out.starts_with("a::check!{@announce_format\"1\"@__announce_attrs"),
+                out.starts_with("a::check!{@announce_format\"2\"@__announce_attrs"),
                 "{}",
                 out
             );
@@ -835,8 +835,8 @@ mod tests {
                 "attrs(my_lib)",
             )));
             assert!(
-                end.contains("pubstructS;S!{@announce_format\"1\"@__announce_exists}")
-                    && end.contains("__announce_runner(__announce_format_version=\"1\",__announce_sentinel=\"macro\",__announce_owned(my_lib),"),
+                end.contains("pubstructS;S!{@announce_format\"2\"@__announce_exists}")
+                    && end.contains("__announce_runner(__announce_format_version=\"2\",__announce_sentinel=\"macro\",__announce_owned(my_lib),"),
                 "{}",
                 end
             );
@@ -849,7 +849,7 @@ mod tests {
         // differ are the one merge error. `emit_item` is false if any announcement says so.
         let runner = |opt: &str| {
             format!(
-                "#[::l::announce::__private::__announce_runner(__announce_format_version = \"1\"{})]",
+                "#[::l::announce::__private::__announce_runner(__announce_format_version = \"2\"{})]",
                 opt
             )
         };
@@ -915,7 +915,7 @@ mod tests {
     fn announcements_merge_only_under_one_trampoline_name() {
         let runner = |opts: &str| {
             format!(
-                "#[::l::announce::__private::__announce_runner(__announce_format_version = \"1\"{})]",
+                "#[::l::announce::__private::__announce_runner(__announce_format_version = \"2\"{})]",
                 opts
             )
         };
@@ -929,7 +929,7 @@ mod tests {
         assert!(out.ends_with(&norm(&ts(&item))), "{}", out);
         // The same when one runner expands with another on the item.
         let out = norm(&run_announce(
-            ts("__announce_format_version = \"1\", macro_name = ParseAlt"),
+            ts("__announce_format_version = \"2\", macro_name = ParseAlt"),
             ts(&format!("{} pub trait Parse {{}}", runner(""))),
         ));
         assert!(out.starts_with("::core::compile_error!"), "{}", out);

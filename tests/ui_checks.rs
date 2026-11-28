@@ -58,7 +58,7 @@ pub mod check_no_answer {
 )]
 pub mod check_rules_no_answer {
     macro_rules! check {
-        (@announce_format "1" ($($args:tt)*), $($item:tt)*) => {};
+        (@announce_format "2" ($($args:tt)*), $($item:tt)*) => {};
     }
 
     #[announce::announce(check)]
@@ -193,10 +193,10 @@ pub mod owned_reserved {
 
     // A `macro_rules!` check reports it at `finish!`, at the name it wrote.
     macro_rules! cfg_owner {
-        (@announce_format "1" @__announce_attrs [ $($hp:ident)? $(:: $hs:ident)* ! , $($np:ident)? $(:: $ns:ident)* ! $(, $($rest:tt)*)? ] { $($state:tt)* }) => {
-            $($np)? $(:: $ns)* ! { @announce_format "1" @__announce_attrs [ $($np)? $(:: $ns)* ! $(, $($rest)*)? ] { $($state)* attrs(cfg) } }
+        (@announce_format "2" @__announce_attrs [ $($hp:ident)? $(:: $hs:ident)* ! , $($np:ident)? $(:: $ns:ident)* ! $(, $($rest:tt)*)? ] { $($state:tt)* }) => {
+            $($np)? $(:: $ns)* ! { @announce_format "2" @__announce_attrs [ $($np)? $(:: $ns)* ! $(, $($rest)*)? ] { $($state)* attrs(cfg) } }
         };
-        (@announce_format "1" ($($args:tt)*), $($item:tt)*) => {};
+        (@announce_format "2" ($($args:tt)*), $($item:tt)*) => {};
     }
 
     #[announce::announce(cfg_owner)]
@@ -205,10 +205,10 @@ pub mod owned_reserved {
     }
 
     macro_rules! announce_owner {
-        (@announce_format "1" @__announce_attrs [ $($hp:ident)? $(:: $hs:ident)* ! , $($np:ident)? $(:: $ns:ident)* ! $(, $($rest:tt)*)? ] { $($state:tt)* }) => {
-            $($np)? $(:: $ns)* ! { @announce_format "1" @__announce_attrs [ $($np)? $(:: $ns)* ! $(, $($rest)*)? ] { $($state)* attrs(rustc_thing) } }
+        (@announce_format "2" @__announce_attrs [ $($hp:ident)? $(:: $hs:ident)* ! , $($np:ident)? $(:: $ns:ident)* ! $(, $($rest:tt)*)? ] { $($state:tt)* }) => {
+            $($np)? $(:: $ns)* ! { @announce_format "2" @__announce_attrs [ $($np)? $(:: $ns)* ! $(, $($rest)*)? ] { $($state)* attrs(rustc_thing) } }
         };
-        (@announce_format "1" ($($args:tt)*), $($item:tt)*) => {};
+        (@announce_format "2" ($($args:tt)*), $($item:tt)*) => {};
     }
 
     #[announce::announce(announce_owner)]
@@ -226,25 +226,25 @@ pub mod owned_reserved {
     should_spanned = "oops",
     should_spanned = "#[announce::announce(bad_state)]",
     should_error = "the list of the attribute query is empty or does not start with a macro",
-    should_spanned = "$np)? $(:: $ns)* ! { @announce_format \"1\" @__announce_attrs [] { $($state)* } }",
+    should_spanned = "$np)? $(:: $ns)* ! { @announce_format \"2\" @__announce_attrs [] { $($state)* } }",
     should_spanned = "#[announce::announce(drops_list, announce_test_derive::no_tuple)]",
     should_error = "the attribute query reached `finish!` with an empty list",
-    should_spanned = ":: $ns)* ! { @announce_format \"1\" @__announce_attrs [] { $($state)* } }",
+    should_spanned = ":: $ns)* ! { @announce_format \"2\" @__announce_attrs [] { $($state)* } }",
     should_spanned = "#[announce::announce(drops_list)]",
     should_error = "the attribute query reached `finish!` with elements left in its list",
-    should_spanned = ":: $ns)* ! { @announce_format \"1\" @__announce_attrs [ $($hp)? $(:: $hs)* ! , $($np)? $(:: $ns)* ! $(, $($rest)*)? ] { $($state)* } }",
+    should_spanned = ":: $ns)* ! { @announce_format \"2\" @__announce_attrs [ $($hp)? $(:: $hs)* ! , $($np)? $(:: $ns)* ! $(, $($rest)*)? ] { $($state)* } }",
     should_spanned = "#[announce::announce(keeps_head)]",
     should_error = "head_probe: the list does not start with `head_probe!`",
-    should_spanned = "$np)? $(:: $ns)* ! { @announce_format \"1\" @__announce_attrs [ $($hp)? $(:: $hs)* ! , $($np)? $(:: $ns)* ! $(, $($rest)*)? ] { $($state)* } }",
+    should_spanned = "$np)? $(:: $ns)* ! { @announce_format \"2\" @__announce_attrs [ $($hp)? $(:: $hs)* ! , $($np)? $(:: $ns)* ! $(, $($rest)*)? ] { $($state)* } }",
     should_spanned = "#[announce::announce(keeps_head, announce_test_derive::head_probe)]",
     should_error = "aborting due to 5 previous errors\n"
 )]
 pub mod owned_wrong_state {
     macro_rules! bad_state {
-        (@announce_format "1" @__announce_attrs [ $($hp:ident)? $(:: $hs:ident)* ! , $($np:ident)? $(:: $ns:ident)* ! $(, $($rest:tt)*)? ] { $($state:tt)* }) => {
-            $($np)? $(:: $ns)* ! { @announce_format "1" @__announce_attrs [ $($np)? $(:: $ns)* ! $(, $($rest)*)? ] { $($state)* oops(my_lib) } }
+        (@announce_format "2" @__announce_attrs [ $($hp:ident)? $(:: $hs:ident)* ! , $($np:ident)? $(:: $ns:ident)* ! $(, $($rest:tt)*)? ] { $($state:tt)* }) => {
+            $($np)? $(:: $ns)* ! { @announce_format "2" @__announce_attrs [ $($np)? $(:: $ns)* ! $(, $($rest)*)? ] { $($state)* oops(my_lib) } }
         };
-        (@announce_format "1" ($($args:tt)*), $($item:tt)*) => {};
+        (@announce_format "2" ($($args:tt)*), $($item:tt)*) => {};
     }
 
     #[announce::announce(bad_state)]
@@ -255,10 +255,10 @@ pub mod owned_wrong_state {
     // A check that drops the rest of the list: `finish!` is never reached, and the
     // next check says so.
     macro_rules! drops_list {
-        (@announce_format "1" @__announce_attrs [ $($hp:ident)? $(:: $hs:ident)* ! , $($np:ident)? $(:: $ns:ident)* ! $(, $($rest:tt)*)? ] { $($state:tt)* }) => {
-            $($np)? $(:: $ns)* ! { @announce_format "1" @__announce_attrs [] { $($state)* } }
+        (@announce_format "2" @__announce_attrs [ $($hp:ident)? $(:: $hs:ident)* ! , $($np:ident)? $(:: $ns:ident)* ! $(, $($rest:tt)*)? ] { $($state:tt)* }) => {
+            $($np)? $(:: $ns)* ! { @announce_format "2" @__announce_attrs [] { $($state)* } }
         };
-        (@announce_format "1" ($($args:tt)*), $($item:tt)*) => {};
+        (@announce_format "2" ($($args:tt)*), $($item:tt)*) => {};
     }
 
     #[announce::announce(drops_list, announce_test_derive::no_tuple)]
@@ -276,10 +276,10 @@ pub mod owned_wrong_state {
     // list that the next macro receives is not headed by that macro. `finish!` wants
     // exactly `[ finish! ]` ...
     macro_rules! keeps_head {
-        (@announce_format "1" @__announce_attrs [ $($hp:ident)? $(:: $hs:ident)* ! , $($np:ident)? $(:: $ns:ident)* ! $(, $($rest:tt)*)? ] { $($state:tt)* }) => {
-            $($np)? $(:: $ns)* ! { @announce_format "1" @__announce_attrs [ $($hp)? $(:: $hs)* ! , $($np)? $(:: $ns)* ! $(, $($rest)*)? ] { $($state)* } }
+        (@announce_format "2" @__announce_attrs [ $($hp:ident)? $(:: $hs:ident)* ! , $($np:ident)? $(:: $ns:ident)* ! $(, $($rest:tt)*)? ] { $($state:tt)* }) => {
+            $($np)? $(:: $ns)* ! { @announce_format "2" @__announce_attrs [ $($hp)? $(:: $hs)* ! , $($np)? $(:: $ns)* ! $(, $($rest)*)? ] { $($state)* } }
         };
-        (@announce_format "1" ($($args:tt)*), $($item:tt)*) => {};
+        (@announce_format "2" ($($args:tt)*), $($item:tt)*) => {};
     }
 
     #[announce::announce(keeps_head)]

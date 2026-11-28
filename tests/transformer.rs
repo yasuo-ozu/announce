@@ -89,13 +89,13 @@ pub mod definer {
 }
 
 macro_rules! capture {
-    ($(@announce_format "1")? [$($l:tt)*] $($t:tt)*) => {
+    ($(@announce_format "2")? [$($l:tt)*] $($t:tt)*) => {
         pub const OUT: &str = stringify!($($t)*);
     };
 }
 
 macro_rules! reemit {
-    ($(@announce_format "1")? [$($l:tt)*] $($p:ident)? $(:: $s:ident)* ! => [$($m:tt)*] { $($item:tt)* }) => {
+    ($(@announce_format "2")? [$($l:tt)*] $($p:ident)? $(:: $s:ident)* ! => [$($m:tt)*] { $($item:tt)* }) => {
         $($item)*
     };
 }

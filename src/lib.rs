@@ -26,14 +26,14 @@
 ///
 /// ```text
 /// my_callback! {
-///     @announce_format "1"
+///     @announce_format "2"
 ///     [my_callback!]
 ///     path::to::Greet! => [META] { pub trait Greet { fn hi(&self) -> &'static str; } }
 ///     REST
 /// }
 /// ```
 ///
-/// `@announce_format "1"` is the version of the [wire format]. Announce starts every call it
+/// `@announce_format "2"` is the version of the [wire format]. Announce starts every call it
 /// makes with it. A call by hand needs none.
 ///
 /// `META` lists what the definer attached, such as checks and `meta` entries. In the item,
@@ -61,7 +61,7 @@
 ///   it. The bare names `mock`, `type_leak` and `attrs` are reserved: they are the elements
 ///   that announce writes in `META`. Write a path, such as `my_lib::mock`.
 /// - `path` or `path(args)`, without `=`: a check. It runs at the definition, as
-///   `path! { @announce_format "1" (args), ITEM }`, with `()` for a bare `path`. So its
+///   `path! { @announce_format "2" (args), ITEM }`, with `()` for a bare `path`. So its
 ///   `compile_error!` shows where the item is defined, not where it is used. A check is
 ///   also listed in `META`. The bare names `mock`, `type_leak` and `attrs` are reserved, as
 ///   for `meta`. See
@@ -134,7 +134,7 @@
 ///
 /// ```text
 /// path::Item! { [path::Item!, other::Def!, cb!] REST }
-/// // cb! { @announce_format "1" [cb!] other::Def! => [META] { DEF } path::Item! => [META] { ITEM } REST }
+/// // cb! { @announce_format "2" [cb!] other::Def! => [META] { DEF } path::Item! => [META] { ITEM } REST }
 /// ```
 ///
 /// The bracketed list names the trampolines to call, then the callback. Each trampoline

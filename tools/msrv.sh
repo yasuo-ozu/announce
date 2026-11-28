@@ -122,7 +122,7 @@ cat >texts/pm/src/lib.rs <<'SOURCE'
 use proc_macro::TokenStream;
 
 macro_rules! capture {
-    (@announce_format "1" [$($l:tt)*] $($k:ident)::+ ! => [$($m:tt)*] { $($item:tt)* } $name:ident) => {
+    (@announce_format "2" [$($l:tt)*] $($k:ident)::+ ! => [$($m:tt)*] { $($item:tt)* } $name:ident) => {
         const $name: &str = stringify!($($item)*);
     };
 }

@@ -110,7 +110,7 @@ pub mod user_defs {
 }
 
 macro_rules! capture {
-    (@announce_format "1" [$($l:tt)*] $($t:tt)*) => { pub const OUT: &str = stringify!($($t)*); };
+    (@announce_format "2" [$($l:tt)*] $($t:tt)*) => { pub const OUT: &str = stringify!($($t)*); };
 }
 
 fn norm(s: &str) -> String {

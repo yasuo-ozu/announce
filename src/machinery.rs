@@ -96,7 +96,7 @@
 //! let item: TokenStream = "#[derive(Debug)] pub struct S;".parse().unwrap();
 //! let out = announce(attr, item).to_string();
 //! assert!(out.contains("__private ::__announce_runner"));
-//! assert!(out.contains("__announce_format_version = \"1\""));
+//! assert!(out.contains("__announce_format_version = \"2\""));
 //! assert!(out.contains("__announce_sentinel = \"impl\""));
 //! assert!(out.contains("__AnnounceSentinel"));
 //! assert!(!out.contains("Capture"));
@@ -120,7 +120,7 @@
 //! let attr: TokenStream = "announce = ::my_lib::announce, ::my_lib::check".parse().unwrap();
 //! let item: TokenStream = "pub struct S { #[my_lib(skip)] pub a: u8 }".parse().unwrap();
 //! let out = announce(attr, item).to_string();
-//! assert!(out.starts_with(":: my_lib :: check ! { @ announce_format \"1\" @ __announce_attrs"));
+//! assert!(out.starts_with(":: my_lib :: check ! { @ announce_format \"2\" @ __announce_attrs"));
 //! // The list starts with the macro that is called, and ends with `finish!`.
 //! assert!(out.contains("[:: my_lib :: check ! , :: my_lib :: announce :: __private :: finish !]"));
 //! ```

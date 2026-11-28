@@ -201,7 +201,7 @@ impl ContList {
         }
     }
 
-    /// Invokes the head with `@announce_format "1" [self] body`, where `body` is
+    /// Invokes the head with `@announce_format "2" [self] body`, where `body` is
     /// `ENTRY* REST` (a derive or attribute head gets the same tokens in the dummy
     /// enum).
     pub fn invoke(&self, body: TokenStream) -> TokenStream {
@@ -209,7 +209,7 @@ impl ContList {
     }
 
     /// Like [`invoke`](Self::invoke), with a global options group
-    /// `@announce_format "1" (options) [..] ..`.
+    /// `@announce_format "2" (options) [..] ..`.
     /// A derive or attribute head is refused (`compile_error!`) when the group
     /// starts with `expr` ([`is_expression_position`]).
     pub fn invoke_with_options(
@@ -267,7 +267,7 @@ mod tests {
         );
         let body = payload(list.invoke(TokenStream::new())).map(s).unwrap();
         assert!(
-            body.starts_with("@announce_format\"1\"[#[derive(p::D)]__AnnounceT_"),
+            body.starts_with("@announce_format\"2\"[#[derive(p::D)]__AnnounceT_"),
             "{}",
             body
         );
@@ -410,7 +410,7 @@ mod tests {
         let out = s(bang.invoke_with_options(Some(&opts), template_quote::quote!(body)));
         assert_eq!(
             out,
-            "p::cb!{@announce_format\"1\"(type_leak,expr)[p::cb!]body}"
+            "p::cb!{@announce_format\"2\"(type_leak,expr)[p::cb!]body}"
         );
     }
 
@@ -419,7 +419,7 @@ mod tests {
         let bang: ContList = [Cont::bang(syn::parse_quote!(p::cb))].into_iter().collect();
         let opts = template_quote::quote!(expr);
         let out = s(bang.invoke_with_options(Some(&opts), template_quote::quote!(body)));
-        assert_eq!(out, "p::cb!{@announce_format\"1\"(expr)[p::cb!]body}");
+        assert_eq!(out, "p::cb!{@announce_format\"2\"(expr)[p::cb!]body}");
         let derive: ContList = [Cont::derive(syn::parse_quote!(p::D))]
             .into_iter()
             .collect();
@@ -427,7 +427,7 @@ mod tests {
         let out = s(derive.invoke_with_options(Some(&opts), template_quote::quote!(body)));
         assert!(out.contains("__AnnouncePayload"), "{}", out);
         assert!(
-            out.contains("stringify!{@announce_format\"1\"(type_leak)[#[derive(p::D)]__AnnounceT_"),
+            out.contains("stringify!{@announce_format\"2\"(type_leak)[#[derive(p::D)]__AnnounceT_"),
             "{}",
             out
         );

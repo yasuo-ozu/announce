@@ -623,7 +623,7 @@ mod tests {
         // The payload and the check have them (once each: the macro holds one copy per
         // arm of the layout, so count the check's), but not the doc: both lose it.
         assert!(
-            out.contains("c::check!{@announce_format\"1\"(x),#[my_lib(item)]pubstructS{#[my_lib(skip)]puba:u8,#[other]"),
+            out.contains("c::check!{@announce_format\"2\"(x),#[my_lib(item)]pubstructS{#[my_lib(skip)]puba:u8,#[other]"),
             "{}",
             out
         );
@@ -643,7 +643,7 @@ mod tests {
         );
         assert!(
             out.contains(
-                "c::check!{@announce_format\"1\"(x),#[my_lib(item)]pubstructS{#[my_lib(skip)]#[doc=\"kept\"]puba:u8"
+                "c::check!{@announce_format\"2\"(x),#[my_lib(item)]pubstructS{#[my_lib(skip)]#[doc=\"kept\"]puba:u8"
             ),
             "{}",
             out
@@ -772,7 +772,7 @@ mod tests {
             copy
         );
         assert!(
-            out.contains("c::check!{@announce_format\"1\"(),#[my_lib(item)]pubstructS{puba:u8,}}"),
+            out.contains("c::check!{@announce_format\"2\"(),#[my_lib(item)]pubstructS{puba:u8,}}"),
             "{}",
             out
         );

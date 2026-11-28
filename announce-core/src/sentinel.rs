@@ -18,7 +18,7 @@ use template_quote::quote;
 ///   enum or union without generic parameters, announced without `mock` and
 ///   `emit_item = false`. The bound is in a `where` clause so that the sentinel is not a use
 ///   of `S` for the dead-code lint.
-/// - [`Sentinel::Macro`]: `NAME! { @announce_format "1" @__announce_exists }`, a call of the
+/// - [`Sentinel::Macro`]: `NAME! { @announce_format "2" @__announce_exists }`, a call of the
 ///   trampoline, which has an arm for it. Everything else.
 ///
 /// Both are items (or statements) that expand right after the item, and the first one that
@@ -173,7 +173,7 @@ mod tests {
         let out = squash(sentinel_stub(Sentinel::Macro, &ident, &opts, 7));
         assert!(
             out.contains(
-                "macro_rules!__announce_stub_0000000000000007{($(@announce_format\"1\")?@__announce_exists)=>{};}"
+                "macro_rules!__announce_stub_0000000000000007{($(@announce_format\"2\")?@__announce_exists)=>{};}"
             )
                 && out.ends_with("use__announce_stub_0000000000000007asS;"),
             "{}",

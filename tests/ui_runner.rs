@@ -298,9 +298,9 @@ pub mod mock_derive_forms {
     should_spanned = "#[announce::__private::__announce_runner(__announce_format_version = \"0\")]",
     should_error = "attributes are `unknown`",
     should_spanned = "#[announce::__private::__announce_runner(meta = my_lib::info)]",
-    should_error = "attributes are `1`, `2`",
-    should_spanned = "#[announce::__private::__announce_runner(__announce_format_version = \"1\", ?? !!, __announce_format_version = \"2\")]",
-    should_error = "attributes are `7` (in `announce`), `1` (in `::announce`)",
+    should_error = "attributes are `2`, `1`",
+    should_spanned = "#[announce::__private::__announce_runner(__announce_format_version = \"2\", ?? !!, __announce_format_version = \"1\")]",
+    should_error = "attributes are `7` (in `announce`), `2` (in `::announce`)",
     should_spanned = "#[announce::announce(meta = my_lib::info)]",
     should_error = "aborting due to 4 previous errors\n"
 )]
@@ -312,13 +312,13 @@ pub mod runner_format {
     #[announce::__private::__announce_runner(meta = my_lib::info)]
     pub struct Unknown(pub u8);
 
-    #[announce::__private::__announce_runner(__announce_format_version = "1", ?? !!, __announce_format_version = "2")]
+    #[announce::__private::__announce_runner(__announce_format_version = "2", ?? !!, __announce_format_version = "1")]
     pub struct Two(pub u8);
 
     // An announcement that finds runners of two versions, at two crate paths.
     #[announce::announce(meta = my_lib::info)]
     #[announce::__private::__announce_runner(__announce_format_version = "7", ?? !!)]
-    #[::announce::__private::__announce_runner(__announce_format_version = "1")]
+    #[::announce::__private::__announce_runner(__announce_format_version = "2")]
     pub struct Merged(pub u8);
 
     pub fn main() {
@@ -334,7 +334,7 @@ pub mod runner_format {
     ::announce,
     announce_test_derive = derive,
     should_error = "this item is announced by several versions of the `announce` crate",
-    should_error = "attributes are `1`, `7`",
+    should_error = "attributes are `2`, `7`",
     should_spanned = "#[announce::announce]",
     should_error = "aborting due to 2 previous errors\n"
 )]

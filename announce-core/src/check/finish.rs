@@ -9,12 +9,12 @@
 //! always receives `[ finish! ]`:
 //!
 //! ```text
-//! a::check! { @announce_format "1" @__announce_attrs [ a::check!, b::check!, ANNOUNCE::__private::finish! ] { STATE } }
-//! b::check! { @announce_format "1" @__announce_attrs [ b::check!, ANNOUNCE::__private::finish! ] { STATE attrs(..) } }
-//! ANNOUNCE::__private::finish! { @announce_format "1" @__announce_attrs [ ANNOUNCE::__private::finish! ] { STATE attrs(..) } }
+//! a::check! { @announce_format "2" @__announce_attrs [ a::check!, b::check!, ANNOUNCE::__private::finish! ] { STATE } }
+//! b::check! { @announce_format "2" @__announce_attrs [ b::check!, ANNOUNCE::__private::finish! ] { STATE attrs(..) } }
+//! ANNOUNCE::__private::finish! { @announce_format "2" @__announce_attrs [ ANNOUNCE::__private::finish! ] { STATE attrs(..) } }
 //! ```
 //!
-//! Every call starts with the format prefix `@announce_format "1"`, as all calls of
+//! Every call starts with the format prefix `@announce_format "2"`, as all calls of
 //! announce do (see [`crate::format::Input`]). The checks are user macros, so the
 //! query is written with the prefix, and a check that forwards it writes the prefix
 //! again. `finish!` is ours: it reads the query with or without the prefix, since a
@@ -48,7 +48,7 @@ const STATE_ERROR: &str = "announce: the state of the attribute query was change
 /// it is `opts.checks`.
 ///
 /// The list is headed by the macro that is called, like a continuation list:
-/// `a! { @announce_format "1" @__announce_attrs [ a!, b!, ANNOUNCE::__private::finish! ] { STATE } }`.
+/// `a! { @announce_format "2" @__announce_attrs [ a!, b!, ANNOUNCE::__private::finish! ] { STATE } }`.
 pub(crate) fn query(
     opts: &Options,
     attr: &TokenStream,
@@ -234,7 +234,7 @@ mod tests {
         assert_eq!(
             out,
             [
-                "#[x]#[::l::announce::__private::__announce_runner(__announce_format_version=\"1\",__announce_sentinel=\"impl\",announce=::l::announce,a::check)]pubstructS{puba:u8}",
+                "#[x]#[::l::announce::__private::__announce_runner(__announce_format_version=\"2\",__announce_sentinel=\"impl\",announce=::l::announce,a::check)]pubstructS{puba:u8}",
                 CHK
             ]
             .concat()
@@ -273,7 +273,7 @@ mod tests {
         assert_eq!(
             out,
             [
-                "#[x]#[::l::announce::__private::__announce_runner(__announce_format_version=\"1\",__announce_sentinel=\"impl\",__announce_owned(my_lib,other),announce=::l::announce,a::check)]\
+                "#[x]#[::l::announce::__private::__announce_runner(__announce_format_version=\"2\",__announce_sentinel=\"impl\",__announce_owned(my_lib,other),announce=::l::announce,a::check)]\
                  #[my_lib(on_item)]pubstructS{#[my_lib(skip)]puba:u8}",
                 CHK
             ]
@@ -337,23 +337,23 @@ mod tests {
             ))
         };
         let without = norm(&finish(state("")));
-        let with = norm(&finish(state("@announce_format \"1\"")));
+        let with = norm(&finish(state("@announce_format \"2\"")));
         assert!(without.contains("Capture"), "{}", without);
         assert_eq!(without, with);
         // Another version is one error that names both versions; it is not the
         // error of a call by hand.
-        let e = try_finish(state("@announce_format \"2\""))
+        let e = try_finish(state("@announce_format \"1\""))
             .err()
             .unwrap()
             .to_string();
         assert!(
-            e.starts_with("announce: incompatible wire format: found `@announce_format \"2\"`, expected `@announce_format \"1\"`")
+            e.starts_with("announce: incompatible wire format: found `@announce_format \"1\"`, expected `@announce_format \"2\"`")
                 && !e.contains("cannot be called by hand"),
             "{}",
             e
         );
         // `finish` turns it into a `compile_error!`.
-        let out = norm(&finish(state("@announce_format \"2\"")));
+        let out = norm(&finish(state("@announce_format \"1\"")));
         assert!(
             out.starts_with("::core::compile_error!") && out.contains("incompatiblewireformat"),
             "{}",

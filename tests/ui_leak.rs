@@ -37,10 +37,10 @@ use subcrate::subcrate;
 pub mod leak_errors {
     #[macro_export]
     macro_rules! plain_check {
-        (@announce_format "1" @__announce_attrs [ $($hp:ident)? $(:: $hs:ident)* ! , $($np:ident)? $(:: $ns:ident)* ! $(, $($rest:tt)*)? ] { $($state:tt)* }) => {
-            $($np)? $(:: $ns)* ! { @announce_format "1" @__announce_attrs [ $($np)? $(:: $ns)* ! $(, $($rest)*)? ] { $($state)* } }
+        (@announce_format "2" @__announce_attrs [ $($hp:ident)? $(:: $hs:ident)* ! , $($np:ident)? $(:: $ns:ident)* ! $(, $($rest:tt)*)? ] { $($state:tt)* }) => {
+            $($np)? $(:: $ns)* ! { @announce_format "2" @__announce_attrs [ $($np)? $(:: $ns)* ! $(, $($rest)*)? ] { $($state)* } }
         };
-        (@announce_format "1" ($($args:tt)*), $($item:tt)*) => {};
+        (@announce_format "2" ($($args:tt)*), $($item:tt)*) => {};
     }
     ::announce::define_repeater!(crate::__repeater);
     pub mod inner {

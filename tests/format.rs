@@ -1,4 +1,4 @@
-//! The format prefix `@announce_format "1"`: every call that announce makes to the
+//! The format prefix `@announce_format "2"`: every call that announce makes to the
 //! next element of a chain starts with it, so that a macro of yours can detect that
 //! announce called it. A call written by hand needs no prefix.
 //!
@@ -9,7 +9,7 @@ use announce_tests::derive::{format_report, public_fields, start};
 /// A `macro_rules!` callback that detects announce by the prefix, as the docs show.
 macro_rules! detect {
     // Called by announce: the prefix, then `[LIST] ENTRY* REST`.
-    (@announce_format "1" [$($list:tt)*] $($rest:tt)*) => {
+    (@announce_format "2" [$($list:tt)*] $($rest:tt)*) => {
         pub const CALLER: &str = "announce";
     };
     // Called by hand.
@@ -89,20 +89,20 @@ report! {
     };
     // By hand, with the prefix (as a helper writes it).
     direct_prefixed: ::announce_tests::defs::kinds::Greet! {
-        @announce_format "1" [::announce_tests::defs::kinds::Greet!, format_report!] FORMAT
+        @announce_format "2" [::announce_tests::defs::kinds::Greet!, format_report!] FORMAT
     };
     direct_dollar_prefixed: ::announce_tests::defs::kinds::with_macro! {
-        @announce_format "1" [::announce_tests::defs::kinds::with_macro!, format_report!] FORMAT
+        @announce_format "2" [::announce_tests::defs::kinds::with_macro!, format_report!] FORMAT
     };
     single_prefixed: ::announce_tests::defs::large::BigTrait! {
-        @announce_format "1" [::announce_tests::defs::large::BigTrait!, format_report!] FORMAT
+        @announce_format "2" [::announce_tests::defs::large::BigTrait!, format_report!] FORMAT
     };
     single_dollar_prefixed: ::announce_tests::defs::large::big_mod! {
-        @announce_format "1" [::announce_tests::defs::large::big_mod!, format_report!] FORMAT
+        @announce_format "2" [::announce_tests::defs::large::big_mod!, format_report!] FORMAT
     };
     // With the options group: the prefix comes before it.
     options_prefixed: ::announce_tests::defs::kinds::Greet! {
-        @announce_format "1" (my_opt) [::announce_tests::defs::kinds::Greet!, format_report!] FORMAT
+        @announce_format "2" (my_opt) [::announce_tests::defs::kinds::Greet!, format_report!] FORMAT
     };
     // Two trampolines: the second takes the call of the first, with the prefix.
     two_hops: ::announce_tests::defs::kinds::Greet! {
@@ -112,16 +112,16 @@ report! {
 
 #[test]
 fn trampolines_take_a_call_with_or_without_the_prefix_and_pass_it_on() {
-    assert_eq!(direct_hand::FORMAT, "1");
-    assert_eq!(direct_dollar_hand::FORMAT, "1");
-    assert_eq!(single_hand::FORMAT, "1");
-    assert_eq!(single_dollar_hand::FORMAT, "1");
-    assert_eq!(direct_prefixed::FORMAT, "1");
-    assert_eq!(direct_dollar_prefixed::FORMAT, "1");
-    assert_eq!(single_prefixed::FORMAT, "1");
-    assert_eq!(single_dollar_prefixed::FORMAT, "1");
-    assert_eq!(options_prefixed::FORMAT, "1");
-    assert_eq!(two_hops::FORMAT, "1");
+    assert_eq!(direct_hand::FORMAT, "2");
+    assert_eq!(direct_dollar_hand::FORMAT, "2");
+    assert_eq!(single_hand::FORMAT, "2");
+    assert_eq!(single_dollar_hand::FORMAT, "2");
+    assert_eq!(direct_prefixed::FORMAT, "2");
+    assert_eq!(direct_dollar_prefixed::FORMAT, "2");
+    assert_eq!(single_prefixed::FORMAT, "2");
+    assert_eq!(single_dollar_prefixed::FORMAT, "2");
+    assert_eq!(options_prefixed::FORMAT, "2");
+    assert_eq!(two_hops::FORMAT, "2");
 }
 
 // A call by hand that has no prefix, in the shapes a trampoline is reached by: with the
@@ -196,22 +196,22 @@ report! {
 
 #[test]
 fn trampolines_take_a_call_without_the_prefix_in_every_shape() {
-    assert_eq!(direct_options_hand::FORMAT, "1");
-    assert_eq!(direct_prefixes_hand::FORMAT, "1");
-    assert_eq!(direct_both_hand::FORMAT, "1");
-    assert_eq!(direct_dollar_options_hand::FORMAT, "1");
-    assert_eq!(direct_dollar_prefixes_hand::FORMAT, "1");
-    assert_eq!(direct_dollar_both_hand::FORMAT, "1");
-    assert_eq!(single_options_hand::FORMAT, "1");
-    assert_eq!(single_prefixes_hand::FORMAT, "1");
-    assert_eq!(single_both_hand::FORMAT, "1");
-    assert_eq!(single_dollar_options_hand::FORMAT, "1");
-    assert_eq!(single_dollar_prefixes_hand::FORMAT, "1");
-    assert_eq!(single_dollar_both_hand::FORMAT, "1");
-    assert_eq!(derive_head_hand::FORMAT, "1");
-    assert_eq!(attribute_head_hand::FORMAT, "1");
-    assert_eq!(derive_head_single_hand::FORMAT, "1");
-    assert_eq!(derive_head_small_single_hand::FORMAT, "1");
+    assert_eq!(direct_options_hand::FORMAT, "2");
+    assert_eq!(direct_prefixes_hand::FORMAT, "2");
+    assert_eq!(direct_both_hand::FORMAT, "2");
+    assert_eq!(direct_dollar_options_hand::FORMAT, "2");
+    assert_eq!(direct_dollar_prefixes_hand::FORMAT, "2");
+    assert_eq!(direct_dollar_both_hand::FORMAT, "2");
+    assert_eq!(single_options_hand::FORMAT, "2");
+    assert_eq!(single_prefixes_hand::FORMAT, "2");
+    assert_eq!(single_both_hand::FORMAT, "2");
+    assert_eq!(single_dollar_options_hand::FORMAT, "2");
+    assert_eq!(single_dollar_prefixes_hand::FORMAT, "2");
+    assert_eq!(single_dollar_both_hand::FORMAT, "2");
+    assert_eq!(derive_head_hand::FORMAT, "2");
+    assert_eq!(attribute_head_hand::FORMAT, "2");
+    assert_eq!(derive_head_single_hand::FORMAT, "2");
+    assert_eq!(derive_head_small_single_hand::FORMAT, "2");
 }
 
 /// The dummy enum of a derive or attribute continuation, made by hand: its payload has no
@@ -258,10 +258,10 @@ mod hand_made_dummies {
 #[test]
 fn a_dummy_made_by_hand_without_the_prefix_gets_the_prefix_of_this_version() {
     use hand_made_dummies as h;
-    assert_eq!(h::DIRECT, "1");
-    assert_eq!(h::SINGLE, "1");
-    assert_eq!(h::ATTRIBUTE, "1");
-    assert_eq!(h::ATTRIBUTE_SINGLE, "1");
+    assert_eq!(h::DIRECT, "2");
+    assert_eq!(h::SINGLE, "2");
+    assert_eq!(h::ATTRIBUTE, "2");
+    assert_eq!(h::ATTRIBUTE_SINGLE, "2");
 }
 
 #[test]
@@ -272,10 +272,10 @@ fn a_proc_macro_callback_called_by_hand_sees_no_format() {
     }
     mod prefixed {
         use announce_tests::derive::format_report;
-        format_report! { @announce_format "1" [format_report!] FORMAT }
+        format_report! { @announce_format "2" [format_report!] FORMAT }
     }
     assert_eq!(hand::FORMAT, "none");
-    assert_eq!(prefixed::FORMAT, "1");
+    assert_eq!(prefixed::FORMAT, "2");
 }
 
 mod derive_and_attribute_routes {
@@ -307,10 +307,10 @@ mod derive_and_attribute_routes {
 #[test]
 fn the_derive_and_attribute_routes_keep_the_prefix() {
     use derive_and_attribute_routes as r;
-    assert_eq!(r::DERIVE, "1");
-    assert_eq!(r::SINGLE, "1");
-    assert_eq!(r::ATTR, "1");
-    assert_eq!(r::STARTED, "1");
+    assert_eq!(r::DERIVE, "2");
+    assert_eq!(r::SINGLE, "2");
+    assert_eq!(r::ATTR, "2");
+    assert_eq!(r::STARTED, "2");
 }
 
 mod helpers {
@@ -335,21 +335,21 @@ mod helpers {
 
 #[test]
 fn proc_macro_helpers_write_the_prefix() {
-    assert_eq!(helpers::STARTED, "1");
-    assert_eq!(helpers::transformed::FORMAT, "1");
-    assert_eq!(helpers::functions::FN_FN, "1");
+    assert_eq!(helpers::STARTED, "2");
+    assert_eq!(helpers::transformed::FORMAT, "2");
+    assert_eq!(helpers::functions::FN_FN, "2");
 }
 
-/// The sentinel of the runner calls the trampoline: `NAME! { @announce_format "1"
+/// The sentinel of the runner calls the trampoline: `NAME! { @announce_format "2"
 /// @__announce_exists }`. The first arm of every layout expands that to nothing, and takes
 /// the call without the prefix as well.
 mod sentinel_calls {
-    ::announce_tests::defs::kinds::Greet! { @announce_format "1" @__announce_exists }
+    ::announce_tests::defs::kinds::Greet! { @announce_format "2" @__announce_exists }
     ::announce_tests::defs::kinds::Greet! { @__announce_exists }
-    ::announce_tests::defs::kinds::with_macro! { @announce_format "1" @__announce_exists }
+    ::announce_tests::defs::kinds::with_macro! { @announce_format "2" @__announce_exists }
     ::announce_tests::defs::kinds::with_macro! { @__announce_exists }
-    ::announce_tests::defs::large::BigTrait! { @announce_format "1" @__announce_exists }
+    ::announce_tests::defs::large::BigTrait! { @announce_format "2" @__announce_exists }
     ::announce_tests::defs::large::BigTrait! { @__announce_exists }
-    ::announce_tests::defs::large::big_mod! { @announce_format "1" @__announce_exists }
+    ::announce_tests::defs::large::big_mod! { @announce_format "2" @__announce_exists }
     ::announce_tests::defs::large::big_mod! { @__announce_exists }
 }

@@ -11,7 +11,7 @@ use syn::{Attribute, Result, Token};
 ///
 /// - `input` is the input of the proc macro: either the attribute query
 ///   `@__announce_attrs [..] { .. }` or the check's own input, `(ARGS), ITEM`
-///   ([`CheckCall`]), each after the prefix `@announce_format "1"` that announce writes.
+///   ([`CheckCall`]), each after the prefix `@announce_format "2"` that announce writes.
 /// - `attributes` lists the attribute names that the check owns, as identifiers:
 ///   `#[announce(my_lib::my_check)]` then lets the item carry `#[my_lib]`,
 ///   `#[my_lib(..)]` and `#[my_lib::..]` attributes. Write them with `syn::parse_quote!(my_lib)`,
@@ -104,7 +104,7 @@ pub fn check(
     run().unwrap_or_else(|e| e.to_compile_error())
 }
 
-/// What a check receives: `(ARGS), ITEM`, after the prefix `@announce_format "1"` when
+/// What a check receives: `(ARGS), ITEM`, after the prefix `@announce_format "2"` when
 /// announce calls the check (a call by hand has no prefix, and parses as well).
 ///
 /// The item has its `#[cfg]` evaluated, and it still has the attributes that the
@@ -137,7 +137,7 @@ impl CheckInput {
 
 impl Parse for CheckInput {
     fn parse(input: ParseStream) -> Result<Self> {
-        // The call starts with `@announce_format "1"`, unless it was written by hand.
+        // The call starts with `@announce_format "2"`, unless it was written by hand.
         parse_format(input)?;
         if input.peek(Token![@]) {
             return Err(input.error(
@@ -200,13 +200,13 @@ mod tests {
         assert!(!ran);
         assert_eq!(
             s(out),
-            "b::check!{@announce_format\"1\"@__announce_attrs[b::check!,f::finish!]{stattrs(my_lib,other)}}"
+            "b::check!{@announce_format\"2\"@__announce_attrs[b::check!,f::finish!]{stattrs(my_lib,other)}}"
         );
         // No names: the state is passed on as it is, and the closure is not run.
         let out = check(q(), &[], |_| panic!("the query is not a call"));
         assert_eq!(
             s(out),
-            "b::check!{@announce_format\"1\"@__announce_attrs[b::check!,f::finish!]{st}}"
+            "b::check!{@announce_format\"2\"@__announce_attrs[b::check!,f::finish!]{st}}"
         );
         // A raw identifier is its plain name, also when it comes first, and a repeated name
         // is kept once, in the order of first use.
@@ -223,12 +223,12 @@ mod tests {
         );
         assert_eq!(
             s(out),
-            "b::check!{@announce_format\"1\"@__announce_attrs[b::check!,f::finish!]{stattrs(type,a)}}"
+            "b::check!{@announce_format\"2\"@__announce_attrs[b::check!,f::finish!]{stattrs(type,a)}}"
         );
         let out = check(q(), &[parse_quote!(r#type)], |_| unreachable!());
         assert_eq!(
             s(out),
-            "b::check!{@announce_format\"1\"@__announce_attrs[b::check!,f::finish!]{stattrs(type)}}"
+            "b::check!{@announce_format\"2\"@__announce_attrs[b::check!,f::finish!]{stattrs(type)}}"
         );
         // The answer of `Query` is kept as is: a list that does not fit is a compile error.
         let out = s(check(

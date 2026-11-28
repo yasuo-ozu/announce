@@ -44,7 +44,7 @@ pub(crate) fn is_single(layout: Layout, size: usize) -> bool {
 const BAD_INPUT: &str =
     "announce: invalid trampoline input; expected `Item! { [Item!, next!, ..] .. }` \
      (a head and at least one continuation; a derive or attribute head goes through \
-     `announce::format::redirect`) with an optional leading `@announce_format \"1\"` \
+     `announce::format::redirect`) with an optional leading `@announce_format \"2\"` \
      (another version is from an incompatible announce)";
 
 /// The derive/attribute route emits an item (the dummy enum): an error in
@@ -61,7 +61,7 @@ fn opts_out() -> TokenStream {
     quote! { $( ( $($__announce_o)* ) )? }
 }
 
-/// `@announce_format "1"`: every call that a trampoline makes starts with it, to the
+/// `@announce_format "2"`: every call that a trampoline makes starts with it, to the
 /// next element and to itself. The trampolines write it with the version of this
 /// crate ([`ANNOUNCE_FORMAT`](crate::format::ANNOUNCE_FORMAT)); a pattern that reads
 /// a call from outside takes it as optional ([`format_pat`]), because a call by
@@ -71,7 +71,7 @@ fn format_out() -> TokenStream {
     crate::format::format_prefix()
 }
 
-/// `$( @announce_format "1" )?`: what a pattern starts with that is called by a
+/// `$( @announce_format "2" )?`: what a pattern starts with that is called by a
 /// helper (with the prefix) or by hand (without it).
 fn format_pat() -> TokenStream {
     let format = format_out();
@@ -169,7 +169,7 @@ fn shape_arms(
 /// before the list, for the layouts that call themselves again; the arms of
 /// this layout ignore the self path. A payload
 /// without `$` ignores the dollar prefix too. All of these come after the optional
-/// `@announce_format "1"`, which is first in every call.
+/// `@announce_format "2"`, which is first in every call.
 fn direct_arms(fallback: &Ident, v: &Variant) -> TokenStream {
     let Variant {
         meta,
@@ -212,7 +212,7 @@ fn direct_arms(fallback: &Ident, v: &Variant) -> TokenStream {
 /// 3. The output arms match `[META]` and `{ ITEM }` as one `tt` each, so the
 ///    item is not read again, and write the entry for every next shape.
 ///
-/// Every call starts with the optional `@announce_format "1"`. The calls of
+/// Every call starts with the optional `@announce_format "2"`. The calls of
 /// 2 and 3, which the trampoline makes to itself, always have it. Every call
 /// after the first has `@__announce_self` or `@__announce_emit` after it, which
 /// the routing arm cannot match: the three levels never loop. Anything else
@@ -254,7 +254,7 @@ fn single_arms(fallback: &Ident, v: &Variant) -> TokenStream {
     out
 }
 
-/// The arm that the sentinel of the announcement calls (`NAME! { @announce_format "1"
+/// The arm that the sentinel of the announcement calls (`NAME! { @announce_format "2"
 /// @__announce_exists }`, see `sentinel::Sentinel`): it expands to nothing, and is first so
 /// that no other arm sees it. The prefix is optional, as in every arm that a call from outside
 /// reaches ([`format_pat`]): the bare `NAME! { @__announce_exists }` is taken as well.
@@ -716,7 +716,7 @@ mod tests {
 
     #[test]
     fn every_call_of_a_trampoline_starts_with_the_format_prefix() {
-        const PREFIX: &str = "@announce_format\"1\"";
+        const PREFIX: &str = "@announce_format\"2\"";
         let with_dollar = quote! { pub mod m { macro_rules! k { ($($x:tt)*) => {}; } } };
         for (layout, payload) in [
             (Layout::Direct, struct_of(2)),
@@ -777,7 +777,7 @@ mod tests {
         // `direct` + `$`: the re-invoking arm adds a real `$` after the prefix.
         let out = emitted(Layout::Direct, with_dollar.clone());
         assert!(
-            out.contains("!{@announce_format\"1\"@__announce_dollar{$}"),
+            out.contains("!{@announce_format\"2\"@__announce_dollar{$}"),
             "{}",
             out
         );
@@ -785,19 +785,19 @@ mod tests {
         let out = emitted(Layout::Single, struct_of(2));
         assert!(
             out.contains(
-                "!{@announce_format\"1\"@__announce_self{$($hp)?$(::$hs)*}@__announce_dollar{$}"
+                "!{@announce_format\"2\"@__announce_self{$($hp)?$(::$hs)*}@__announce_dollar{$}"
             ),
             "{}",
             out
         );
         assert!(
-            out.contains("!{@announce_format\"1\"@__announce_emit["),
+            out.contains("!{@announce_format\"2\"@__announce_emit["),
             "{}",
             out
         );
         // The emit arms take the call of the arm above, with the prefix.
         assert_eq!(
-            out.matches("(@announce_format\"1\"@__announce_emit$__announce_m:tt$__announce_i:tt")
+            out.matches("(@announce_format\"2\"@__announce_emit$__announce_m:tt$__announce_i:tt")
                 .count(),
             4,
             "{}",
@@ -821,7 +821,7 @@ mod tests {
 
     #[test]
     fn both_layouts_start_with_the_arm_of_the_sentinel() {
-        // The arm that `NAME! { @announce_format "1" @__announce_exists }` of the sentinel
+        // The arm that `NAME! { @announce_format "2" @__announce_exists }` of the sentinel
         // matches is the first, so that no other arm sees the call; with `$` in the payload as
         // well. The prefix is optional there, so the bare call is taken too.
         for layout in [Layout::Direct, Layout::Single] {
@@ -829,7 +829,7 @@ mod tests {
                 let out = emitted(layout, payload);
                 assert!(
                     out.contains(
-                        "macro_rules!__announce_S_0000000000000001{($(@announce_format\"1\")?@__announce_exists)=>{};("
+                        "macro_rules!__announce_S_0000000000000001{($(@announce_format\"2\")?@__announce_exists)=>{};("
                     ),
                     "{}",
                     out

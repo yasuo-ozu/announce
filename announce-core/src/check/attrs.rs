@@ -11,7 +11,7 @@ use template_quote::quote;
 pub(crate) const QUERY_TAG: &str = "__announce_attrs";
 
 /// The query a check receives:
-/// `@announce_format "1" @__announce_attrs [ THIS!, NEXT!, .. ] { STATE }`. The prefix is
+/// `@announce_format "2" @__announce_attrs [ THIS!, NEXT!, .. ] { STATE }`. The prefix is
 /// optional when parsing (a query written by hand), and always written by
 /// [`answer`](Self::answer).
 ///
@@ -28,7 +28,7 @@ pub struct Query {
 
 impl Parse for Query {
     fn parse(input: ParseStream) -> Result<Self> {
-        // `@announce_format "1"` comes first, unless the query was written by hand.
+        // `@announce_format "2"` comes first, unless the query was written by hand.
         parse_format(input)?;
         input.parse::<Token![@]>()?;
         let tag: Ident = input.parse()?;
@@ -55,7 +55,7 @@ impl Parse for Query {
 
 impl Query {
     /// The call that answers the query for a check that owns `owned` ([`OwnedAttrs`]). It calls the
-    /// element after the head, with the prefix `@announce_format "1"`, the list from
+    /// element after the head, with the prefix `@announce_format "2"`, the list from
     /// there on and the state plus `attrs(..)` (the state unchanged if `owned` is
     /// empty). A reserved name gives
     /// a `compile_error!`, and so does a list that is empty or has no element after
@@ -88,7 +88,7 @@ impl Query {
 }
 
 /// What a proc-macro check receives: the attribute [`Query`], or its own input
-/// (`(ARGS), ITEM`). Both may start with the prefix `@announce_format "1"`.
+/// (`(ARGS), ITEM`). Both may start with the prefix `@announce_format "2"`.
 ///
 /// [`check`](crate::check::check) parses this and answers the query for you.
 #[allow(clippy::large_enum_variant)]
@@ -101,7 +101,7 @@ pub enum CheckCall {
 
 impl Parse for CheckCall {
     fn parse(input: ParseStream) -> Result<Self> {
-        // Both forms may start with `@announce_format "1"`: look behind it.
+        // Both forms may start with `@announce_format "2"`: look behind it.
         let ahead = input.fork();
         parse_format(&ahead)?;
         if ahead.peek(Token![@]) {
@@ -135,12 +135,12 @@ mod tests {
         let answered = q.answer(&OwnedAttrs::from_strs(&["a", "c"]));
         assert_eq!(
             s(&answered),
-            "b::check!{@announce_format\"1\"@__announce_attrs[b::check!,::announce::__private::finish!]{[1u64;attr(x){structS;}]attrs(a,c)}}"
+            "b::check!{@announce_format\"2\"@__announce_attrs[b::check!,::announce::__private::finish!]{[1u64;attr(x){structS;}]attrs(a,c)}}"
         );
         // Owning nothing: the state is passed on as it is.
         assert_eq!(
             s(q.answer(&OwnedAttrs::new())),
-            "b::check!{@announce_format\"1\"@__announce_attrs[b::check!,::announce::__private::finish!]{[1u64;attr(x){structS;}]}}"
+            "b::check!{@announce_format\"2\"@__announce_attrs[b::check!,::announce::__private::finish!]{[1u64;attr(x){structS;}]}}"
         );
         // The answer is a query again, headed by the macro it calls: the next check
         // answers it in the same way, and the last call is `finish!` with `[finish!]`.
@@ -148,7 +148,7 @@ mod tests {
         assert_eq!(s(&q2.list), "[b::check!,::announce::__private::finish!]");
         assert_eq!(
             s(q2.answer(&OwnedAttrs::from_strs(&["b"]))),
-            "::announce::__private::finish!{@announce_format\"1\"@__announce_attrs[::announce::__private::finish!]{[1u64;attr(x){structS;}]attrs(a,c)attrs(b)}}"
+            "::announce::__private::finish!{@announce_format\"2\"@__announce_attrs[::announce::__private::finish!]{[1u64;attr(x){structS;}]attrs(a,c)attrs(b)}}"
         );
         // Every path form of the head and of the next element is kept as written.
         let q: Query = syn::parse_quote! {
@@ -156,19 +156,19 @@ mod tests {
         };
         assert_eq!(
             s(q.answer(&OwnedAttrs::new())),
-            "::x::b!{@announce_format\"1\"@__announce_attrs[::x::b!,self::d!,e!,f::finish!]{st}}"
+            "::x::b!{@announce_format\"2\"@__announce_attrs[::x::b!,self::d!,e!,f::finish!]{st}}"
         );
         // The same check twice is a list like any other.
         let q: Query = syn::parse_quote! { @__announce_attrs [ a!, a!, f::finish! ] { st } };
         assert_eq!(
             s(q.answer(&OwnedAttrs::new())),
-            "a!{@announce_format\"1\"@__announce_attrs[a!,f::finish!]{st}}"
+            "a!{@announce_format\"2\"@__announce_attrs[a!,f::finish!]{st}}"
         );
         // The check before `finish!`.
         let q: Query = syn::parse_quote! { @__announce_attrs [ b!, f::finish! ] { st } };
         assert_eq!(
             s(q.answer(&OwnedAttrs::from_strs(&["a"]))),
-            "f::finish!{@announce_format\"1\"@__announce_attrs[f::finish!]{stattrs(a)}}"
+            "f::finish!{@announce_format\"2\"@__announce_attrs[f::finish!]{stattrs(a)}}"
         );
     }
 

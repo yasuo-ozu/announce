@@ -8,7 +8,7 @@ use template_quote::{quote, ToTokens};
 /// [`format::Meta`](crate::format::Meta), the element that a trampoline lists in its `META`.
 ///
 /// As a check (`#[announce(my_lib::check(args))]`) it runs at the definition, as
-/// `path! { @announce_format "1" (args), ITEM }`. As a `meta` entry it is only listed in
+/// `path! { @announce_format "2" (args), ITEM }`. As a `meta` entry it is only listed in
 /// `META`.
 pub type Check = Meta;
 

@@ -1326,10 +1326,10 @@ pub mod defs {
         #[macro_export]
         #[doc(hidden)]
         macro_rules! record_item {
-            (@announce_format "1" @__announce_attrs [ $($hp:ident)? $(:: $hs:ident)* ! , $($np:ident)? $(:: $ns:ident)* ! $(, $($rest:tt)*)? ] { $($state:tt)* }) => {
-                $($np)? $(:: $ns)* ! { @announce_format "1" @__announce_attrs [ $($np)? $(:: $ns)* ! $(, $($rest)*)? ] { $($state)* } }
+            (@announce_format "2" @__announce_attrs [ $($hp:ident)? $(:: $hs:ident)* ! , $($np:ident)? $(:: $ns:ident)* ! $(, $($rest:tt)*)? ] { $($state:tt)* }) => {
+                $($np)? $(:: $ns)* ! { @announce_format "2" @__announce_attrs [ $($np)? $(:: $ns)* ! $(, $($rest)*)? ] { $($state)* } }
             };
-            (@announce_format "1" ($($args:tt)*), $($item:tt)*) => {
+            (@announce_format "2" ($($args:tt)*), $($item:tt)*) => {
                 /// What the check received.
                 pub const CHECKED: &str = stringify!($($item)*);
             };
@@ -2744,31 +2744,31 @@ pub mod defs {
         /// `rules` (the one arm every check needs), and does nothing else.
         #[macro_export]
         macro_rules! rules_check {
-            (@announce_format "1" @__announce_attrs [ $($hp:ident)? $(:: $hs:ident)* ! , $($np:ident)? $(:: $ns:ident)* ! $(, $($rest:tt)*)? ] { $($state:tt)* }) => {
-                $($np)? $(:: $ns)* ! { @announce_format "1" @__announce_attrs [ $($np)? $(:: $ns)* ! $(, $($rest)*)? ] { $($state)* attrs(rules) } }
+            (@announce_format "2" @__announce_attrs [ $($hp:ident)? $(:: $hs:ident)* ! , $($np:ident)? $(:: $ns:ident)* ! $(, $($rest:tt)*)? ] { $($state:tt)* }) => {
+                $($np)? $(:: $ns)* ! { @announce_format "2" @__announce_attrs [ $($np)? $(:: $ns)* ! $(, $($rest)*)? ] { $($state)* attrs(rules) } }
             };
-            (@announce_format "1" ($($args:tt)*), $($item:tt)*) => {};
+            (@announce_format "2" ($($args:tt)*), $($item:tt)*) => {};
         }
 
         /// A `macro_rules!` check that owns nothing: it forwards the state unchanged.
         #[macro_export]
         macro_rules! plain_rules_check {
-            (@announce_format "1" @__announce_attrs [ $($hp:ident)? $(:: $hs:ident)* ! , $($np:ident)? $(:: $ns:ident)* ! $(, $($rest:tt)*)? ] { $($state:tt)* }) => {
-                $($np)? $(:: $ns)* ! { @announce_format "1" @__announce_attrs [ $($np)? $(:: $ns)* ! $(, $($rest)*)? ] { $($state)* } }
+            (@announce_format "2" @__announce_attrs [ $($hp:ident)? $(:: $hs:ident)* ! , $($np:ident)? $(:: $ns:ident)* ! $(, $($rest:tt)*)? ] { $($state:tt)* }) => {
+                $($np)? $(:: $ns)* ! { @announce_format "2" @__announce_attrs [ $($np)? $(:: $ns)* ! $(, $($rest)*)? ] { $($state)* } }
             };
-            (@announce_format "1" ($($args:tt)*), $($item:tt)*) => {};
+            (@announce_format "2" ($($args:tt)*), $($item:tt)*) => {};
         }
 
-        /// A `macro_rules!` check that does not write `@announce_format "1"` when it
+        /// A `macro_rules!` check that does not write `@announce_format "2"` when it
         /// forwards the query: the next element is `finish!` (the check must be the last
         /// one), which reads a query with or without the prefix. Its patterns take the
         /// prefix as optional, so it also answers a query by hand.
         #[macro_export]
         macro_rules! unprefixed_rules_check {
-            ($(@announce_format "1")? @__announce_attrs [ $($hp:ident)? $(:: $hs:ident)* ! , $($np:ident)? $(:: $ns:ident)* ! $(, $($rest:tt)*)? ] { $($state:tt)* }) => {
+            ($(@announce_format "2")? @__announce_attrs [ $($hp:ident)? $(:: $hs:ident)* ! , $($np:ident)? $(:: $ns:ident)* ! $(, $($rest:tt)*)? ] { $($state:tt)* }) => {
                 $($np)? $(:: $ns)* ! { @__announce_attrs [ $($np)? $(:: $ns)* ! $(, $($rest)*)? ] { $($state)* attrs(unprefixed) } }
             };
-            ($(@announce_format "1")? ($($args:tt)*), $($item:tt)*) => {};
+            ($(@announce_format "2")? ($($args:tt)*), $($item:tt)*) => {};
         }
 
         /// A `macro_rules!` check that asserts, with its pattern, that the list of the
@@ -2778,10 +2778,10 @@ pub mod defs {
         // `crate::head_check` in the pattern is the path the item below writes, on purpose.
         #[allow(clippy::crate_in_macro_def)]
         macro_rules! head_check {
-            (@announce_format "1" @__announce_attrs [ crate::head_check ! , $($np:ident)? $(:: $ns:ident)* ! $(, $($rest:tt)*)? ] { $($state:tt)* }) => {
-                $($np)? $(:: $ns)* ! { @announce_format "1" @__announce_attrs [ $($np)? $(:: $ns)* ! $(, $($rest)*)? ] { $($state)* attrs(head_seen) } }
+            (@announce_format "2" @__announce_attrs [ crate::head_check ! , $($np:ident)? $(:: $ns:ident)* ! $(, $($rest:tt)*)? ] { $($state:tt)* }) => {
+                $($np)? $(:: $ns)* ! { @announce_format "2" @__announce_attrs [ $($np)? $(:: $ns)* ! $(, $($rest)*)? ] { $($state)* attrs(head_seen) } }
             };
-            (@announce_format "1" ($($args:tt)*), $($item:tt)*) => {};
+            (@announce_format "2" ($($args:tt)*), $($item:tt)*) => {};
         }
 
         /// Attributes on every kind of position of a struct. The definer is not built with `cfg(test)`.
@@ -3437,7 +3437,7 @@ pub mod defs {
             pub struct Methods;
 
             macro_rules! method {
-                (@announce_format "1" [$($l:tt)*] $($t:tt)*) => {
+                (@announce_format "2" [$($l:tt)*] $($t:tt)*) => {
                     pub fn from_the_item(&self) -> u8 {
                         9
                     }
@@ -4066,7 +4066,7 @@ pub mod defs {
 
         // Same-crate calls by relative, `self::`, `super::` and `crate::` paths.
         macro_rules! count {
-            (@announce_format "1" [$($l:tt)*] $($t:tt)*) => {
+            (@announce_format "2" [$($l:tt)*] $($t:tt)*) => {
                 pub const SAME_CRATE: &str = stringify!($($t)*);
             };
         }
@@ -4105,12 +4105,12 @@ pub mod defs {
         }
 
         macro_rules! count {
-            (@announce_format "1" [$($l:tt)*] $($t:tt)*) => {
+            (@announce_format "2" [$($l:tt)*] $($t:tt)*) => {
                 pub const SAME_CRATE: &str = stringify!($($t)*);
             };
         }
         macro_rules! count_bare {
-            (@announce_format "1" [$($l:tt)*] $($t:tt)*) => {
+            (@announce_format "2" [$($l:tt)*] $($t:tt)*) => {
                 pub const BARE: &str = stringify!($($t)*);
             };
         }
@@ -4213,7 +4213,7 @@ pub mod defs {
     #[macro_export]
     #[doc(hidden)]
     macro_rules! dollar_crate_cb {
-        (@announce_format "1" [$($l:tt)*] $($t:tt)*) => {
+        (@announce_format "2" [$($l:tt)*] $($t:tt)*) => {
             pub const VIA_DOLLAR_CRATE: &str = stringify!($($t)*);
         };
     }

@@ -7,7 +7,7 @@ use syn::punctuated::Punctuated;
 use syn::{Path, Result, Token};
 use template_quote::{quote, ToTokens};
 
-/// What a callback receives: `@announce_format "1" (OPTIONS)? [LIST] ENTRY* REST`.
+/// What a callback receives: `@announce_format "2" (OPTIONS)? [LIST] ENTRY* REST`.
 ///
 /// The format of these tokens is in the docs of [`announce::format`](crate::format).
 /// [A real example](#a-real-example) below shows what a real chain gives.
@@ -53,7 +53,7 @@ use template_quote::{quote, ToTokens};
 ///
 /// <!-- wire-example -->
 /// ```text
-/// @announce_format "1"
+/// @announce_format "2"
 /// (expr)
 /// [show!]
 /// defs::Length! => [
@@ -80,7 +80,7 @@ use template_quote::{quote, ToTokens};
 ///
 /// | Tokens | Field | Notes |
 /// |---|---|---|
-/// | `@announce_format "1"` | [`format`](Input::format) | The prefix, written by both hops. |
+/// | `@announce_format "2"` | [`format`](Input::format) | The prefix, written by both hops. |
 /// | `(expr)` | [`options`](Input::options) | From the call, forwarded by both hops. |
 /// | `[show!]` | [`list`](Input::list) | Only the callback is left: `Point!` and `Length!` each dropped themselves. |
 /// | `defs::Length! => [..] { .. }` | `entries[0]` | The newest entry, the last hop. Its `key` is as written in the call. |
@@ -162,7 +162,7 @@ pub struct Input {
 
 impl Parse for Input {
     fn parse(input: ParseStream) -> Result<Self> {
-        // `@announce_format "1"` comes first, before everything else.
+        // `@announce_format "2"` comes first, before everything else.
         let format = parse_format(input)?;
         // The `@__announce_self { path }` and `@__announce_dollar { $ }`
         // prefixes are meant for trampolines; skip them if a callback
@@ -507,14 +507,14 @@ mod tests {
         // The fetch is recorded in the options group.
         assert_eq!(
             out,
-            "g::G!{@announce_format\"1\"(__announce_fetched(g::G))[g::G!,me!,next!]a::F!=>[]{structS;}(rest)}"
+            "g::G!{@announce_format\"2\"(__announce_fetched(g::G))[g::G!,me!,next!]a::F!=>[]{structS;}(rest)}"
         );
         assert_eq!(Cont::bang(syn::parse_quote!(a::F)), input.entries[0].key);
         // Nothing to fetch: nothing to record.
         let out = s(input.fetch([]));
         assert_eq!(
             out,
-            "me!{@announce_format\"1\"[me!,next!]a::F!=>[]{structS;}(rest)}"
+            "me!{@announce_format\"2\"[me!,next!]a::F!=>[]{structS;}(rest)}"
         );
     }
 
@@ -547,13 +547,13 @@ mod tests {
         };
         let out = s(answered.fetch([Cont::bang(syn::parse_quote!(g::G))]));
         assert!(
-            out.starts_with("g::G!{@announce_format\"1\"(mine,__announce_fetched(g::G),__announce_fetched(g::G))"),
+            out.starts_with("g::G!{@announce_format\"2\"(mine,__announce_fetched(g::G),__announce_fetched(g::G))"),
             "{}",
             out
         );
         let out = s(answered.fetch([Cont::bang(syn::parse_quote!(h::H))]));
         assert!(
-            out.starts_with("h::H!{@announce_format\"1\"(mine,__announce_fetched(g::G),__announce_fetched(h::H))"),
+            out.starts_with("h::H!{@announce_format\"2\"(mine,__announce_fetched(g::G),__announce_fetched(h::H))"),
             "{}",
             out
         );
@@ -575,7 +575,7 @@ mod tests {
         };
         assert_eq!(
             s(&first),
-            "g::G!{@announce_format\"1\"(__announce_fetched(g::G))[g::G!,me!]}"
+            "g::G!{@announce_format\"2\"(__announce_fetched(g::G))[g::G!,me!]}"
         );
         // ... and the callback, called again by a non-trampoline, fetches it
         // raw: the error is the same whichever one is used.
@@ -587,7 +587,7 @@ mod tests {
         let raw = input.fetch([Cont::bang(syn::parse_quote!(g::G))]);
         assert_eq!(
             s(&raw),
-            "g::G!{@announce_format\"1\"(__announce_fetched(g::G))[g::G!,me!]}"
+            "g::G!{@announce_format\"2\"(__announce_fetched(g::G))[g::G!,me!]}"
         );
         match body.gather([Cont::bang(syn::parse_quote!(g::G))]) {
             Gather::Fetch(ts) => assert!(s(ts).contains("wasfetchedbutdidnotprovide")),
@@ -624,7 +624,7 @@ mod tests {
         assert!(input.has_option("type_leak"));
         let fwd = input.forward().unwrap().to_string().replace(' ', "");
         assert!(
-            fwd.starts_with("next!{@announce_format\"1\"(type_leak)[next!]a::F!=>"),
+            fwd.starts_with("next!{@announce_format\"2\"(type_leak)[next!]a::F!=>"),
             "{}",
             fwd
         );
@@ -634,7 +634,7 @@ mod tests {
             .replace(' ', "");
         assert!(
             fetch.starts_with(
-                "g::G!{@announce_format\"1\"(type_leak,__announce_fetched(g::G))[g::G!,me!,next!]"
+                "g::G!{@announce_format\"2\"(type_leak,__announce_fetched(g::G))[g::G!,me!,next!]"
             ),
             "{}",
             fetch

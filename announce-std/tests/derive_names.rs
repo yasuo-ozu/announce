@@ -2,7 +2,7 @@
 // (trampolines in the macro namespace) do not take `#[derive(..)]` away.
 
 macro_rules! mocked {
-    (@announce_format "1" [$($l:tt)*] $($p:ident)? $(:: $s:ident)* ! => [mock($($m:tt)*)] { $($item:tt)* }) => {
+    (@announce_format "2" [$($l:tt)*] $($p:ident)? $(:: $s:ident)* ! => [mock($($m:tt)*)] { $($item:tt)* }) => {
         stringify!($($m)*)
     };
 }

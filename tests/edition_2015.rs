@@ -35,7 +35,7 @@ pub mod definer_2015 {
 }
 
 macro_rules! reemit {
-    ($(@announce_format "1")? [$($l:tt)*] $($p:ident)? $(:: $s:ident)* ! => [$($m:tt)*] { $($item:tt)* }) => {
+    ($(@announce_format "2")? [$($l:tt)*] $($p:ident)? $(:: $s:ident)* ! => [$($m:tt)*] { $($item:tt)* }) => {
         $($item)*
     };
 }

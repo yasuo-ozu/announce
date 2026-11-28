@@ -10,7 +10,7 @@ use subcrate::subcrate;
 type Rows = &'static [(&'static str, &'static str, &'static str)];
 
 macro_rules! capture {
-    (@announce_format "1" [$($l:tt)*] $($t:tt)*) => {
+    (@announce_format "2" [$($l:tt)*] $($t:tt)*) => {
         pub const OUT: &str = stringify!($($t)*);
     };
 }
@@ -348,7 +348,7 @@ fn the_sentinel_works_in_the_body_of_a_function() {
     #[passthrough]
     struct CfgdOutBelow(u8);
     macro_rules! count {
-        (@announce_format "1" [$($l:tt)*] $($t:tt)*) => {
+        (@announce_format "2" [$($l:tt)*] $($t:tt)*) => {
             const N: &str = stringify!($($t)*);
         };
     }
@@ -928,7 +928,7 @@ mod strict {
         #![allow(dead_code)]
 
         macro_rules! copy_item {
-            (@announce_format "1" [$($l:tt)*] $($p:ident)::+ ! => [$($m:tt)*] { $($item:tt)* }) => {
+            (@announce_format "2" [$($l:tt)*] $($p:ident)::+ ! => [$($m:tt)*] { $($item:tt)* }) => {
                 pub mod copied { $($item)* }
             };
         }

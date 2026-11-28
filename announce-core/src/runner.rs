@@ -11,7 +11,7 @@
 //!
 //! ```text
 //! #[ANNOUNCE::__private::__announce_runner(
-//!     __announce_format_version = "1",
+//!     __announce_format_version = "2",
 //!     __announce_owned(my_lib, other),
 //!     announce = ANNOUNCE, meta = a::b, my_lib::check
 //! )]
@@ -21,7 +21,7 @@
 //! last segment of its path, [`RUNNER`], and by nothing else (never by the path
 //! `announce`). Its arguments are:
 //!
-//! - `__announce_format_version = "1"`: the version of this encoding, [`RUNNER_FORMAT`].
+//! - `__announce_format_version = "2"`: the version of this encoding, [`RUNNER_FORMAT`].
 //!   **Bump it whenever the encoding of the arguments changes.** It is read before
 //!   anything else, without parsing the rest (the other entries may be in the encoding of
 //!   another version), by looking at the entries between the top-level commas. Several
@@ -46,10 +46,10 @@
 //! announce has two version markers. They version different things, and are bumped
 //! independently:
 //!
-//! - `__announce_format_version = "1"` ([`RUNNER_FORMAT`]) is an *entry of the arguments of
+//! - `__announce_format_version = "2"` ([`RUNNER_FORMAT`]) is an *entry of the arguments of
 //!   the runner*, an attribute macro. It versions the encoding of those arguments, and is
 //!   read by the runners of two versions of `announce` that meet on one item.
-//! - `@announce_format "1"` ([`crate::format::ANNOUNCE_FORMAT`]) is the *first tokens of a
+//! - `@announce_format "2"` ([`crate::format::ANNOUNCE_FORMAT`]) is the *first tokens of a
 //!   chain call*: every macro call that announce makes to the next element of a chain (a
 //!   trampoline, a transformer, a callback, a check, the query of the checks, the sentinel
 //!   below). It versions the wire format of those calls, and is read by the macros that
@@ -141,7 +141,7 @@
 //!   still warns "struct `S` is never constructed" (not "field `0` is never read").
 //! - `macro`, for everything else (generic structs, traits, type aliases, inline modules,
 //!   `mock`, `emit_item = false`): a call of the trampoline,
-//!   `NAME! { @announce_format "1" @__announce_exists }`, where `NAME` is the `macro_name`,
+//!   `NAME! { @announce_format "2" @__announce_exists }`, where `NAME` is the `macro_name`,
 //!   else the name of the item, as a bare name (so it works in a block too). Like every call
 //!   that announce makes, it starts with the format prefix of the wire format (see "Two version
 //!   markers" above). The trampoline has an arm for it (the first
@@ -233,7 +233,7 @@ use template_quote::{quote, ToTokens};
 /// encoding changes** (the entries, or the way the options inside are written), so that
 /// two versions of `announce` in one build refuse each other's runners with a clear error
 /// instead of misreading them.
-pub(crate) const RUNNER_FORMAT: &str = "1";
+pub(crate) const RUNNER_FORMAT: &str = "2";
 
 /// The name of the runner, the last segment of its path.
 pub(crate) const RUNNER: &str = "__announce_runner";
@@ -1006,7 +1006,7 @@ mod tests {
         )
     }
 
-    const V: &str = "__announce_format_version = \"1\"";
+    const V: &str = "__announce_format_version = \"2\"";
 
     /// The sentinel of a struct `S` without generics, as printed (after the item).
     const CHK: &str = "#[allow(deprecated)]const_:()={trait__AnnounceSentinel{}\
@@ -1058,12 +1058,12 @@ mod tests {
             &OwnedAttrs::new(),
         );
         let runner = "#[::l::announce::__private::__announce_runner(\
-                      __announce_format_version=\"1\",__announce_sentinel=\"macro\",\
+                      __announce_format_version=\"2\",__announce_sentinel=\"macro\",\
                       announce=::l::announce)]";
         assert_eq!(
             marked(&out),
             format!(
-                "{}{{[#[b]{}]#[b]pubtypeN=&'static«dynA+B»;}}N!{{@announce_format\"1\"@__announce_exists}}",
+                "{}{{[#[b]{}]#[b]pubtypeN=&'static«dynA+B»;}}N!{{@announce_format\"2\"@__announce_exists}}",
                 SPLICE_CALL, runner
             )
         );
@@ -1080,7 +1080,7 @@ mod tests {
         assert!(
             out.starts_with(&format!("{}{{[#[b]#[::l::announce::__private::__announce_runner(", SPLICE_CALL))
                 && out.ends_with("]#[b]#[::l::announce::__private::__announce_runner(\
-                    __announce_format_version=\"1\",__announce_sentinel=\"macro\",announce=::l::announce)]\
+                    __announce_format_version=\"2\",__announce_sentinel=\"macro\",announce=::l::announce)]\
                     pubtypeN=&'static«dynA+B»;}"),
             "{}",
             out
@@ -1091,7 +1091,7 @@ mod tests {
     fn the_runner_that_merges_passes_the_item_through_the_splice_as_well() {
         // The runner of `run`, where another runner is there: it merges into the last one.
         let runner = "#[::l::announce::__private::__announce_runner(\
-                      __announce_format_version=\"1\",announce=::l::announce,meta=m::a)]";
+                      __announce_format_version=\"2\",announce=::l::announce,meta=m::a)]";
         let mut item = ts(&format!("#[b] {} pub type N = &'static", runner));
         item.extend([TokenTree::Group(Group::new(
             Delimiter::None,
@@ -1099,7 +1099,7 @@ mod tests {
         ))]);
         item.extend(ts(";"));
         let out = run(
-            ts("__announce_format_version = \"1\", announce = ::l::announce, meta = m::b"),
+            ts("__announce_format_version = \"2\", announce = ::l::announce, meta = m::b"),
             item,
         );
         let out = marked(&out);
@@ -1184,7 +1184,7 @@ mod tests {
             ),
             [
                 "#[b]#[c(1)]#[::l::announce::__private::__announce_runner(\
-                 __announce_format_version=\"1\",__announce_sentinel=\"impl\",\
+                 __announce_format_version=\"2\",__announce_sentinel=\"impl\",\
                  announce=::l::announce,meta=a::x)]pubstructS(pubu8);",
                 CHK
             ]
@@ -1201,7 +1201,7 @@ mod tests {
             let out = made("announce = ::l::announce", &[], &format!("#[x] {}", item));
             assert!(
                 out.starts_with("#[x]#[::l::announce::__private::__announce_runner(")
-                    && out.contains("__announce_format_version=\"1\""),
+                    && out.contains("__announce_format_version=\"2\""),
                 "{}",
                 out
             );
@@ -1216,7 +1216,7 @@ mod tests {
         let out = made("", &[], "#[x] struct S;");
         assert!(
             out.contains(
-                "__announce_runner(__announce_format_version=\"1\",__announce_sentinel=\"impl\")]structS;"
+                "__announce_runner(__announce_format_version=\"2\",__announce_sentinel=\"impl\")]structS;"
             ),
             "{}",
             out
@@ -1232,7 +1232,7 @@ mod tests {
                 "#[x] pub struct S;"
             ),
             [
-                "#[x]#[::l::announce::__private::__announce_runner(__announce_format_version=\"1\",\
+                "#[x]#[::l::announce::__private::__announce_runner(__announce_format_version=\"2\",\
                  __announce_sentinel=\"impl\",__announce_owned(my_lib,other),\
                  announce=::l::announce,a::check)]pubstructS;",
                 CHK
@@ -1253,7 +1253,7 @@ mod tests {
             ),
             [
                 "#[doc=\"a\"]#[::my_lib]#[derive(Debug)]\
-                 #[::l::announce::__private::__announce_runner(__announce_format_version=\"1\",\
+                 #[::l::announce::__private::__announce_runner(__announce_format_version=\"2\",\
                  __announce_sentinel=\"impl\",__announce_owned(my_lib,other),\
                  announce=::l::announce,a::check)]\
                  #[my_lib(1)]#[other]#[my_lib::y=1]structS;",
@@ -1271,7 +1271,7 @@ mod tests {
             ),
             [
                 "#[cfg_attr(a,inline)]#[cfg_attr(my_lib,inline)]\
-                 #[::l::announce::__private::__announce_runner(__announce_format_version=\"1\",\
+                 #[::l::announce::__private::__announce_runner(__announce_format_version=\"2\",\
                  __announce_sentinel=\"impl\",__announce_owned(my_lib),announce=::l::announce)]\
                  #[cfg_attr(a,my_lib(1))]#[cfg_attr(a,inline,cfg_attr(b,my_lib))]structS;",
                 CHK
@@ -1288,7 +1288,7 @@ mod tests {
                     runner(&format!("{}, __announce_owned(my_lib)", V))
                 )
             ),
-            "#[x]#[::l::announce::__private::__announce_runner(__announce_format_version=\"1\",\
+            "#[x]#[::l::announce::__private::__announce_runner(__announce_format_version=\"2\",\
              __announce_owned(my_lib,other),announce=::l::announce,b::check)]\
              #[my_lib(1)]#[other(2)]#[y]structS;"
         );
@@ -1307,7 +1307,7 @@ mod tests {
                     runner(&format!("{}, __announce_owned(my_lib), announce = ::l::announce, meta = a::x", V))
                 )
             ),
-            "#[x]#[::l::announce::__private::__announce_runner(__announce_format_version=\"1\",\
+            "#[x]#[::l::announce::__private::__announce_runner(__announce_format_version=\"2\",\
              __announce_owned(my_lib,other),announce=::l::announce,meta=a::x,meta=b::x,c::check)]#[y]pubstructS(pubu8);"
         );
         // Options that disagree are one error, with the item.
@@ -1471,7 +1471,7 @@ mod tests {
             );
             assert!(
                 out.ends_with(&format!(
-                    "{}!{{@announce_format\"1\"@__announce_exists}}",
+                    "{}!{{@announce_format\"2\"@__announce_exists}}",
                     name
                 )),
                 "{}: {}",
@@ -1483,7 +1483,7 @@ mod tests {
         // A raw name is called as it is written.
         let out = made("", &[], "#[x] trait r#match {}");
         assert!(
-            out.ends_with("r#match!{@announce_format\"1\"@__announce_exists}"),
+            out.ends_with("r#match!{@announce_format\"2\"@__announce_exists}"),
             "{}",
             out
         );
@@ -1504,7 +1504,7 @@ mod tests {
         );
         let out = made("announce = ::l::announce", &[], "#[cfg(a)] #[x] trait S {}");
         assert!(
-            out.ends_with("#[cfg(a)]S!{@announce_format\"1\"@__announce_exists}"),
+            out.ends_with("#[cfg(a)]S!{@announce_format\"2\"@__announce_exists}"),
             "{}",
             out
         );
@@ -1522,7 +1522,7 @@ mod tests {
         ] {
             let out = made("announce = ::l::announce", &[], item);
             assert!(
-                out.contains("__announce_runner(__announce_format_version=\"1\"")
+                out.contains("__announce_runner(__announce_format_version=\"2\"")
                     && !out.contains("__announce_sentinel")
                     && !out.contains("__AnnounceSentinel")
                     && !out.contains("__announce_exists"),
@@ -1571,7 +1571,7 @@ mod tests {
         assert_eq!(args.sentinel, Some(Sentinel::Macro));
         assert_eq!(
             norm(&args.to_token_stream()),
-            "__announce_format_version=\"1\",__announce_sentinel=\"macro\""
+            "__announce_format_version=\"2\",__announce_sentinel=\"macro\""
         );
         let e = RunnerArgs::read(ts(&format!("{}, __announce_sentinel = \"cake\"", V)))
             .err()
@@ -1685,7 +1685,7 @@ mod tests {
             "{}",
             out
         );
-        assert!(out.contains("this`announce`expects`1`"), "{}", out);
+        assert!(out.contains("this`announce`expects`2`"), "{}", out);
         assert!(out.contains("cargotree-iannounce"), "{}", out);
         for l in listed {
             assert!(out.contains(l), "{}: {}", l, out);
@@ -1698,10 +1698,10 @@ mod tests {
     fn a_runner_of_another_version_is_refused_without_reading_it() {
         // Two different entries in one runner. The rest is not in our encoding.
         let both =
-            runner("__announce_format_version = \"1\", ?? !!, __announce_format_version = \"2\"");
+            runner("__announce_format_version = \"2\", ?? !!, __announce_format_version = \"1\"");
         let (a, r) = version_errors(V, std::slice::from_ref(&both));
         for out in [norm(&ts(&a)), r] {
-            assert_version_error(&out, &["`1`,`2`"]);
+            assert_version_error(&out, &["`2`,`1`"]);
         }
         // The item is there, without the runner that reported (no cascade).
         let (a, _) = version_errors(V, std::slice::from_ref(&both));
@@ -1709,9 +1709,9 @@ mod tests {
         let out = norm(&run(ts(V), ts(&format!("#[x] {} struct S;", both))));
         assert!(out.ends_with("#[x]structS;"), "{}", out);
         // One entry of another version.
-        let (a, r) = version_errors(V, &[runner("__announce_format_version = \"2\", ?? !!")]);
-        assert_version_error(&a, &["`2`"]);
-        assert_version_error(&r, &["`2`"]);
+        let (a, r) = version_errors(V, &[runner("__announce_format_version = \"1\", ?? !!")]);
+        assert_version_error(&a, &["`1`"]);
+        assert_version_error(&r, &["`1`"]);
         // The runner that expands is the one with the other version.
         let r = norm(&run(
             ts("__announce_format_version = \"7\""),
@@ -1723,28 +1723,28 @@ mod tests {
     #[test]
     fn runners_of_different_versions_are_listed_with_their_crate_paths() {
         let a =
-            "#[::one::announce::__private::__announce_runner(__announce_format_version = \"1\")]";
-        let b = "#[::two::announce::__private::__announce_runner(__announce_format_version = \"2\", ?? !!)]";
-        let c = "#[::three::__announce_runner(__announce_format_version = \"2\")]";
+            "#[::one::announce::__private::__announce_runner(__announce_format_version = \"2\")]";
+        let b = "#[::two::announce::__private::__announce_runner(__announce_format_version = \"1\", ?? !!)]";
+        let c = "#[::three::__announce_runner(__announce_format_version = \"1\")]";
         let item = format!("#[x] {} {} {} struct S;", a, b, c);
         let out = made("", &[], &item);
         assert_version_error(
             &out,
-            &["`1`(in`::one::announce`),`2`(in`::two::announce`,`::three`)"],
+            &["`2`(in`::one::announce`),`1`(in`::two::announce`,`::three`)"],
         );
-        assert_eq!(out.matches("`2`(in`::two").count(), 1, "{}", out);
+        assert_eq!(out.matches("`1`(in`::two").count(), 1, "{}", out);
         // Once for a version at one path, in the order they come.
         let item = format!("#[x] {} {} {} struct S;", b, a, b);
         let out = made("", &[], &item);
-        assert_version_error(&out, &["`2`(in`::two::announce`),`1`(in`::one::announce`)"]);
-        assert_eq!(out.matches("`2`(in`::two").count(), 1, "{}", out);
+        assert_version_error(&out, &["`1`(in`::two::announce`),`2`(in`::one::announce`)"]);
+        assert_eq!(out.matches("`1`(in`::two").count(), 1, "{}", out);
         // The runner that expands is one of them (its path is not known, so the paths do
         // not differ).
         let r = norm(&run(
-            ts("__announce_format_version = \"1\""),
+            ts("__announce_format_version = \"2\""),
             ts(&format!("#[x] {} struct S;", b)),
         ));
-        assert_version_error(&r, &["`1`,`2`"]);
+        assert_version_error(&r, &["`2`,`1`"]);
         // The same version at the same path is listed without the path.
         let item = format!(
             "#[x] {} {} struct S;",
@@ -1764,7 +1764,7 @@ mod tests {
             "#[::l::announce::__private::__announce_runner]".to_string(),
             runner("__announce_format_version, meta = a::x"),
             runner("__announce_format_version(1)"),
-            runner("x::__announce_format_version = \"1\""),
+            runner("x::__announce_format_version = \"2\""),
         ] {
             let item = format!("#[x] {} struct S;", r);
             let out = made("", &[], &item);
@@ -1780,13 +1780,13 @@ mod tests {
         }
         // Unknown next to the current one.
         let item = format!("#[x] {} {} struct S;", runner(V), runner("meta = a::x"));
-        assert_version_error(&made("", &[], &item), &["`1`", "`unknown`"]);
+        assert_version_error(&made("", &[], &item), &["`2`", "`unknown`"]);
     }
 
     #[test]
     fn several_runners_of_the_current_version_are_merged_into_the_last() {
-        let first = "#[::one::announce::__private::__announce_runner(__announce_format_version = \"1\", __announce_owned(a), announce = ::one::announce, meta = one::x)]";
-        let second = "#[::two::announce::__private::__announce_runner(__announce_format_version = \"1\", __announce_owned(b), announce = ::two::announce, meta = two::x)]";
+        let first = "#[::one::announce::__private::__announce_runner(__announce_format_version = \"2\", __announce_owned(a), announce = ::one::announce, meta = one::x)]";
+        let second = "#[::two::announce::__private::__announce_runner(__announce_format_version = \"2\", __announce_owned(b), announce = ::two::announce, meta = two::x)]";
         // From an announcement: the last is the target, the earlier is gone.
         let out = made(
             "meta = three::x",
@@ -1795,21 +1795,21 @@ mod tests {
         );
         assert_eq!(
             out,
-            "#[x]#[y]#[::two::announce::__private::__announce_runner(__announce_format_version=\"1\",\
+            "#[x]#[y]#[::two::announce::__private::__announce_runner(__announce_format_version=\"2\",\
              __announce_owned(b,a,c),announce=::two::announce,meta=two::x,meta=one::x,meta=three::x)]structS;"
         );
         // From the runner that expands: it goes into the last one, which runs next.
         let out = norm(&run(
-            ts("__announce_format_version = \"1\", announce = ::zero::announce, meta = zero::x"),
+            ts("__announce_format_version = \"2\", announce = ::zero::announce, meta = zero::x"),
             ts(&format!("#[x] {} {} struct S;", first, second)),
         ));
         assert_eq!(
             out,
-            "#[x]#[::two::announce::__private::__announce_runner(__announce_format_version=\"1\",\
+            "#[x]#[::two::announce::__private::__announce_runner(__announce_format_version=\"2\",\
              __announce_owned(b,a),announce=::two::announce,meta=two::x,meta=one::x,meta=zero::x)]structS;"
         );
         // Options that disagree are one error.
-        let clash = "#[::two::announce::__private::__announce_runner(__announce_format_version = \"1\", macro_name = Other)]";
+        let clash = "#[::two::announce::__private::__announce_runner(__announce_format_version = \"2\", macro_name = Other)]";
         let out = made("", &[], &format!("{} {} struct S;", first, clash));
         assert!(
             out.contains("`Other`") && out.starts_with("::core::compile_error!"),

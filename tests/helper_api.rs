@@ -104,7 +104,7 @@ fn input_entries_and_conts() {
     assert_eq!(list.0.len(), 2);
     assert!(input.entry_for(&a).is_some());
     let out = ContList(vec![a.clone()]).invoke(TokenStream::new());
-    assert!(squash(out).starts_with("a::F!{@announce_format\"1\"[a::F!]"));
+    assert!(squash(out).starts_with("a::F!{@announce_format\"2\"[a::F!]"));
     let out = ContList(vec![a.clone()])
         .invoke_with_options(Some(&syn::parse_quote!(expr)), TokenStream::new());
     assert!(squash(out).contains("(expr)"));
@@ -201,7 +201,7 @@ fn checks_and_attributes() {
     assert_eq!(query.list.0.len(), 2);
     let owned = OwnedAttrs::from_idents([syn::parse_quote!(my_lib)]);
     assert!(
-        squash(query.answer(&owned)).starts_with("next!{@announce_format\"1\"@__announce_attrs")
+        squash(query.answer(&owned)).starts_with("next!{@announce_format\"2\"@__announce_attrs")
     );
     let call: CheckCall = syn::parse_quote! { (a), struct S; };
     let input: CheckInput = match call {
@@ -272,22 +272,22 @@ fn type_leak_and_transformers() {
 #[test]
 fn announce_format_prefix() {
     // The version, the prefix, and `Input::format`.
-    assert_eq!(ANNOUNCE_FORMAT, "1");
-    assert_eq!(squash(format_prefix()), "@announce_format\"1\"");
+    assert_eq!(ANNOUNCE_FORMAT, "2");
+    assert_eq!(squash(format_prefix()), "@announce_format\"2\"");
     let by_hand: Input = syn::parse_quote! { [cb!] a::F! => [] { struct F; } };
     assert_eq!(by_hand.format, None);
     let prefixed: Input =
-        syn::parse_quote! { @announce_format "1" [cb!] a::F! => [] { struct F; } };
+        syn::parse_quote! { @announce_format "2" [cb!] a::F! => [] { struct F; } };
     assert_eq!(prefixed.format.as_deref(), Some(ANNOUNCE_FORMAT));
     // Everything that the helpers emit starts with the prefix.
     let out = prefixed.fetch(vec![Cont::bang(syn::parse_quote!(g::G))]);
-    assert!(squash(out).starts_with("g::G!{@announce_format\"1\""));
+    assert!(squash(out).starts_with("g::G!{@announce_format\"2\""));
     // Another version is an error that names both.
     let e =
-        syn::parse2::<Input>(template_quote::quote! { @announce_format "2" [cb!] }).unwrap_err();
+        syn::parse2::<Input>(template_quote::quote! { @announce_format "1" [cb!] }).unwrap_err();
     assert!(
-        e.to_string().contains("found `@announce_format \"2\"`")
-            && e.to_string().contains("expected `@announce_format \"1\"`"),
+        e.to_string().contains("found `@announce_format \"1\"`")
+            && e.to_string().contains("expected `@announce_format \"2\"`"),
         "{}",
         e
     );

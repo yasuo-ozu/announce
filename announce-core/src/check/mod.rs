@@ -24,25 +24,25 @@
 //! the order written, and ends with a hidden macro of `announce`, `finish!`:
 //!
 //! ```text
-//! a::check! { @announce_format "1" @__announce_attrs [ a::check!, b::check!, ::announce::__private::finish! ] { STATE } }
+//! a::check! { @announce_format "2" @__announce_attrs [ a::check!, b::check!, ::announce::__private::finish! ] { STATE } }
 //! ```
 //!
 //! Like every call that announce makes, it starts with the format prefix
-//! `@announce_format "1"` ([the wire format](crate::format)).
+//! `@announce_format "2"` ([the wire format](crate::format)).
 //! `STATE` is opaque to the checks. A check *answers* by dropping its own element
 //! (the head) and calling the next element with the rest of the list, which is now
 //! headed by the macro that is called. `STATE` is unchanged, followed by one
 //! `attrs(name, ..)` group if the check owns names:
 //!
 //! ```text
-//! b::check! { @announce_format "1" @__announce_attrs [ b::check!, ::announce::__private::finish! ] { STATE attrs(my_lib) } }
-//! ::announce::__private::finish! { @announce_format "1" @__announce_attrs [ ::announce::__private::finish! ] { STATE attrs(my_lib) } }
+//! b::check! { @announce_format "2" @__announce_attrs [ b::check!, ::announce::__private::finish! ] { STATE attrs(my_lib) } }
+//! ::announce::__private::finish! { @announce_format "2" @__announce_attrs [ ::announce::__private::finish! ] { STATE attrs(my_lib) } }
 //! ```
 //!
 //! A check that forwards the query writes the prefix again, as above
 //! ([`Query::answer`] does). The parsers of announce, and `finish!`, also take a query
 //! without the prefix, as a check written by hand may forward it; another version
-//! (`@announce_format "2"`) is an error that names both versions.
+//! (`@announce_format "1"`) is an error that names both versions.
 //!
 //! `finish!` reads the names, rejects a reserved one (a name that rustc, a standard tool or
 //! announce uses), and expands to what `#[announce]` expands to without checks, except that
@@ -53,7 +53,7 @@
 //! **Every check must answer**, also one that owns no attributes. A check that does
 //! not answer stops the chain: the item is not emitted, and rustc reports the call of
 //! that check. A `macro_rules!` check says "no rules expected the token `@`" (when it
-//! has no arm for the query, or no arm for the prefix `@announce_format "1"`). A
+//! has no arm for the query, or no arm for the prefix `@announce_format "2"`). A
 //! proc-macro check that parses [`CheckInput`] by hand says that
 //! it did not answer.
 //!
@@ -105,22 +105,22 @@
 //!
 //! ```text
 //! macro_rules! my_check {
-//!     (@announce_format "1" @__announce_attrs [ $($hp:ident)? $(:: $hs:ident)* ! , $($np:ident)? $(:: $ns:ident)* ! $(, $($rest:tt)*)? ] { $($state:tt)* }) => {
-//!         $($np)? $(:: $ns)* ! { @announce_format "1" @__announce_attrs [ $($np)? $(:: $ns)* ! $(, $($rest)*)? ] { $($state)* attrs(my_lib, other) } }
+//!     (@announce_format "2" @__announce_attrs [ $($hp:ident)? $(:: $hs:ident)* ! , $($np:ident)? $(:: $ns:ident)* ! $(, $($rest:tt)*)? ] { $($state:tt)* }) => {
+//!         $($np)? $(:: $ns)* ! { @announce_format "2" @__announce_attrs [ $($np)? $(:: $ns)* ! $(, $($rest)*)? ] { $($state)* attrs(my_lib, other) } }
 //!     };
-//!     (@announce_format "1" ($($args:tt)*), $($item:tt)*) => { /* the check itself */ };
+//!     (@announce_format "2" ($($args:tt)*), $($item:tt)*) => { /* the check itself */ };
 //! }
 //! ```
 //!
 //! Both arms start with the prefix, because announce writes it in every call to a
-//! check. (A check that should also be callable by hand writes `$(@announce_format "1")?`
+//! check. (A check that should also be callable by hand writes `$(@announce_format "2")?`
 //! instead.)
 //!
 //! The arm matches the head only to skip it (`$hp` and `$hs` are not used). A check
 //! that wants to see its own path in the head can write that path in the pattern
 //! instead (`[ crate::my_check ! , ..`).
 //!
-//! The check itself runs as `my_check! { @announce_format "1" (ARGS), ITEM }`. `ITEM`
+//! The check itself runs as `my_check! { @announce_format "2" (ARGS), ITEM }`. `ITEM`
 //! has the owned attributes, with `#[cfg]` and `#[cfg_attr]` evaluated. The check
 //! validates them and returns a `compile_error!` at the offending attribute.
 //!

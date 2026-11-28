@@ -438,7 +438,7 @@ mod tests {
             );
             assert!(
                 out.contains(
-                    "macro_rules!__announce_stub_0000000000000007{($(@announce_format\"1\")?@__announce_exists)=>{};}"
+                    "macro_rules!__announce_stub_0000000000000007{($(@announce_format\"2\")?@__announce_exists)=>{};}"
                 ) && out.ends_with("use__announce_stub_0000000000000007asN;"),
                 "{}: {}",
                 body,

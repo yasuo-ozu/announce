@@ -77,7 +77,7 @@ pub mod definer {
     #[macro_export]
     #[doc(hidden)]
     macro_rules! greet_cb {
-        ($(@announce_format "1")? [$($l:tt)*] $($t:tt)*) => {
+        ($(@announce_format "2")? [$($l:tt)*] $($t:tt)*) => {
             pub const VIA_DOLLAR_CRATE: &str = stringify!($($t)*);
         };
     }
@@ -93,13 +93,13 @@ pub mod definer {
 }
 
 macro_rules! reemit {
-    ($(@announce_format "1")? [$($l:tt)*] $($p:ident)? $(:: $s:ident)* ! => [$($m:tt)*] { $($item:tt)* }) => {
+    ($(@announce_format "2")? [$($l:tt)*] $($p:ident)? $(:: $s:ident)* ! => [$($m:tt)*] { $($item:tt)* }) => {
         $($item)*
     };
 }
 
 macro_rules! capture {
-    ($(@announce_format "1")? [$($l:tt)*] $($t:tt)*) => {
+    ($(@announce_format "2")? [$($l:tt)*] $($t:tt)*) => {
         pub const OUT: &str = stringify!($($t)*);
     };
 }

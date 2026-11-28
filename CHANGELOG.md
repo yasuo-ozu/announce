@@ -28,6 +28,10 @@
 
 ### Changed
 
+- Breaking: the wire format is version 2 (`@announce_format "2"`, `ANNOUNCE_FORMAT`), and so is
+  the encoding of the arguments of the runner (`__announce_format_version = "2"`). An item
+  announced by announce 0.2 and a macro built with this version, or the reverse, is one error
+  that names both versions.
 - A `mock` with `#[derive(..)]` (or a `cfg_attr` that has one) is an error at the derive, where
   rustc reported "cannot find type" twice: a mock is not emitted, so the derive's impls name nothing.
 - The impls of the table of a `repeater` have `#[allow(non_local_definitions)]`, so an item with a
