@@ -1,6 +1,6 @@
 use crate::format::{Meta, META_NAME};
-use proc_macro2::{Ident, Span, TokenStream};
-use syn::parse::{Parse, ParseStream};
+use proc_macro2::{Ident, TokenStream};
+use syn::parse::{Parse, ParseStream, Parser};
 use syn::{Error, LitBool, Path, Result, Token};
 use template_quote::{quote, ToTokens};
 
@@ -339,81 +339,135 @@ const ONCE: [&str; 9] = [
     "allow_std_prelude",
 ];
 
-fn given_once(given: &mut Vec<String>, name: &str, span: Span) -> Result<()> {
-    if given.iter().any(|g| g == name) {
-        return Err(Error::new(
-            span,
-            format!("announce: `{}` is given twice", name),
-        ));
+/// Adds `error` to the errors found so far.
+fn push(errors: &mut Option<Error>, error: Error) {
+    match errors {
+        Some(errors) => errors.combine(error),
+        None => *errors = Some(error),
     }
-    given.push(name.to_string());
+}
+
+/// Skips the tokens of the option at `input`, up to the next `,` (outside groups) or the end.
+fn skip_option(input: ParseStream) -> Result<()> {
+    while !input.is_empty() && !input.peek(Token![,]) {
+        input.parse::<proc_macro2::TokenTree>()?;
+    }
     Ok(())
 }
 
+/// Parses one option into `opts`, and stops before the `,` after it. `given` holds the keys of
+/// [`ONCE`] read so far, with the text of their values: the same key with the same value is
+/// fine (a macro that adds the option to an attribute may not see that it is there), with
+/// another value it is an error at the second key.
+fn option(input: ParseStream, opts: &mut Options, given: &mut Vec<(String, String)>) -> Result<()> {
+    if input.peek(Token![crate]) && input.peek2(Token![=]) {
+        return Err(Error::new(
+            input.parse::<Token![crate]>()?.span,
+            "announce: `crate = ..` is renamed: write `announce = ..`",
+        ));
+    }
+    if !(input.peek(syn::Ident) && input.peek2(Token![=]) && !input.peek2(Token![==])) {
+        opts.checks.push(input.parse()?);
+        return Ok(());
+    }
+    let key: Ident = input.parse()?;
+    input.parse::<Token![=]>()?;
+    // The value is the tokens up to the next `,`: its own parse then fails inside it, and the
+    // next option is read either way.
+    let mut value = TokenStream::new();
+    while !input.is_empty() && !input.peek(Token![,]) {
+        value.extend([input.parse::<proc_macro2::TokenTree>()?]);
+    }
+    if value.is_empty() {
+        return Err(Error::new(
+            key.span(),
+            format!("announce: `{}` needs a value", key),
+        ));
+    }
+    let name = key.to_string();
+    if ONCE.contains(&name.as_str()) {
+        let text = value.to_string();
+        match given.iter().find(|(k, _)| *k == name) {
+            Some((_, first)) if *first == text => return Ok(()),
+            Some(_) => {
+                return Err(Error::new(
+                    key.span(),
+                    format!("announce: `{}` is given twice, with different values", name),
+                ))
+            }
+            None => given.push((name.clone(), text)),
+        }
+    }
+    let bool_value = |value: TokenStream| syn::parse2::<LitBool>(value).map(|b| b.value);
+    match name.as_str() {
+        "announce" => opts.announce = Some(Path::parse_mod_style.parse2(value)?),
+        "macro_name" => opts.macro_name = Some(syn::parse2(value)?),
+        "mock" => opts.mock = Some(Path::parse_mod_style.parse2(value)?),
+        "repeater" => {
+            let p = Path::parse_mod_style.parse2(value)?;
+            crate::leak::check_repeater(&p)?;
+            opts.repeater = Some(p);
+        }
+        "emit_item" => opts.emit_item = bool_value(value)?,
+        "layout" => {
+            let v: Ident = syn::parse2(value)?;
+            opts.layout = match v.to_string().as_str() {
+                "auto" => Layout::Auto,
+                "single" => Layout::Single,
+                "direct" => Layout::Direct,
+                _ => {
+                    return Err(Error::new(
+                        v.span(),
+                        "`layout` is `auto`, `single` or `direct`",
+                    ))
+                }
+            };
+        }
+        "docs" => opts.docs = bool_value(value)?,
+        "allow_primitive" => opts.allow_primitive = bool_value(value)?,
+        "allow_std_prelude" => opts.allow_std_prelude = bool_value(value)?,
+        "meta" => opts.metas.push(syn::parse2(value)?),
+        _ => {
+            return Err(Error::new(
+                key.span(),
+                "unknown announce option; expected one of `macro_name`, \
+                 `mock`, `repeater`, `allow_primitive`, `allow_std_prelude`, `announce`, `emit_item`, `layout`, `docs`, `meta` (a bare path is a check)",
+            ))
+        }
+    }
+    Ok(())
+}
+
+/// Every error in the options is reported at once: after one, the parse goes on at the next
+/// option.
 impl Parse for Options {
     fn parse(input: ParseStream) -> Result<Self> {
         let mut opts = Options::default();
-        // The keys given so far, but `meta`: a second one is an error at its key.
-        let mut given: Vec<String> = Vec::new();
+        let mut given = Vec::new();
+        let mut errors = None;
         while !input.is_empty() {
-            if input.peek(Token![crate]) && input.peek2(Token![=]) {
-                return Err(Error::new(
-                    input.parse::<Token![crate]>()?.span,
-                    "announce: `crate = ..` is renamed: write `announce = ..`",
-                ));
-            } else if input.peek(syn::Ident) && input.peek2(Token![=]) && !input.peek2(Token![==]) {
-                let key: Ident = input.parse()?;
-                let name = key.to_string();
-                if ONCE.contains(&name.as_str()) {
-                    given_once(&mut given, &name, key.span())?;
-                }
-                input.parse::<Token![=]>()?;
-                match name.as_str() {
-                    "announce" => opts.announce = Some(Path::parse_mod_style(input)?),
-                    "macro_name" => opts.macro_name = Some(input.parse()?),
-                    "mock" => opts.mock = Some(Path::parse_mod_style(input)?),
-                    "repeater" => {
-                        let p = Path::parse_mod_style(input)?;
-                        crate::leak::check_repeater(&p)?;
-                        opts.repeater = Some(p);
-                    }
-                    "emit_item" => opts.emit_item = input.parse::<LitBool>()?.value,
-                    "layout" => {
-                        let v: Ident = input.parse()?;
-                        opts.layout = match v.to_string().as_str() {
-                            "auto" => Layout::Auto,
-                            "single" => Layout::Single,
-                            "direct" => Layout::Direct,
-                            _ => {
-                                return Err(Error::new(
-                                    v.span(),
-                                    "`layout` is `auto`, `single` or `direct`",
-                                ))
-                            }
-                        };
-                    }
-                    "docs" => opts.docs = input.parse::<LitBool>()?.value,
-                    "allow_primitive" => opts.allow_primitive = input.parse::<LitBool>()?.value,
-                    "allow_std_prelude" => opts.allow_std_prelude = input.parse::<LitBool>()?.value,
-                    "meta" => opts.metas.push(input.parse()?),
-                    _ => {
-                        return Err(Error::new(
-                            key.span(),
-                            "unknown announce option; expected one of `macro_name`, \
-                             `mock`, `repeater`, `allow_primitive`, `allow_std_prelude`, `announce`, `emit_item`, `layout`, `docs`, `meta` (a bare path is a check)",
-                        ))
-                    }
-                }
-            } else {
-                opts.checks.push(input.parse()?);
+            if let Err(e) = option(input, &mut opts, &mut given) {
+                push(&mut errors, e);
+                skip_option(input)?;
             }
             if input.is_empty() {
                 break;
             }
-            input.parse::<Token![,]>()?;
+            if let Err(e) = input.parse::<Token![,]>() {
+                push(&mut errors, e);
+                skip_option(input)?;
+                if !input.is_empty() {
+                    input.parse::<Token![,]>()?;
+                }
+            }
         }
-        opts.check_reserved()?;
-        Ok(opts)
+        if let Err(e) = opts.check_reserved() {
+            push(&mut errors, e);
+        }
+        match errors {
+            Some(errors) => Err(errors),
+            None => Ok(opts),
+        }
     }
 }
 
@@ -715,13 +769,22 @@ mod tests {
             .to_string()
     }
 
+    /// Every error of `src`, in order.
+    fn parse_errors(src: &str) -> Vec<String> {
+        syn::parse2::<Options>(src.parse().unwrap())
+            .err()
+            .unwrap_or_else(|| panic!("{}: parsed", src))
+            .into_iter()
+            .map(|e| e.to_string())
+            .collect()
+    }
+
     #[test]
-    fn a_key_given_twice_in_one_attribute_is_an_error() {
+    fn a_key_given_twice_with_different_values_is_an_error() {
         // The span of the error is the second key: `tests/ui_options.rs` checks it, as the span
         // of a `proc_macro2` token has no position here.
         for (src, key) in [
             ("macro_name = A, macro_name = B", "macro_name"),
-            ("macro_name = A, macro_name = A", "macro_name"),
             ("macro_name = A, docs = true, macro_name = B", "macro_name"),
             ("mock = a::A, mock = a::B", "mock"),
             ("repeater = crate::R, repeater = crate::S", "repeater"),
@@ -741,22 +804,56 @@ mod tests {
                 "announce = ::a::announce, announce = ::b::announce",
                 "announce",
             ),
-            (
-                "announce = ::a::announce, meta = m::x, a::c, announce = ::a::announce",
-                "announce",
-            ),
         ] {
             assert_eq!(
                 parse_error(src),
-                format!("announce: `{}` is given twice", key),
+                format!("announce: `{}` is given twice, with different values", key),
                 "{}",
                 src
             );
         }
-        // The first error stops the parse.
+        // The second value is not read: only the error that it is given twice.
         assert_eq!(
-            parse_error("layout = single, layout = fast"),
-            "announce: `layout` is given twice"
+            parse_errors("layout = single, layout = fast"),
+            ["announce: `layout` is given twice, with different values"]
+        );
+    }
+
+    #[test]
+    fn a_key_given_twice_with_the_same_value_is_one() {
+        // A macro that adds an option may not see that it is there already.
+        let o = opts("announce = ::a::announce, meta = m::x, a::c, announce = ::a::announce");
+        assert_eq!(text(&o), "announce=::a::announce,meta=m::x,a::c");
+        let o = opts("macro_name = A, macro_name = A, emit_item = false, emit_item = false");
+        assert_eq!(text(&o), "macro_name=A,emit_item=false");
+    }
+
+    #[test]
+    fn every_error_of_the_options_is_reported_at_once() {
+        assert_eq!(
+            parse_errors("bogus = 1, layout = fast, docs = maybe, a::c x, macro_name = A"),
+            [
+                "unknown announce option; expected one of `macro_name`, `mock`, `repeater`, \
+                 `allow_primitive`, `allow_std_prelude`, `announce`, `emit_item`, `layout`, \
+                 `docs`, `meta` (a bare path is a check)",
+                "`layout` is `auto`, `single` or `direct`",
+                "expected boolean literal",
+                "expected `,`",
+            ]
+        );
+        // A macro that adds `announce = ..` to an attribute that has it: the real error is the
+        // one reported.
+        assert_eq!(
+            parse_errors("announce = ::c::announce, announce = ::c::announce, bogus = 1").len(),
+            1
+        );
+        assert!(
+            parse_errors("announce = ::c::announce, announce = ::c::announce, bogus = 1")[0]
+                .starts_with("unknown announce option")
+        );
+        assert_eq!(
+            parse_errors("docs = , emit_item = true"),
+            ["announce: `docs` needs a value"]
         );
     }
 

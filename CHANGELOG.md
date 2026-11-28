@@ -286,9 +286,13 @@
 - A `mock` is compiled in place, in an anonymous `const _` block, instead of in a hidden module
   with `use super::*`. Its names now resolve as at the item: `super::`, `self::`, private items
   and the local items of a function body work. Nothing can name the mock, as before.
-- Breaking: an option that is given twice in one `#[announce(..)]` is an error at the second key
-  (``announce: `macro_name` is given twice``). Before, the last value won silently:
-  `emit_item = false, emit_item = true` emitted the item. `meta` and the checks may repeat.
+- Breaking: an option that is given twice in one `#[announce(..)]` with different values is an
+  error at the second key (``announce: `macro_name` is given twice, with different values``).
+  Before, the last value won silently: `emit_item = false, emit_item = true` emitted the item. The
+  same value twice is one option, so a macro that adds an option need not check that it is there.
+  `meta` and the checks may repeat.
+- Every error in the options of one `#[announce(..)]` is reported at once, each at its own tokens,
+  where 0.2.0 reported the first only.
 - Breaking: the option `crate = path` of `#[announce]` is `announce = path` (`Options::krate` and
   `Options::krate()` are `Options::announce` and `Options::announce()`). `crate = ..` is an error at
   the key (``announce: `crate = ..` is renamed: write `announce = ..` ``). The `Cargo.toml` of the

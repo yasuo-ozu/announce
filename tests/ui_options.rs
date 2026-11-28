@@ -152,6 +152,21 @@ pub mod key_given_twice {
     pub struct T;
 }
 
+// The same option twice with the same value is one: a macro that adds it to an attribute may not
+// see that it is there. Every error in the options is reported at once, each at its own tokens.
+#[subcrate(
+    ::announce,
+    should_error = "unknown announce option",
+    should_spanned = "bogus",
+    should_error = "`layout` is `auto`, `single` or `direct`",
+    should_spanned = "fast",
+    should_error = "aborting due to 2 previous errors\n"
+)]
+pub mod every_option_error_at_once {
+    #[announce::announce(announce = ::announce, announce = ::announce, bogus = 1, layout = fast)]
+    pub struct S;
+}
+
 // A `meta` entry (or a check) with the bare name of an element that announce writes in META
 // (`mock`, `type_leak`, `attrs`) is an error at the name: the readers of META would take it for
 // announce's own. A path (`my_lib::mock`) is the definer's own and is fine.
