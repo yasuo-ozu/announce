@@ -172,7 +172,7 @@ pub mod owned_not_owned {
 }
 
 // An owned attribute name must not be an attribute that rustc or a tool uses.
-// A proc-macro check (`announce::check::check`) reports it where the check is used.
+// A proc-macro check (`announce::check::checker`) reports it where the check is used.
 #[subcrate(
     ::announce,
     announce_test_derive = derive,

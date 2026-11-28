@@ -7,7 +7,7 @@
 
 use announce::check::{
     // Functions.
-    check,
+    checker,
     // Types.
     CheckCall,
     CheckInput,
@@ -171,13 +171,13 @@ fn derive_route() {
 #[test]
 fn checks_and_attributes() {
     // `check` answers the query and runs the closure for its own input.
-    let q = check(
+    let q = checker(
         syn::parse_quote! { @__announce_attrs [ me!, next! ] { st } },
         &[syn::parse_quote!(my_lib)],
         |_| unreachable!("a query is answered without running the check"),
     );
     assert!(squash(q).contains("attrs(my_lib)"));
-    let run = check(
+    let run = checker(
         syn::parse_quote! { (a), struct S; },
         &[],
         |c: &mut CheckInput| {

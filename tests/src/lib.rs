@@ -247,7 +247,7 @@ pub mod derive {
     /// It owns no attributes, and answers the attribute query all the same.
     #[proc_macro]
     pub fn no_tuple(input: TokenStream) -> TokenStream {
-        announce::check::check(input.into(), &[], |ci| match &ci.item {
+        announce::check::checker(input.into(), &[], |ci| match &ci.item {
             syn::Item::Struct(s) if matches!(s.fields, syn::Fields::Unnamed(_)) => {
                 let msg = format!("this macro does not support tuple structs ({})", ci.args);
                 Err(syn::Error::new_spanned(&s.fields, msg))
@@ -260,7 +260,7 @@ pub mod derive {
     /// Owns the attribute `my_lib`, and rejects `#[my_lib(bad)]` anywhere in the item.
     #[proc_macro]
     pub fn lib_check(input: TokenStream) -> TokenStream {
-        announce::check::check(input.into(), &[syn::parse_quote!(my_lib)], |ci| {
+        announce::check::checker(input.into(), &[syn::parse_quote!(my_lib)], |ci| {
             for attr in ci.owned_attributes() {
                 if matches!(attr.parse_args::<syn::Ident>(), Ok(i) if i == "bad") {
                     return Err(syn::Error::new_spanned(
@@ -277,7 +277,7 @@ pub mod derive {
     /// Owns the attributes `other` and `tag`, and rejects `#[other(forbidden)]`.
     #[proc_macro]
     pub fn other_check(input: TokenStream) -> TokenStream {
-        announce::check::check(
+        announce::check::checker(
             input.into(),
             &[syn::parse_quote!(other), syn::parse_quote!(tag)],
             |ci| {
@@ -303,7 +303,7 @@ pub mod derive {
     /// string for each owned attribute (without spaces), in source order.
     #[proc_macro]
     pub fn record_attrs(input: TokenStream) -> TokenStream {
-        announce::check::check(input.into(), &[syn::parse_quote!(my_lib)], |ci| {
+        announce::check::checker(input.into(), &[syn::parse_quote!(my_lib)], |ci| {
             let name = match &ci.item {
                 syn::Item::Struct(s) => s.ident.to_string(),
                 syn::Item::Enum(s) => s.ident.to_string(),
@@ -339,7 +339,7 @@ pub mod derive {
     /// Owns an attribute that rustc uses: always an error where it is used.
     #[proc_macro]
     pub fn doc_owner(input: TokenStream) -> TokenStream {
-        announce::check::check(input.into(), &[syn::parse_quote!(doc)], |_| {
+        announce::check::checker(input.into(), &[syn::parse_quote!(doc)], |_| {
             Ok(TokenStream2::new())
         })
         .into()
@@ -899,7 +899,7 @@ pub mod derive {
     /// an error (the constant would be defined twice). It owns no attributes.
     #[proc_macro]
     pub fn tick(input: TokenStream) -> TokenStream {
-        announce::check::check(input.into(), &[], |ci| {
+        announce::check::checker(input.into(), &[], |ci| {
             let name = match &ci.item {
                 syn::Item::Struct(s) => s.ident.to_string(),
                 syn::Item::Enum(s) => s.ident.to_string(),
@@ -5289,7 +5289,7 @@ pub mod machinery {
     /// machinery sends the same query as `#[announce]`.
     #[proc_macro]
     pub fn owner(input: TokenStream) -> TokenStream {
-        announce::check::check(input.into(), &[syn::parse_quote!(field_attr)], |ci| {
+        announce::check::checker(input.into(), &[syn::parse_quote!(field_attr)], |ci| {
             for attr in ci.owned_attributes() {
                 if matches!(attr.parse_args::<syn::Ident>(), Ok(i) if i == "bad") {
                     return Err(syn::Error::new_spanned(

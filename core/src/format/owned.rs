@@ -149,7 +149,7 @@ fn reserved(name: &str) -> Option<&'static str> {
 ///
 /// - Names are identifiers: [`from_idents`](Self::from_idents) makes the set.
 /// - A check owns names by answering the attribute query with them
-///   ([`Query::answer`](crate::check::Query::answer); [`check()`](crate::check::check)
+///   ([`Query::answer`](crate::check::Query::answer); [`checker()`](crate::check::checker)
 ///   does it for a proc-macro check).
 /// - The `META` of an entry lists them as one element, `attrs(my_lib, other)` ([the wire
 ///   format](crate::format)). [`Entry::owned_attrs`](crate::format::Entry::owned_attrs) reads

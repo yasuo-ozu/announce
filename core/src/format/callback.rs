@@ -16,10 +16,6 @@ use syn::Result;
 /// `compile_error!` in the result, so the result can be returned from the proc macro
 /// as it is.
 ///
-/// In a proc-macro crate this is a `#[proc_macro]` function. The example is run as a
-/// doctest, which cannot define a proc macro: it has no attribute, and `proc_macro`
-/// stands for `proc_macro2`.
-///
 /// ```
 /// # use announce_core as announce;
 /// # use announce::format::{Cont, Entry, Input};
@@ -32,6 +28,9 @@ use syn::Result;
 /// #     Ok(template_quote::quote!(const COUNT: usize = #n;))
 /// # }
 /// /// Receives trait definitions.
+/// # const _: &str = stringify! {
+/// #[proc_macro]
+/// # };
 /// pub fn my_callback(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
 ///     announce::format::callback(input.into(), |input| {
 ///         // `input` is an `announce::format::Input`.

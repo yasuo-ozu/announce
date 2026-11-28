@@ -195,7 +195,7 @@
 /// other macros on the item see the owned attributes, and must leave them alone.
 ///
 /// With checks, `#[announce]` first asks each check which attribute names it owns.
-/// **Every check must answer**, even one that owns none. `announce::check::check` answers
+/// **Every check must answer**, even one that owns none. `announce::check::checker` answers
 /// for a proc-macro check. A `macro_rules!` check needs one more arm. The exact rules and
 /// the protocol are in [`announce::check`].
 ///

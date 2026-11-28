@@ -315,7 +315,7 @@ pub(crate) fn split_format(ts: TokenStream) -> (Option<TokenStream>, TokenStream
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::check::{check, CheckCall, CheckInput, Query};
+    use crate::check::{checker, CheckCall, CheckInput, Query};
     use crate::format::derive_route::payload;
     use crate::transform::transformer;
     use proc_macro2::{Punct, Spacing};
@@ -466,14 +466,14 @@ mod tests {
             template_quote::quote! { (), struct S; },
         ] {
             let mut ran = false;
-            let out = check(tokens, &[], |_| {
+            let out = checker(tokens, &[], |_| {
                 ran = true;
                 Ok(TokenStream::new())
             });
             assert!(ran && out.is_empty());
         }
         // The query of the other version is a `compile_error!`, and the check is not run.
-        let out = s(check(
+        let out = s(checker(
             template_quote::quote! { @announce_format "3" @__announce_attrs [ me!, f! ] { st } },
             &[],
             |_| unreachable!(),
@@ -533,7 +533,7 @@ mod tests {
         )));
         let q: Query = syn::parse_quote! { @__announce_attrs [ me!, f! ] { st } };
         starts(q.answer(&OwnedAttrs::new()));
-        starts(check(
+        starts(checker(
             template_quote::quote! { @__announce_attrs [ me!, f! ] { st } },
             &[syn::parse_quote!(a)],
             |_| unreachable!(),
@@ -629,7 +629,7 @@ mod tests {
             CheckCall::Run(_)
         ));
         syn::parse2::<CheckInput>(own.clone()).unwrap();
-        let answered = s(check(query, &[syn::parse_quote!(x)], |_| unreachable!()));
+        let answered = s(checker(query, &[syn::parse_quote!(x)], |_| unreachable!()));
         no_error("check (query)", &answered);
         assert!(
             answered.starts_with(&format!("f!{{{}", PREFIX)),
@@ -637,7 +637,7 @@ mod tests {
             answered
         );
         let mut ran = false;
-        let out = check(own, &[syn::parse_quote!(x)], |_| {
+        let out = checker(own, &[syn::parse_quote!(x)], |_| {
             ran = true;
             Ok(TokenStream::new())
         });
@@ -660,7 +660,7 @@ mod tests {
     #[test]
     fn check_answers_a_query_with_the_prefix_and_without_it() {
         let answer = |tokens: TokenStream| {
-            s(check(
+            s(checker(
                 tokens,
                 &[syn::parse_quote!(my_lib)],
                 |_| unreachable!(),

@@ -192,7 +192,7 @@ pub mod format_mismatch {
     // A proc-macro callback (`announce::format::Input`).
     announce_test_derive::format_report! { @announce_format "1" [announce_test_derive::format_report!] A }
 
-    // A proc-macro check, called by the definition (`announce::check::check`).
+    // A proc-macro check, called by the definition (`announce::check::checker`).
     announce_test_derive::no_tuple! { @announce_format "1" (), struct S { a: u8 } }
 
     // The end of the attribute query (`finish!`).

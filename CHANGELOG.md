@@ -212,11 +212,11 @@
 - Breaking: `announce::helper` is gone. `announce::format` has `ANNOUNCE_FORMAT`,
   `format_prefix`, `Input`, `Gather`, `Entry`, `Meta`, `OwnedAttrs`, `Cont`, `ContList`,
   `TypeLeak`, `callback`, `redirect` and `is_expression_position`, and the description of the
-  wire format, which was in the docs of `announce::helper::Input`. `announce::check` has `check`,
+  wire format, which was in the docs of `announce::helper::Input`. `announce::check` has `checker` (0.2.0's `check`),
   `CheckInput`, `Query` and `CheckCall`, with the docs of the
   attribute query (`announce::helper::attrs`, which is gone). `announce::transform` has
   `transformer` and `signature_only`.
-- Breaking: `check::check` takes the names of the attributes it owns as `&[Ident]`
+- Breaking: `check::checker` takes the names of the attributes it owns as `&[Ident]`
   (`&[syn::parse_quote!(my_lib)]`), where 0.2.0's `announce::helper::check` took `&[&str]`. A name
   that is not an identifier (`"a²"`) can no longer reach it and panic. `OwnedAttrs::from_strs` is
   replaced by `OwnedAttrs::from_idents`.

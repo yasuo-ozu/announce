@@ -1,4 +1,4 @@
-//! Definition-side checks written with `announce::check::check`, in a crate of their own.
+//! Definition-side checks written with `announce::check::checker`, in a crate of their own.
 //!
 //! - `macros`: a proc-macro crate with the checks and a callback;
 //! - `definer`: the defining crate; `#[announce(macros::check)]` runs the checks when `definer` is
@@ -22,7 +22,7 @@ pub mod macros {
     /// `no_tuple! { (ARGS), ITEM }`. It answers the attribute query all the same.
     #[proc_macro]
     pub fn no_tuple(input: TokenStream) -> TokenStream {
-        announce::check::check(input.into(), &[], |ci| match &ci.item {
+        announce::check::checker(input.into(), &[], |ci| match &ci.item {
             syn::Item::Struct(s) if matches!(s.fields, syn::Fields::Unnamed(_)) => {
                 let msg = format!("this macro does not support tuple structs ({})", ci.args);
                 Err(syn::Error::new_spanned(&s.fields, msg))
@@ -37,7 +37,7 @@ pub mod macros {
     /// order.
     #[proc_macro]
     pub fn record_attrs(input: TokenStream) -> TokenStream {
-        announce::check::check(input.into(), &[syn::parse_quote!(my_lib)], |ci| {
+        announce::check::checker(input.into(), &[syn::parse_quote!(my_lib)], |ci| {
             let name = match &ci.item {
                 syn::Item::Struct(s) => s.ident.to_string(),
                 syn::Item::Enum(s) => s.ident.to_string(),
@@ -74,7 +74,7 @@ pub mod macros {
     /// so a check that ran twice for one item would define the constant twice.
     #[proc_macro]
     pub fn tick(input: TokenStream) -> TokenStream {
-        announce::check::check(
+        announce::check::checker(
             input.into(),
             &[syn::parse_quote!(other), syn::parse_quote!(tag)],
             |ci| {

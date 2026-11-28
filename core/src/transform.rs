@@ -67,14 +67,14 @@ impl Input {
 /// there is no entry, the transformer is the last element of the list, or `f` fails) becomes a
 /// `compile_error!`, so the result can be returned from the proc macro as it is.
 ///
-/// In a proc-macro crate this is a `#[proc_macro]` function. A doctest cannot define a proc
-/// macro, so the example has no attribute, and `proc_macro` stands for `proc_macro2`.
-///
 /// ```
 /// # use announce_core as announce;
 /// # use proc_macro2 as proc_macro;
 /// # use template_quote as quote;
 /// /// Drops non-`pub` fields and lists the kept ones in META.
+/// # const _: &str = stringify! {
+/// #[proc_macro]
+/// # };
 /// pub fn public_fields(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
 ///     announce::transform::transformer(input.into(), |mut entry| {
 ///         // `entry` is an `announce::format::Entry`.

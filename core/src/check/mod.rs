@@ -10,10 +10,10 @@
 //! and gets.
 //!
 //! Before `#[announce]` emits the item, it sends each check a *query*: which attribute names do
-//! you own? **Every check must answer**, also a check that owns no names. [`check()`] answers
+//! you own? **Every check must answer**, also a check that owns no names. [`checker()`] answers
 //! for you.
 //!
-//! - [`check()`] is the body of a `#[proc_macro]` check. It answers the query. It also parses
+//! - [`checker()`] is the body of a `#[proc_macro]` check. It answers the query. It also parses
 //!   the check's own input, [`CheckInput`].
 //! - To do this by hand, use [`CheckCall`]. It is what a check receives: a [`Query`], or the
 //!   check's own input. [`Query::answer`] answers a query.
@@ -23,7 +23,7 @@
 //!
 //! # Writing a check
 //!
-//! A proc-macro check calls [`check()`] with its input. The function does three things:
+//! A proc-macro check calls [`checker()`] with its input. The function does three things:
 //!
 //! - It answers the query with the attribute names that the check owns, as identifiers.
 //! - It parses the check's own input, `(ARGS), ITEM` ([`CheckInput`]). `ARGS` is what the
@@ -31,15 +31,15 @@
 //! - It runs a closure on that input. The closure validates the item. It returns the tokens to
 //!   emit (usually none), or a `syn::Error`.
 //!
-//! In a proc-macro crate, this is a `#[proc_macro]` function. A doctest cannot define a proc
-//! macro, so this example has no attribute, and `proc_macro` stands for `proc_macro2`.
-//!
 //! ```
 //! # use announce_core as announce;
 //! # use proc_macro2 as proc_macro;
+//! # const _: &str = stringify! {
+//! #[proc_macro]
+//! # };
 //! pub fn my_check(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
 //!     let attributes = [syn::parse_quote!(my_lib), syn::parse_quote!(other)];
-//!     announce::check::check(input.into(), &attributes, |c| {
+//!     announce::check::checker(input.into(), &attributes, |c| {
 //!         for attr in c.owned_attributes() { /* validate */ }
 //!         Ok(proc_macro2::TokenStream::new())
 //!     })
@@ -149,4 +149,4 @@ pub(crate) mod finish;
 mod run;
 
 pub use attrs::{CheckCall, Query};
-pub use run::{check, CheckInput};
+pub use run::{checker, CheckInput};

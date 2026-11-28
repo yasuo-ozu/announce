@@ -15,7 +15,7 @@ pub(crate) const QUERY_TAG: &str = "__announce_attrs";
 /// [`answer`](Self::answer).
 ///
 /// Answer it with [`answer`](Self::answer). The [module docs](crate::check#the-query) have
-/// the protocol. [`check`](crate::check::check) does this for a proc-macro check.
+/// the protocol. [`checker`](crate::check::checker) does this for a proc-macro check.
 #[derive(Clone, Debug)]
 pub struct Query {
     /// The macro being called (the head, the check itself), then the elements still
@@ -86,7 +86,7 @@ impl Query {
 /// What a proc-macro check receives: the attribute [`Query`], or its own input
 /// (`(ARGS), ITEM`). Both may start with the prefix `@announce_format "2"`.
 ///
-/// [`check`](crate::check::check) parses this and answers the query for you.
+/// [`checker`](crate::check::checker) parses this and answers the query for you.
 #[allow(clippy::large_enum_variant)]
 pub enum CheckCall {
     /// The query of `#[announce]`: answer it with [`Query::answer`].

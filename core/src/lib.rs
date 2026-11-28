@@ -12,7 +12,7 @@
 //! `announce::machinery` for how a library uses them. [`format`](mod@format) is what callbacks
 //! use (`announce::format`): the wire format of the calls that announce makes, the parser
 //! [`format::Input`] of the tokens a trampoline sends, and the function [`format::callback()`].
-//! [`check`] is what checks use (`announce::check`): the function [`check::check()`] and the
+//! [`check`] is what checks use (`announce::check`): the function [`check::checker()`] and the
 //! query protocol. [`transform`] is what transformers use (`announce::transform`): the function
 //! [`transform::transformer()`].
 
