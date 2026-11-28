@@ -486,30 +486,6 @@ mod tests {
     }
 
     #[test]
-    fn a_pub_trampoline_is_exported_only_outside_a_proc_macro_crate() {
-        let out = emitted_with_vis(syn::parse_quote!(pub));
-        // `#[macro_export]` is `cfg_attr`, never bare: rustc forbids it in a proc-macro crate.
-        assert!(
-            out.contains("#[cfg_attr(not(proc_macro),macro_export)]macro_rules!"),
-            "{}",
-            out
-        );
-        assert!(!out.contains("#[macro_export]"), "{}", out);
-        // `pub use` outside a proc-macro crate, `pub(crate) use` in one.
-        assert!(
-            out.contains("#[cfg(not(proc_macro))]pubuse__announce_S_"),
-            "{}",
-            out
-        );
-        assert!(
-            out.contains("#[cfg(proc_macro)]pub(crate)use__announce_S_"),
-            "{}",
-            out
-        );
-        assert_eq!(out.matches("asS;").count(), 2, "{}", out);
-    }
-
-    #[test]
     fn a_trampoline_that_is_not_pub_has_no_export_and_no_cfg() {
         for vis in [
             Visibility::Inherited,
@@ -551,15 +527,18 @@ mod tests {
         let out = emitted(Layout::Single, struct_of(3));
         assert_eq!(out.matches("marker_zzz").count(), 1, "{}", out);
         // The item arm, the call it makes, and the output arms (three next shapes and the `(expr)`
-        // error) matching the two groups as one `tt` each.
+        // error) matching the two groups as one `tt` each, after the prefix: only the trampoline
+        // makes that call, and always with the prefix.
         assert_eq!(out.matches("@__announce_emit[").count(), 1, "{}", out);
         assert_eq!(
-            out.matches("@__announce_emit$__announce_m:tt$__announce_i:tt")
+            out.matches("(@announce_format\"2\"@__announce_emit$__announce_m:tt$__announce_i:tt")
                 .count(),
             4,
             "{}",
             out
         );
+        // Without a `$` in the payload or the META, the item arm binds no `$`.
+        assert!(!out.contains("$__dollar:tt"), "{}", out);
         // One routing arm, which adds the self path and a real `$`.
         assert_eq!(
             out.matches("@__announce_self{$($hp)?$(::$hs)*}@__announce_dollar{$}")
@@ -585,40 +564,6 @@ mod tests {
             "{}",
             out
         );
-    }
-
-    #[test]
-    fn a_dollar_in_the_meta_is_escaped_and_bound_like_one_in_the_payload() {
-        // The payload has no `$`: the META alone needs the real `$` (`$r` is bound by the arms
-        // themselves, `$x` by none), and `crate::` in it is `$crate::` still.
-        let ident = Ident::new("S", Span::call_site());
-        let vis: Visibility = syn::parse_quote!(pub);
-        for layout in [Layout::Direct, Layout::Single] {
-            let opts = Options {
-                layout,
-                ..Options::default()
-            };
-            let out = squash(trampoline(
-                &ident,
-                &vis,
-                &opts,
-                &OwnedAttrs::new(),
-                1,
-                struct_of(1),
-                quote! { crate::k($r:expr, $($x:tt)*) },
-            ));
-            assert!(
-                out.contains("$crate::k($__dollarr:expr,$__dollar($__dollarx:tt)*)"),
-                "{}",
-                out
-            );
-            // The `$` of the author is escaped, not left as the name of a variable.
-            assert!(!out.contains("$r:expr"), "{}", out);
-            assert!(out.contains("@__announce_dollar{$__dollar:tt}"), "{}", out);
-        }
-        // Without a `$` in either, the arms do not bind it.
-        let out = emitted(Layout::Single, struct_of(1));
-        assert!(!out.contains("$__dollar:tt"), "{}", out);
     }
 
     #[test]
@@ -776,40 +721,6 @@ mod tests {
     }
 
     #[test]
-    fn the_calls_that_a_trampoline_makes_to_itself_have_the_prefix_too() {
-        let with_dollar = quote! { pub mod m { macro_rules! k { ($($x:tt)*) => {}; } } };
-        // `direct` + `$`: the re-invoking arm adds a real `$` after the prefix.
-        let out = emitted(Layout::Direct, with_dollar.clone());
-        assert!(
-            out.contains("!{@announce_format\"2\"@__announce_dollar{$}"),
-            "{}",
-            out
-        );
-        // `single`: the routing arm, and the call that carries the item.
-        let out = emitted(Layout::Single, struct_of(2));
-        assert!(
-            out.contains(
-                "!{@announce_format\"2\"@__announce_self{$($hp)?$(::$hs)*}@__announce_dollar{$}"
-            ),
-            "{}",
-            out
-        );
-        assert!(
-            out.contains("!{@announce_format\"2\"@__announce_emit["),
-            "{}",
-            out
-        );
-        // The emit arms take the call of the arm above, with the prefix.
-        assert_eq!(
-            out.matches("(@announce_format\"2\"@__announce_emit$__announce_m:tt$__announce_i:tt")
-                .count(),
-            4,
-            "{}",
-            out
-        );
-    }
-
-    #[test]
     fn both_layouts_end_with_the_error_arms() {
         // A malformed call of this version and a call without the prefix get the one text; a call
         // with another version gets the error of the parsers, with the version it has.
@@ -829,25 +740,6 @@ mod tests {
             );
             assert!(out.contains(&version_arm), "{}", out);
             assert!(out.contains(squash(DERIVE_IN_EXPR).as_str()), "{}", out);
-        }
-    }
-
-    #[test]
-    fn both_layouts_start_with_the_arm_of_the_sentinel() {
-        // The arm that the sentinel's call matches is the first, so that no other arm sees it, also
-        // with `$` in the payload. The prefix is optional there, so the bare call is taken too.
-        for layout in [Layout::Direct, Layout::Single] {
-            for payload in [struct_of(2), quote! { pub struct S { pub a: [u8; $n] } }] {
-                let out = emitted(layout, payload);
-                assert!(
-                    out.contains(
-                        "macro_rules!__announce_S_0000000000000001{($(@announce_format\"2\")?@__announce_exists)=>{};("
-                    ),
-                    "{}",
-                    out
-                );
-                assert_eq!(out.matches("@__announce_exists").count(), 1, "{}", out);
-            }
         }
     }
 

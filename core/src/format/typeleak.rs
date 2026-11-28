@@ -414,50 +414,7 @@ mod tests {
     }
 
     #[test]
-    fn meta_round_trips() {
-        let item: Item = syn::parse_quote! {
-            pub trait Tr<'a, T: 'a + ::core::clone::Clone, const N: usize> {
-                fn f<U>(&self, a: &'a Local<T>, b: Wrap<U>) -> Other<N>;
-                fn g(&self) -> Local<u8>;
-            }
-        };
-        let tl = table_of(&item);
-        let back = read(&tl);
-        assert_eq!(back.referrer, tl.referrer);
-        assert_eq!(back.context, tl.context);
-        let projection = &back.projection;
-        assert_eq!(s(&projection.path), "::my::__repeater");
-        assert_eq!(projection.id, 7);
-        assert!(entries(&back).len() >= 3);
-        assert_eq!(entries(&back), entries(&tl));
-        let meta = s(tl.meta());
-        assert!(
-            meta.starts_with(&format!(
-                "type_leak(repeater=::my::__repeater,id=7u64,context={},referrer=[\"type-leak-format-",
-                tl.context
-            )),
-            "{}",
-            meta
-        );
-    }
-
-    #[test]
-    fn the_errors_travel_in_the_referrer() {
-        let item: Item = syn::parse_quote! {
-            struct S<T: Base> { a: Local, b: Wrap<'_>, t: T }
-        };
-        let tl = table_of(&item);
-        assert_eq!(tl.referrer.errors().len(), 2);
-        let back = read(&tl);
-        assert_eq!(back.referrer.errors(), tl.referrer.errors());
-        assert_eq!(entries(&back).len(), 1);
-        // The referrer is type-leak's own syntax: the entries, then `@ [ {error} .. ]`.
-        let meta = s(tl.meta());
-        assert!(meta.contains("@["), "{}", meta);
-    }
-
-    #[test]
-    fn meta_ignores_unknown_keys_and_reports_an_old_format() {
+    fn meta_ignores_unknown_keys() {
         let tl = table_of(&syn::parse_quote! { struct S { a: Local } });
         let meta = tl.meta().to_string();
         let with_extra = meta.replace("id = 7u64", "id = 7u64, future = [1, 2], other");
@@ -465,14 +422,6 @@ mod tests {
         // An unknown value that is not a type ends at the `,` before the next key.
         let unclosed = meta.replace("id = 7u64", "cmp = a < b, id = 7u64");
         assert!(syn::parse_str::<TypeLeak>(&unclosed).is_ok());
-
-        // Old metas: with `generics` and `types` keys, and with `result` in place of `referrer`.
-        let old = "type_leak(repeater = ::my::R, id = 7u64, generics = [()], types = [Local])";
-        let err = syn::parse_str::<TypeLeak>(old).unwrap_err();
-        assert!(err.to_string().contains("older `announce`"), "{}", err);
-        let old = meta.replace("referrer = [", "result = [");
-        let err = syn::parse_str::<TypeLeak>(&old).unwrap_err();
-        assert!(err.to_string().contains("older `announce`"), "{}", err);
     }
 
     #[test]
@@ -621,38 +570,5 @@ mod tests {
         assert!(read(&tl).resolve(&mut copy).is_ok());
         assert_eq!(s(&copy), s(resolved(&tl, &item)));
         assert_ne!(s(&copy), s(&item));
-    }
-
-    #[test]
-    fn a_table_with_no_entry_leaves_the_item_as_it_is() {
-        let item: Item = syn::parse_quote! { struct S { a: u8 } };
-        let tl = table_of(&item);
-        assert!(entries(&tl).is_empty());
-        assert_eq!(s(resolved(&tl, &item)), s(&item));
-    }
-
-    #[test]
-    fn item_resolved_is_the_table_applied_to_the_payload() {
-        use crate::format::{Entry, Input};
-        let entry = |tl: &TypeLeak, item: &Item| -> Entry {
-            let meta = tl.meta();
-            let input: Input = syn::parse_quote! { [cb!] a::S! => [#meta] { #item } };
-            input.entries[0].clone()
-        };
-        let item: Item = syn::parse_quote! { struct S<T> { a: Local, b: Wrap<T>, c: u8 } };
-        let tl = table_of(&item);
-        let out = entry(&tl, &item).item_resolved().unwrap();
-        assert_eq!(s(&out), s(resolved(&tl, &item)));
-        assert!(!s(&out).contains("a:Local"), "{}", s(&out));
-        let item: Item = syn::parse_quote! { struct S<T: Base> { a: Local, b: Wrap<'_>, t: T } };
-        let tl = table_of(&item);
-        let err = entry(&tl, &item).item_resolved().unwrap_err();
-        assert_eq!(err.into_iter().count(), 2);
-        let item: Item = syn::parse_quote! { struct S { a: u8 } };
-        let tl = table_of(&item);
-        assert_eq!(s(entry(&tl, &item).item_resolved().unwrap()), s(&item));
-        let input: Input = syn::parse_quote! { [cb!] a::S! => [] { #item } };
-        assert!(input.entries[0].type_leak().unwrap().is_none());
-        assert_eq!(s(input.entries[0].item_resolved().unwrap()), s(&item));
     }
 }

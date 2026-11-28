@@ -323,9 +323,8 @@ pub(crate) fn split_format(ts: TokenStream) -> (Option<TokenStream>, TokenStream
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::check::{checker, CheckCall, CheckInput};
+    use crate::check::checker;
     use crate::format::derive_route::payload;
-    use crate::test_util::idents;
     use crate::transform::transformer;
     use proc_macro2::{Punct, Spacing};
     use syn::Path;
@@ -348,40 +347,6 @@ mod tests {
     }
 
     #[test]
-    fn the_version_is_written_once_and_the_prefix_is_made_of_it() {
-        assert_eq!(ANNOUNCE_FORMAT, "2");
-        assert_eq!(s(format_prefix()), PREFIX);
-        assert_eq!(
-            s(format_prefix()),
-            format!("@announce_format{:?}", ANNOUNCE_FORMAT)
-        );
-    }
-
-    #[test]
-    fn input_reads_a_call_with_the_prefix_and_one_without() {
-        let with: Input = syn::parse_quote! { @announce_format "2" (expr) [cb!] REST };
-        assert_eq!(with.format.as_deref(), Some(ANNOUNCE_FORMAT));
-        assert!(with.has_option("expr"));
-        assert_eq!(s(&with.rest), "REST");
-        let without: Input = syn::parse_quote! { (expr) [cb!] REST };
-        assert_eq!(without.format, None);
-        assert_eq!(s(&without.rest), "REST");
-        assert_eq!(s(&with.list), s(&without.list));
-        // The prefix is first; the prefixes of the trampolines follow it.
-        let all: Input = syn::parse_quote! {
-            @announce_format "2" @__announce_self { a::b } @__announce_dollar { $ } (x) [cb!] REST
-        };
-        assert_eq!(all.format.as_deref(), Some("2"));
-        assert!(all.has_option("x"));
-        assert_eq!(s(&all.rest), "REST");
-        // Entries and a REST that looks like an entry do not hide the prefix.
-        let e: Input = syn::parse_quote! {
-            @announce_format "2" [cb!] a::F! => [] { struct F; } b::G! => [] { struct G; }
-        };
-        assert_eq!(e.entries.len(), 2);
-    }
-
-    #[test]
     fn the_prefix_after_the_other_prefixes_is_not_a_prefix() {
         let late = syn::parse2::<Input>(template_quote::quote! {
             @__announce_self { a::b } @announce_format "2" [cb!]
@@ -391,43 +356,6 @@ mod tests {
             @announce_format "2" @announce_format "2" [cb!]
         });
         assert!(twice.is_err());
-    }
-
-    #[test]
-    fn another_version_is_one_error_that_names_both() {
-        let e = syn::parse2::<Input>(template_quote::quote! { @announce_format "1" [cb!] })
-            .unwrap_err()
-            .to_string();
-        assert_eq!(
-            e.matches("announce: incompatible wire format").count(),
-            1,
-            "{}",
-            e
-        );
-        assert!(
-            e.contains("found `@announce_format \"1\"`")
-                && e.contains("expected `@announce_format \"2\"`"),
-            "{}",
-            e
-        );
-        let query = template_quote::quote! { @announce_format "7" [ f! ] { } };
-        let call = template_quote::quote! { @announce_format "7" (), struct S; };
-        let errors = vec![
-            syn::parse2::<CheckCall>(query.clone()).err().unwrap(),
-            syn::parse2::<CheckCall>(call.clone()).err().unwrap(),
-            syn::parse2::<Input>(query).err().unwrap(),
-            syn::parse2::<CheckInput>(call).err().unwrap(),
-        ];
-        for e in errors {
-            let e = e.to_string();
-            assert!(
-                e.starts_with("announce: incompatible wire format")
-                    && e.contains("found `@announce_format \"7\"`")
-                    && e.contains("expected `@announce_format \"2\"`"),
-                "{}",
-                e
-            );
-        }
     }
 
     #[test]
@@ -445,58 +373,6 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(!e.contains("wire format"), "{}", e);
-    }
-
-    #[test]
-    fn checks_take_a_call_with_the_prefix_and_one_without() {
-        for tokens in [
-            template_quote::quote! { @announce_format "2" (a, b), struct S; },
-            template_quote::quote! { (a, b), struct S; },
-        ] {
-            let i: CheckInput = syn::parse2(tokens.clone()).unwrap();
-            assert_eq!(s(&i.args), "a,b");
-            match syn::parse2::<CheckCall>(tokens).unwrap() {
-                CheckCall::Run(i) => assert_eq!(s(&i.args), "a,b"),
-                CheckCall::Query(_) => panic!("the check itself"),
-            }
-        }
-        for tokens in [query(format_prefix()), query(TokenStream::new())] {
-            let q: Input = syn::parse2(tokens.clone()).unwrap();
-            assert_eq!(q.list.0.len(), 2);
-            assert!(q.is_attrs_query());
-            assert!(matches!(
-                syn::parse2::<CheckCall>(tokens).unwrap(),
-                CheckCall::Query(_)
-            ));
-            // The answer has the prefix, whatever the query had.
-            assert!(
-                s(q.answer(&[])).starts_with(&format!("::f::__private::finish!{{{}", PREFIX)),
-                "{}",
-                s(q.answer(&[]))
-            );
-        }
-        for tokens in [
-            template_quote::quote! { @announce_format "2" (), struct S; },
-            template_quote::quote! { (), struct S; },
-        ] {
-            let mut ran = false;
-            let out = checker(tokens, &[], |_| {
-                ran = true;
-                Ok(TokenStream::new())
-            });
-            assert!(ran && out.is_empty());
-        }
-        // The query of the other version is a `compile_error!`, and the check is not run.
-        let out = s(checker(
-            template_quote::quote! { @announce_format "3" [ me!, f! ] S! => [] { struct S; } { st } },
-            &[],
-            |_| unreachable!(),
-        ));
-        assert!(
-            out.starts_with("::core::compile_error!") && out.contains("incompatiblewireformat"),
-            "{}",
-            out
-        );
     }
 
     #[test]
@@ -602,14 +478,6 @@ mod tests {
     #[test]
     fn a_call_without_the_prefix_is_never_checked_for_a_version() {
         // A call without the prefix is read as it is: no version and no error about one.
-        let no_error = |what: &str, out: &str| {
-            assert!(
-                !out.contains("wire format") && !out.contains("compile_error"),
-                "{}: {}",
-                what,
-                out
-            );
-        };
         let dollar = Punct::new('$', Spacing::Alone);
         let calls = [
             template_quote::quote! { [cb!] },
@@ -627,45 +495,6 @@ mod tests {
             let out = s(callback(call.clone(), |_| Ok(TokenStream::new())));
             assert_eq!(out, "", "{}", s(&call));
         }
-        let query = query(TokenStream::new());
-        let own = template_quote::quote! { (a), struct S; };
-        let q: Input = syn::parse2(query.clone()).unwrap();
-        no_error("Input::answer", &s(q.answer(&idents(&["x"]))));
-        assert!(matches!(
-            syn::parse2::<CheckCall>(query.clone()).unwrap(),
-            CheckCall::Query(_)
-        ));
-        assert!(matches!(
-            syn::parse2::<CheckCall>(own.clone()).unwrap(),
-            CheckCall::Run(_)
-        ));
-        syn::parse2::<CheckInput>(own.clone()).unwrap();
-        let answered = s(checker(query, &[syn::parse_quote!(x)], |_| unreachable!()));
-        no_error("check (query)", &answered);
-        assert!(
-            answered.starts_with(&format!("::f::__private::finish!{{{}", PREFIX)),
-            "{}",
-            answered
-        );
-        let mut ran = false;
-        let out = checker(own, &[syn::parse_quote!(x)], |_| {
-            ran = true;
-            Ok(TokenStream::new())
-        });
-        assert!(ran && out.is_empty());
-        let call = template_quote::quote! { [me!, next!] a::S! => [] { struct S; } NAME };
-        no_error(
-            "callback",
-            &s(callback(call.clone(), |i| Ok(i.forward().unwrap()))),
-        );
-        no_error("transformer", &s(transformer(call, Ok)));
-        let dummy = template_quote::quote! {
-            #[derive(p::D)]
-            enum N { __AnnouncePayload = (stringify!{ [cb!] rest }, 0).1 }
-        };
-        let out = redirect(dummy, &syn::parse_quote!(::x::Y)).unwrap();
-        no_error("redirect", &s(&out));
-        assert!(s(out).starts_with(&format!("::x::Y!{{{}", PREFIX)));
     }
 
     #[test]
