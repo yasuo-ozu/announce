@@ -70,6 +70,30 @@ The prefix is part of the
 An item and a macro built with different, incompatible versions of announce stop with
 one error that names both versions.
 
+## From definition to callback
+
+```text
+defining crate
+  #[announce(my_lib::check)]
+  pub struct Item { .. }
+        |
+        |  #[announce] emits
+        +--> pub struct Item { .. }       the item
+        +--> my_lib::check! { .. }        the check: runs here, so its errors point here
+        +--> macro_rules! Item { .. }     the trampoline
+                    |
+calling crate       |  path::Item! { [path::Item!, my_lib::transform!, cb!] REST }
+                    v
+           my_lib::transform!             rewrites the entry (chosen by the caller)
+                    |
+                    v
+                   cb!                    gets path::Item! => [my_lib::check] { item } REST
+```
+
+The check runs once, where the item is defined. The caller chooses the transformers, such as
+[`signature_only!`](https://docs.rs/announce/latest/announce/macro.signature_only.html), and
+the callback.
+
 ## Calling a trampoline
 
 One callback can take many definitions. The list names the trampolines, then
@@ -78,6 +102,66 @@ the callback, which runs once. A long chain may need a higher `recursion_limit`
 
 ```text
 path::Item! { [path::Item!, other::Def!, cb!] REST }
+```
+
+A call works in any position, as the callback's output does:
+
+```rust
+#[announce::announce]
+pub struct Point { pub x: i32, pub y: i32 }
+
+// Item: a constant with the name of the struct.
+macro_rules! name_const {
+    (@announce_format "2" [$($l:tt)*] $($k:ident)::+ ! => [$($m:tt)*]
+     { $v:vis struct $name:ident $body:tt }) => {
+        const NAME: &str = stringify!($name);
+    };
+}
+Point! { [Point!, name_const!] }
+
+// Type: the tuple of the field types.
+macro_rules! field_types {
+    (@announce_format "2" [$($l:tt)*] $($k:ident)::+ ! => [$($m:tt)*]
+     { $v:vis struct $name:ident { $($fv:vis $f:ident: $t:ty),* } }) => {
+        ($($t,)*)
+    };
+}
+type Fields = Point! { [Point!, field_types!] };
+
+// Expression: the number of fields.
+macro_rules! field_count {
+    (@announce_format "2" [$($l:tt)*] $($k:ident)::+ ! => [$($m:tt)*]
+     { $v:vis struct $name:ident { $($fv:vis $f:ident: $t:ty),* } }) => {
+        [$(stringify!($f)),*].len()
+    };
+}
+
+// Statement: `let NAME = [field names];`, with NAME from REST.
+macro_rules! let_names {
+    (@announce_format "2" [$($l:tt)*] $($k:ident)::+ ! => [$($m:tt)*]
+     { $v:vis struct $name:ident { $($fv:vis $f:ident: $t:ty),* } } $bind:ident) => {
+        let $bind = [$(stringify!($f)),*];
+    };
+}
+
+// Pattern: the first field, bound to a name from REST.
+macro_rules! first_field {
+    (@announce_format "2" [$($l:tt)*] $($k:ident)::+ ! => [$($m:tt)*]
+     { $v:vis struct $name:ident { $fv:vis $f:ident: $t:ty, $($more:tt)* } } $bind:ident) => {
+        $name { $f: $bind, .. }
+    };
+}
+
+fn main() {
+    assert_eq!(NAME, "Point");
+    let pair: Fields = (1, 2);
+    assert_eq!(pair.0 + pair.1, 3);
+    assert_eq!(Point! { [Point!, field_count!] }, 2);
+    Point! { [Point!, let_names!] names }
+    assert_eq!(names, ["x", "y"]);
+    let Point! { [Point!, first_field!] first } = Point { x: 3, y: 4 };
+    assert_eq!(first, 3);
+}
 ```
 
 ## Features
