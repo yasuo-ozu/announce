@@ -49,12 +49,10 @@
 //! ([`type_leak::repeater_definition`]). Each entry of the `Referrer` gets an impl of one of its
 //! traits, written by type-leak ([`Referrer::repeater_impls`], for the `Self` of
 //! [`type_leak::SelfRequirement`]), with the `KEY` and the arguments of [`type_leak::Projection`]:
-//! announce gives it the `id` of the table. Each impl has
-//! `#[allow(deprecated, unknown_lints, non_local_definitions)]`: it names the
-//! item and the types that it carries, which may be `#[deprecated]`, and the author wrote no use of
-//! them there; and where the item is in a function body, the trait and the self type of the impl
-//! are not the item's, which is a `non_local_definitions` of rustc (an anonymous `const _` around
-//! the impls does not help: rustc takes what is in it as written where the `const` is). The
+//! announce gives it the `id` of the table. type-leak writes each impl with `#[doc(hidden)]` and
+//! `#[allow(deprecated, unknown_lints, non_local_definitions)]`: an impl names the item and the
+//! types that it carries, which may be `#[deprecated]`, and where the item is in a function body
+//! its trait and self type are not the item's. The impls are not wrapped in a `const _`. The
 //! payload stays the original item. The META of the entry is
 //!
 //! ```text
@@ -101,7 +99,14 @@ pub(crate) struct Outcome {
 /// starts with `crate` or `$crate` (no leading `::`), has the module's name after that, and has no
 /// arguments.
 pub(crate) fn check_repeater(repeater: &Path) -> Result<()> {
-    if is_module_path(repeater) {
+    let first = repeater.segments.first().map(|s| s.ident.to_string());
+    let local =
+        repeater.leading_colon.is_none() && matches!(first.as_deref(), Some("crate" | "$crate"));
+    let bare = repeater
+        .segments
+        .iter()
+        .all(|segment| segment.arguments.is_none());
+    if local && bare && repeater.segments.len() >= 2 {
         Ok(())
     } else {
         Err(syn::Error::new_spanned(
@@ -112,19 +117,6 @@ pub(crate) fn check_repeater(repeater: &Path) -> Result<()> {
              allows for a local trait)",
         ))
     }
-}
-
-/// Whether `path` can name the repeater module of this crate: `crate::..` or `$crate::..` with at
-/// least one name after that, no leading `::` and no arguments.
-pub(crate) fn is_module_path(path: &Path) -> bool {
-    let first = path.segments.first().map(|s| s.ident.to_string());
-    let local =
-        path.leading_colon.is_none() && matches!(first.as_deref(), Some("crate" | "$crate"));
-    let bare = path
-        .segments
-        .iter()
-        .all(|segment| segment.arguments.is_none());
-    local && bare && path.segments.len() >= 2
 }
 
 /// Token streams print a space between every token (`inner :: G < Self :: A >`,
@@ -372,19 +364,7 @@ pub(crate) fn table(item: &Item, opts: &crate::options::Options, random: u64) ->
     }
     let mut impls = TokenStream::new();
     for r in referrer.repeater_impls(&projection) {
-        let mut imp: ItemImpl = r.into();
-        imp.attrs.push(syn::parse_quote!(#[doc(hidden)]));
-        // The impl names the item (for `Self`) and the types that it carries, which may be
-        // deprecated: it is no use of them that the author wrote. In a function body the trait
-        // and the self type (`()`, or a type parameter) are not the item's, so rustc's
-        // `non_local_definitions` would warn, and a crate that denies warnings would not build. It
-        // is the same in an anonymous `const _` (rustc takes its items as written where the
-        // `const` is), so the impls are not wrapped. `unknown_lints` is in the list for a
-        // toolchain that does not know the lint (before 1.79), which would warn.
-        imp.attrs.push(syn::parse_quote!(
-            #[allow(deprecated, unknown_lints, non_local_definitions)]
-        ));
-        imp.to_tokens(&mut impls);
+        ItemImpl::from(r).to_tokens(&mut impls);
     }
     let has_errors = !referrer.errors().is_empty();
     let table = TypeLeak::new(projection, context, referrer);
@@ -901,42 +881,6 @@ mod tests {
             "{:?}",
             all
         );
-    }
-
-    #[test]
-    fn every_impl_allows_non_local_definitions() {
-        // In a function body the trait of the repeater and the self type of an impl (`()`, a type
-        // parameter, or an item that is not the one of the body) are not local, which rustc's
-        // `non_local_definitions` reports for each impl; an anonymous `const _` around the impls
-        // does not help (rustc takes it as written where it is). So each impl, of each of the three
-        // kinds (for `()`, for the item and for a trait's implementors), allows the lint, and the
-        // impls are not wrapped. `unknown_lints` is for a toolchain that does not know the lint.
-        // Each is `#[doc(hidden)]` too: the impls are no part of the documented API.
-        let allow = "#[allow(deprecated,unknown_lints,non_local_definitions)]impl";
-        for (it, impls) in [
-            (quote! { struct S { a: Local } }, 1),
-            (quote! { struct S { a: Local<Self> } }, 1),
-            (quote! { struct S<T> { a: Local<Self>, b: Other<T> } }, 2),
-            (
-                quote! { trait Tr { fn f(&self) -> inner::G<Self>; fn g(&self) -> Local; } },
-                2,
-            ),
-        ] {
-            let text = squash(&tabled(it.clone()).impls);
-            assert_eq!(
-                text.matches("implcrate").count() + text.matches("impl<").count(),
-                impls
-            );
-            assert_eq!(text.matches(allow).count(), impls, "{}: {}", it, text);
-            assert_eq!(
-                text.matches("#[doc(hidden)]").count(),
-                impls,
-                "{}: {}",
-                it,
-                text
-            );
-            assert!(!text.contains("const_"), "{}: {}", it, text);
-        }
     }
 
     /// The text of the error of a mock with a `repeater` for the type `ty`.

@@ -45,11 +45,9 @@
   `$t` = `dyn A + B` no longer fails with "ambiguous `+`" in the copy of a callback. The copies
   that callbacks get, and the item that goes through the checks, have parentheses for such a trait
   object and for an operand (`$e * 3` with `$e` = `1 + 2`), and for no other type.
-- Breaking: announce builds on the `fast-path` API of type-leak (the unreleased 0.9.0 of its
-  `fast-path` branch), and `announce::type_leak` is that crate, where 0.2.0 used type-leak 0.8. It
-  is a path dependency on `../type-leak` for now: announce cannot be published until type-leak is
-  released. Its errors are `ErrorItem`s with the `syntax` that they are about, a `Reason` and
-  typed `Assumption`s (`NotInternableError` is gone). `Leaker::intern_*` return the `ContextId`
+- Breaking: announce builds on type-leak 0.10, and `announce::type_leak` is that crate, where 0.2.0
+  used type-leak 0.8. Its errors are `ErrorItem`s with the `syntax` that they are about, a `Reason`
+  and typed `Assumption`s (`NotInternableError` is gone). `Leaker::intern_*` return the `ContextId`
   and not a `Result`, and take no `allow_self`. `LeakerConfig` is `Rules`, which
   `Leaker::with_rule(rules)` takes (`Leaker::from_config(config)` before), and the field
   `Leaker::check_values` replaces `LeakerConfig::check_values()`. `Leaker::into_referrer()`
@@ -73,9 +71,12 @@
   than the path of the module. `#[announce(repeater = crate::__repeater)]` names the module, and
   an error says so for a path that is no module of this crate (no `crate::` or `$crate::`, only
   `crate`, or with arguments).
-- `define_repeater!` checks that its path is the module where it is called. A wrong path
+- `define_repeater!` checks that its path is the module where it is called. type-leak's
+  `repeater_definition` writes the check, a hidden `const _` inside the module. A wrong path
   (`mod other { define_repeater!(crate::detail::__repeater); }`) is an error at the call: E0433 at
-  the path, or a mismatch of types for the path of another repeater module.
+  the path, or a mismatch of types for the path of another repeater module. A path that is not a
+  module path of the crate (a leading `::`, a first name other than `crate` or `$crate`, only
+  `crate`, or arguments) is type-leak's error at the path.
 - A crate that defines a repeater with `define_repeater!` and also copies its own announced items
   (a callback in the same crate, `Entry::item_resolved`) hits the deny-by-default lint
   `macro_expanded_macro_exports_accessed_by_absolute_paths`, because a proc macro writes the macro

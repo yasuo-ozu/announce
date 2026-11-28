@@ -225,6 +225,8 @@ pub mod machinery_errors {
     ::announce,
     should_error = "expected `define_repeater!(<path>)`",
     should_error = "the old form `define_repeater!(pub Repeater)` is gone",
+    should_error = "the path of the Repeater module starts with `crate` or `$crate`: `Repeater`",
+    should_error = "the path of the Repeater module ends with the name of the module: `crate`",
     should_spanned = "::announce::define_repeater!()",
     should_spanned = "pub",
     should_spanned = "extra",
@@ -237,7 +239,8 @@ pub mod define_repeater_misuse {
     // Nothing, and the form of before the repeater was a module: a visibility and a name.
     ::announce::define_repeater!();
     ::announce::define_repeater!(pub Repeater);
-    // A path and more; a name that is no path of this crate; no module name; arguments.
+    // A path and more; a name that is no path of this crate and no module name (type-leak's
+    // errors at the path); arguments.
     ::announce::define_repeater!(crate::__repeater extra);
     ::announce::define_repeater!(Repeater);
     ::announce::define_repeater!(crate);

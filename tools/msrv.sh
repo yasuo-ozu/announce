@@ -23,28 +23,17 @@
 # of a recent cargo makes (`fallback`), and its sources vendored. (`unicode-width`
 # declares no `rust-version`, so that resolver cannot know that 0.1.14 needs rustc
 # 1.66: announce-core caps it below 0.1.13 itself.)
-#
-# `type-leak` is a path dependency outside the repository (`../type-leak`, see
-# the root Cargo.toml). The scratch directory therefore has the same layout as
-# the checkout: `$scratch/ozu` is the copy of the repository and
-# `$scratch/type-leak` the copy of the checkout, so the relative paths in the
-# manifests (`../type-leak`, `../../type-leak`) still resolve. `cargo vendor`
-# leaves path dependencies where they are and vendors their dependencies. Set
-# TYPE_LEAK_DIR to use another checkout of type-leak than `../type-leak`.
 set -eu
 
 root=$(cd "$(dirname "$0")/.." && pwd)
-type_leak=$(cd "${TYPE_LEAK_DIR:-$root/../type-leak}" && pwd)
 scratch=$(mktemp -d)
 work=$scratch/ozu
 trap 'rm -rf "$scratch"' EXIT
-echo "msrv: working in $work (type-leak from $type_leak)"
+echo "msrv: working in $work"
 
-mkdir "$work" "$scratch/type-leak"
+mkdir "$work"
 (cd "$root" && tar cf - --exclude=target --exclude=.git --exclude=bench --exclude=Cargo.lock .) |
     (cd "$work" && tar xf -)
-(cd "$type_leak" && tar cf - --exclude=target --exclude=.git --exclude=Cargo.lock .) |
-    (cd "$scratch/type-leak" && tar xf -)
 cd "$work"
 
 CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=fallback cargo +stable generate-lockfile

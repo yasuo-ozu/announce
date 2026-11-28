@@ -284,11 +284,10 @@
 /// ```
 ///
 /// For each relative type, `#[announce]` emits an impl of a trait of the repeater next to the
-/// item, with `#[allow(non_local_definitions)]`: where the item is in a function body, the trait
-/// and `()` are not the body's, and rustc would warn. type-leak writes the impl, and
-/// [`Referrer::repeater_impls`] says which type it is for. (A `mock` is not emitted, so a type
-/// that names `Self` is an error there: see
-/// [Errors at the definition](#errors-at-the-definition).) With a `repeater`, `META` always has
+/// item: type-leak writes the impl, with `#[allow(non_local_definitions)]` for an item in a
+/// function body, where the trait and `()` are not the body's. [`Referrer::repeater_impls`] says
+/// which type it is for. (A `mock` is not emitted, so a type that names `Self` is an error there:
+/// see [Errors at the definition](#errors-at-the-definition).) With a `repeater`, `META` always has
 /// one more element, `type_leak(..)`, with errors in it or without. Without a `repeater` it has
 /// none. A callback reads it with `announce::format::Entry::type_leak`. Its format is in
 /// [`announce::format::TypeLeak`]. `Entry::item_resolved` is the item as a callback emits it:
@@ -438,9 +437,10 @@ pub use announce_macros::announce;
 /// `#[announce]` writes the impls, and callbacks in other crates call the macro.
 ///
 /// The path must be the module where the macro is called. A wrong path would fail in a callback
-/// in another crate, far from the cause, so the macro checks it where it is called: a path to
+/// in another crate, far from the cause, so the module has a check where it is called: a path to
 /// nothing is an error at the path (E0433), and the path of another repeater module is a mismatch
-/// of types (E0308). The check is a hidden `const _` item after the module.
+/// of types (E0308). type-leak writes the check, a hidden `const _` inside the module. A path
+/// that cannot name a module of the crate is its error at the path.
 ///
 /// This macro cannot be used in a proc-macro crate: rustc does not let such a crate export a
 /// `macro_rules!`, and `NAME_proj!` is exported. A repeater is of no use there.
