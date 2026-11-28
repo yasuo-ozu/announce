@@ -297,7 +297,10 @@
 /// `Entry::item_resolved` is the item as a callback emits it: without the owned attributes, and
 /// with each relative type rewritten to a call of the macro of the repeater, as
 /// [`Projection::of`] writes it. Its docs say what the call expands to and what `HOST` is, and
-/// those of [`SelfRequirement`] say when a callback writes the definer's type for `Self`.
+/// those of [`SelfRequirement`] say when a callback writes the definer's type for `Self`. A callback
+/// that rewrites the copy reads the notes of `Entry::item_resolved` (the item's generics inside the
+/// calls, built-in derives). A crate that copies its own items needs the crate-level `allow` that
+/// [`define_repeater!`] describes.
 ///
 /// The impl is `pub`, so each relative type that the item names must be `pub` too. A private or
 /// `pub(crate)` `Local` is rustc's error E0446 (private type in public interface), at the type in
@@ -445,6 +448,15 @@ pub use announce_macros::announce;
 ///
 /// This macro cannot be used in a proc-macro crate: rustc does not let such a crate export a
 /// `macro_rules!`, and `NAME_proj!` is exported. A repeater is of no use there.
+///
+/// A crate that copies its own announced items (a callback whose copy expands in the crate that
+/// expanded this macro) hits the deny-by-default lint
+/// `macro_expanded_macro_exports_accessed_by_absolute_paths`: the copy calls `NAME_proj!`, which a
+/// proc macro exported, by an absolute path. Allow it at the crate root with
+/// `#![allow(macro_expanded_macro_exports_accessed_by_absolute_paths)]`: an `#[allow]` on an item
+/// is ignored. cargo still reports it as a future incompatibility, as rustc plans to make the lint
+/// a hard error (rust-lang/rust#52234). A crate that uses the repeater of another crate is not
+/// affected.
 ///
 /// The crate that expands this macro needs the 2018 edition or later, and the Rust version of
 /// [`type_leak::repeater_definition()`]. A crate that only uses a repeater of another crate does

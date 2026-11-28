@@ -122,6 +122,18 @@ impl Entry {
     /// when a callback writes the definer's type for `Self` (type-leak's `Visitor::with_self` on
     /// the table).
     ///
+    /// The calls matter to a callback that rewrites the copy:
+    ///
+    /// - The item's own generics are in the tokens of the calls (`__repeater_proj!(.. (T,))`),
+    ///   where a `syn` visitor does not look. To replace them, use type-leak's
+    ///   [`Referrer::complete_args`](type_leak::Referrer::complete_args): its `Substitute` writes
+    ///   into the calls too. A visitor of your own leaves `T` behind, and the copy fails with E0425
+    ///   where it expands.
+    /// - rustc refuses a built-in derive (`Debug`, `PartialEq`, ..) on a generic item that has a
+    ///   type macro: "`derive` cannot be used on items with type macros". A callback that gives a
+    ///   generic copy such a derive writes the impls itself. A copy without type parameters takes
+    ///   the derive.
+    ///
     /// The errors are those that the copy writes: it visits a copy of the item, then ends with
     /// type-leak's `Referrer::finish`.
     ///
