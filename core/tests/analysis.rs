@@ -1165,17 +1165,12 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
 fn smoke_on_the_items_of_the_repository() {
     let t = Instant::now();
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    if !root.join("announce-core").join("Cargo.toml").exists() {
+    if !root.join("core").join("Cargo.toml").exists() {
         // The package unpacked alone, without the repository around it.
         return;
     }
     let mut files = Vec::new();
-    for dir in [
-        "tests",
-        "announce-core/src/check",
-        "announce-core/src/format",
-        "src",
-    ] {
+    for dir in ["tests", "core/src/check", "core/src/format", "src"] {
         rust_files(&root.join(dir), &mut files);
     }
     let (mut parsed, mut seen, mut items) = (0, BTreeSet::new(), Vec::new());

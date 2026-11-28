@@ -5,7 +5,7 @@
 //! cannot drift.
 //!
 //! The definitions are in `announce_tests::defs::wire`. When the output changes on
-//! purpose, update the ```text block in `announce-core/src/format/input.rs`.
+//! purpose, update the ```text block in `core/src/format/input.rs`.
 
 use announce::format::Input;
 use announce_tests::defs::wire as defs;
@@ -23,7 +23,7 @@ const WIRE: &str = defs::Point! { (expr) [defs::Point!, defs::Length!, show!] so
 fn documented() -> String {
     const SRC: &str = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../announce-core/src/format/input.rs"
+        "/../core/src/format/input.rs"
     ));
     let mut lines = SRC.lines().map(str::trim_start);
     lines

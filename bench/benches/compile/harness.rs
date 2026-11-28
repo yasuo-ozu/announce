@@ -180,8 +180,8 @@ fn revision(repo: &Path) -> String {
                 "--",
                 "src",
                 "build.rs",
-                "announce-core",
-                "announce-macros",
+                "core",
+                "macros",
                 "Cargo.toml",
                 "Cargo.lock",
             ])
@@ -265,7 +265,8 @@ impl Harness {
         // `announce::helper::Input`, and one from before `announce-helper` was merged
         // into `announce-core` has it in a crate of its own.
         let old_helper = repo.join("announce-helper/Cargo.toml").exists();
-        let format_mod = repo.join("announce-core/src/format/input.rs").exists();
+        let format_mod = repo.join("core/src/format/input.rs").exists()
+            || repo.join("announce-core/src/format/input.rs").exists();
         let (helper_dep, helper_path) = if old_helper {
             (
                 format!(

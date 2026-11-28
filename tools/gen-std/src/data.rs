@@ -1,5 +1,5 @@
 //! The data file: one record per mock, line-oriented. The format is described in the
-//! header of `announce-std/build.rs`, which reads it with std only.
+//! header of `std/build.rs`, which reads it with std only.
 
 pub struct Item {
     pub since: u32,
@@ -42,10 +42,8 @@ pub fn write(records: &[Record], rustc_version: &str, glob_since: u32) -> String
     s.push_str(
         "#   cargo run --manifest-path tools/gen-std/Cargo.toml --target-dir target/gen-std\n",
     );
-    s.push_str(
-        "# announce-std/build.rs keeps the records and items that the compiling rustc has,\n",
-    );
-    s.push_str("# and writes the mocks. The format is described in announce-std/build.rs.\n\n");
+    s.push_str("# std/build.rs keeps the records and items that the compiling rustc has,\n");
+    s.push_str("# and writes the mocks. The format is described in std/build.rs.\n\n");
     s.push_str(&format!("glob-since 1.{}\n", glob_since));
     for r in records {
         s.push_str(&format!("\ntrait {} {}\n", r.module, r.name));
