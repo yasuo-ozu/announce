@@ -54,8 +54,8 @@
 //!   versions, because the item and the macro that reads it were built with
 //!   incompatible versions of announce. [How a macro of your own detects the
 //!   prefix](#detecting-a-call-from-announce).
-//!   It starts every call that announce makes, also the call of the sentinel of the runner,
-//!   `NAME! { @announce_format "2" @__announce_exists }`.
+//!   The sentinel call of the runner has it too: `NAME! { @announce_format "2"
+//!   @__announce_exists }`.
 //!   (The *runner* is the hidden attribute that `#[announce]` puts on an item that has other
 //!   attributes. Its arguments have their own marker, `__announce_format_version = "2"`: it
 //!   versions the encoding of the arguments of an attribute, which the runners of two
@@ -192,30 +192,23 @@ use template_quote::quote;
 /// The version of the wire format, as written in the prefix `@announce_format "2"`
 /// that starts every call announce makes ([`format_prefix`]).
 ///
-/// Bump it when the wire format changes in a way that a parser of the old version
-/// cannot read ([the wire format](crate::format)). A parser of this crate
-/// accepts a call without the prefix (written by hand), and a call with this version.
-/// Any other version is an error that names both versions.
+/// Bumped when the wire format changes in a way that a parser of the old version cannot read
+/// ([the wire format](crate::format)). Any other version in a call is an error.
 pub const ANNOUNCE_FORMAT: &str = "2";
 
-/// The word after the `@` of the prefix: `@announce_format "2"`.
 const FORMAT_TAG: &str = "announce_format";
 
-/// The start of every error about a version that is not [`ANNOUNCE_FORMAT`].
 const FORMAT_ERROR: &str = "announce: incompatible wire format";
 
 /// The prefix `@announce_format "2"`, with the version [`ANNOUNCE_FORMAT`].
 ///
-/// Every call that announce makes to the next element of a chain starts with these
-/// tokens, before everything else (`@__announce_self { .. }`, `(OPTIONS)`, `[LIST]`).
-/// A macro of your own can match them to know that it was called by announce
-/// ([the wire format](crate::format)). A proc macro that builds such a call
-/// by hand starts it with this.
+/// Every call that announce makes to the next element of a chain starts with these tokens,
+/// before everything else (`@__announce_self { .. }`, `(OPTIONS)`, `[LIST]`). A proc macro that
+/// builds such a call by hand starts it with this ([the wire format](crate::format)).
 pub fn format_prefix() -> TokenStream {
     quote! { @announce_format #ANNOUNCE_FORMAT }
 }
 
-/// The error for a call with `@announce_format "found"`.
 fn format_error(span: Span, found: &str) -> syn::Error {
     syn::Error::new(
         span,
@@ -229,14 +222,13 @@ fn format_error(span: Span, found: &str) -> syn::Error {
     )
 }
 
-/// Whether `e` is the error of [`format_error`].
 pub(crate) fn is_format_error(e: &syn::Error) -> bool {
     e.to_string().starts_with(FORMAT_ERROR)
 }
 
-/// Reads the prefix `@announce_format "VERSION"` if the input starts with it, and
-/// returns the version. A version other than [`ANNOUNCE_FORMAT`] is an error. Nothing
-/// is consumed when the input starts with anything else (a call written by hand).
+/// Reads the prefix `@announce_format "VERSION"` if the input starts with it, and returns the
+/// version. Another version than [`ANNOUNCE_FORMAT`] is an error. Nothing is consumed when the
+/// input starts with anything else (a call written by hand).
 pub(crate) fn parse_format(input: ParseStream) -> Result<Option<String>> {
     if !input.peek(Token![@]) {
         return Ok(None);
@@ -262,8 +254,7 @@ pub(crate) fn parse_format(input: ParseStream) -> Result<Option<String>> {
     Ok(Some(found))
 }
 
-/// Splits the prefix `@announce_format "VERSION"` off the start of `ts`, whatever the
-/// version is. The prefix is `None` when `ts` does not start with it.
+/// Splits the prefix off the start of `ts`, whatever its version.
 pub(crate) fn split_format(ts: TokenStream) -> (Option<TokenStream>, TokenStream) {
     use proc_macro2::TokenTree;
     let mut it = ts.into_iter();
@@ -280,7 +271,6 @@ pub(crate) fn split_format(ts: TokenStream) -> (Option<TokenStream>, TokenStream
     }
 }
 
-/// The format prefix `@announce_format "2"` of every call.
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -298,7 +288,6 @@ mod tests {
             .collect()
     }
 
-    /// What every call of announce starts with, without whitespace.
     const PREFIX: &str = "@announce_format\"2\"";
 
     #[test]
@@ -320,7 +309,6 @@ mod tests {
         let without: Input = syn::parse_quote! { (expr) [cb!] REST };
         assert_eq!(without.format, None);
         assert_eq!(s(&without.rest), "REST");
-        // The rest of the input is read the same way.
         assert_eq!(s(&with.list), s(&without.list));
         // The prefix is first; the prefixes of the trampolines follow it.
         let all: Input = syn::parse_quote! {
@@ -342,7 +330,6 @@ mod tests {
             @__announce_self { a::b } @announce_format "2" [cb!]
         });
         assert!(late.is_err());
-        // Two of them are not one either.
         let twice = syn::parse2::<Input>(template_quote::quote! {
             @announce_format "2" @announce_format "2" [cb!]
         });
@@ -366,7 +353,6 @@ mod tests {
             "{}",
             e
         );
-        // The same error from every parser.
         let query = template_quote::quote! { @announce_format "7" @__announce_attrs [ f! ] { } };
         let call = template_quote::quote! { @announce_format "7" (), struct S; };
         let errors = vec![
@@ -434,7 +420,6 @@ mod tests {
                 s(q.answer(&OwnedAttrs::new()))
             );
         }
-        // `check` runs the closure for both forms of the check's own input.
         for tokens in [
             template_quote::quote! { @announce_format "2" (), struct S; },
             template_quote::quote! { (), struct S; },
@@ -480,17 +465,13 @@ mod tests {
             assert_eq!(out.matches(PREFIX).count(), 1, "{}", out);
         };
         let input: Input = syn::parse_quote! { [me!, next!] a::F! => [] { struct F; } (rest) };
-        // `forward`, `fetch` and `gather`.
         starts(input.forward().unwrap());
         starts(input.fetch([Cont::bang(syn::parse_quote!(g::G))]));
         match input.gather([Cont::bang(syn::parse_quote!(g::G))]) {
             Gather::Fetch(ts) => starts(ts),
             Gather::Ready(_) => panic!("g::G is not there"),
         }
-        // `forward_transformed`.
         starts(input.forward_transformed(input.entries[0].clone()).unwrap());
-        // `ContList::invoke` and `invoke_with_options`, for a macro head and for a
-        // derive or attribute head (the prefix is first in the payload of the dummy).
         let bang: ContList = [Cont::bang(syn::parse_quote!(p::cb))].into_iter().collect();
         starts(bang.invoke(TokenStream::new()));
         starts(bang.invoke_with_options(Some(&template_quote::quote!(expr)), TokenStream::new()));
@@ -503,14 +484,12 @@ mod tests {
         let dummy = derive.invoke(template_quote::quote!(body));
         starts(dummy.clone());
         assert!(s(payload(dummy.clone()).unwrap()).starts_with(&format!("{}[", PREFIX)));
-        // `redirect`: the prefix is first, before the two prefixes of the trampoline.
         let out = redirect(dummy, &syn::parse_quote!(::x::Y)).unwrap();
         starts(out.clone());
         assert!(s(out).starts_with(&format!(
             "::x::Y!{{{}@__announce_self{{::x::Y}}@__announce_dollar{{$}}",
             PREFIX
         )));
-        // The query of a check, and the answer of `check`.
         let q: Query = syn::parse_quote! { @__announce_attrs [ me!, f! ] { st } };
         starts(q.answer(&OwnedAttrs::new()));
         starts(check(
@@ -527,7 +506,6 @@ mod tests {
         };
         let with = call(format_prefix());
         let without = call(TokenStream::new());
-        // `callback` reads a call with the prefix and one without.
         for input in [with.clone(), without.clone()] {
             let out = callback(input, |i| {
                 let name: syn::Ident = i.rest_as()?;
@@ -535,12 +513,10 @@ mod tests {
             });
             assert_eq!(s(out), "constNAME:usize=1;");
         }
-        // What it forwards has the prefix, whatever it got.
         for input in [with.clone(), without.clone()] {
             let out = s(callback(input, |i| Ok(i.forward().unwrap())));
             assert!(out.starts_with(&format!("next!{{{}", PREFIX)), "{}", out);
         }
-        // `transformer` forwards the rewritten entry with the prefix, too.
         for input in [with.clone(), without] {
             let out = s(transformer(input, |mut entry| {
                 entry.meta.push(syn::parse_quote!(seen));
@@ -552,7 +528,6 @@ mod tests {
                 out
             );
         }
-        // Another version is one error from both, naming both versions.
         let other = template_quote::quote! { @announce_format "5" [me!, next!] a::S! => [] { struct S; } NAME };
         for out in [
             s(callback(other.clone(), |_| unreachable!())),
@@ -571,9 +546,7 @@ mod tests {
 
     #[test]
     fn a_call_without_the_prefix_is_never_checked_for_a_version() {
-        // Nothing given, nothing validated: every parser of announce reads the call as it
-        // is, with no version and no error about one. (A given version that is not ours is
-        // the error: `another_version_is_one_error_that_names_both`.)
+        // A call without the prefix is read as it is: no version and no error about one.
         let no_error = |what: &str, out: &str| {
             assert!(
                 !out.contains("wire format") && !out.contains("compile_error"),
@@ -583,7 +556,6 @@ mod tests {
             );
         };
         let dollar = Punct::new('$', Spacing::Alone);
-        // `Input`: with the options, the prefixes of a trampoline, and an entry.
         let calls = [
             template_quote::quote! { [cb!] },
             template_quote::quote! { (expr) [cb!] a::F! => [] { struct F; } REST },
@@ -595,14 +567,11 @@ mod tests {
         for call in calls {
             let input: Input = syn::parse2(call.clone()).unwrap();
             assert_eq!(input.format, None, "{}", s(&call));
-            // What it fetches has the prefix of this version.
             let fetched = s(input.fetch([Cont::bang(syn::parse_quote!(g::G))]));
             assert!(fetched.contains(&format!("!{{{}", PREFIX)), "{}", fetched);
-            // And the callback function reads it.
             let out = s(callback(call.clone(), |_| Ok(TokenStream::new())));
             assert_eq!(out, "", "{}", s(&call));
         }
-        // `Query` and `CheckCall`, `CheckInput`, `check`.
         let query = template_quote::quote! { @__announce_attrs [ me!, f! ] { st } };
         let own = template_quote::quote! { (a), struct S; };
         let q: Query = syn::parse2(query.clone()).unwrap();
@@ -632,14 +601,12 @@ mod tests {
             Ok(TokenStream::new())
         });
         assert!(ran && out.is_empty());
-        // `callback` and `transformer` on a call by hand: no error, whatever they emit.
         let call = template_quote::quote! { [me!, next!] a::S! => [] { struct S; } NAME };
         no_error(
             "callback",
             &s(callback(call.clone(), |i| Ok(i.forward().unwrap()))),
         );
         no_error("transformer", &s(transformer(call, Ok)));
-        // `redirect` on a dummy whose payload has no prefix: it writes ours.
         let dummy = template_quote::quote! {
             #[derive(p::D)]
             enum N { __AnnouncePayload = (stringify!{ [cb!] rest }, 0).1 }

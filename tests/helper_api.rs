@@ -95,7 +95,6 @@ fn input_entries_and_conts() {
     );
     assert_eq!(input.entries_in_order().count(), 1);
 
-    // Continuations.
     let a = Cont::bang(syn::parse_quote!(a::F<u8>));
     assert_eq!(squash(a.to_token_stream()), "a::F!");
     let d = Cont::derive(syn::parse_quote!(a::D));
@@ -109,7 +108,6 @@ fn input_entries_and_conts() {
         .invoke_with_options(Some(&syn::parse_quote!(expr)), TokenStream::new());
     assert!(squash(out).contains("(expr)"));
 
-    // gather / fetch / forward.
     match input.gather(vec![a.clone()]) {
         Gather::Fetch(ts) => assert!(!ts.is_empty()),
         Gather::Ready(entries) => assert_eq!(entries.len(), 1),
@@ -210,7 +208,6 @@ fn checks_and_attributes() {
     };
     assert!(input.owned.is_empty());
 
-    // The names, found and stripped.
     let owned = OwnedAttrs::from_idents([syn::parse_quote!(my_lib)]);
     assert!(!owned.is_empty());
     assert_eq!(owned.names().len(), 1);
@@ -219,7 +216,6 @@ fn checks_and_attributes() {
     assert!(owned.owns(&owned.find(&item)[0]));
     assert!(owned.strip(&mut item).unwrap());
 
-    // The marker checks.
     let krate: syn::Path = syn::parse_quote!(::announce);
     assert!(squash(check_type(&krate, &syn::parse_quote!(S))).contains("::announce::Announce"));
     assert!(squash(check_trait(&krate, &syn::parse_quote!(Tr))).contains("dynTr"));
@@ -271,7 +267,6 @@ fn type_leak_and_transformers() {
 
 #[test]
 fn announce_format_prefix() {
-    // The version, the prefix, and `Input::format`.
     assert_eq!(ANNOUNCE_FORMAT, "2");
     assert_eq!(squash(format_prefix()), "@announce_format\"2\"");
     let by_hand: Input = syn::parse_quote! { [cb!] a::F! => [] { struct F; } };

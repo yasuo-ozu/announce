@@ -47,8 +47,7 @@ pub(crate) struct Call {
     path: Path,
     /// The `id` of the `type_leak(..)`: the `ID` of the probe of the marker next to the item.
     id: u64,
-    /// The repeater module of the table (`$crate::__repeater`): where the check finds the probe,
-    /// the module type, the hash and `module_path!`.
+    /// The repeater module of the table (`$crate::__repeater`).
     repeater: Path,
 }
 
@@ -61,7 +60,7 @@ impl Call {
         }
     }
 
-    /// One check for each distinct error of `errors` (the same message and reason is one error).
+    /// One check for each distinct error of `errors`.
     pub(crate) fn checks(&self, errors: &[ErrorItem]) -> TokenStream {
         let mut out = TokenStream::new();
         for error in distinct(errors) {
@@ -114,9 +113,9 @@ impl Call {
         (error.message.clone(), label, notes)
     }
 
-    /// The check for one error: a `const _` item that compiles in the module of the item
-    /// (function bodies and blocks there too) and fails elsewhere, with an error that underlines
-    /// all of the error's syntax in the definition. The texts need Rust 1.78
+    /// The check for one error: a `const _` item that compiles in the module of the item (function
+    /// bodies and blocks there too) and fails elsewhere, with an error that underlines all of the
+    /// error's syntax in the definition. The texts need Rust 1.78
     /// (`#[diagnostic::on_unimplemented]`); 1.85 keeps the error short
     /// (`#[diagnostic::do_not_recommend]`). Those attributes do not resolve in a
     /// `#[no_implicit_prelude]` module, where the check does not compile.
@@ -124,12 +123,9 @@ impl Call {
     /// The check is a `const _` item, so it cannot stand in an `impl` or `trait` block: emit it
     /// beside the impl.
     ///
-    /// The marker answers with the type of the module it is in (`__AnnounceModule<HASH>`), and the
-    /// check has an impl of a trait for the type of the module where it expands (`module_path!()`
-    /// is the caller's): the function that the answer is passed to wants the trait. The trait that
-    /// the texts are on is implemented for what has that impl, so that the attributes are in a
-    /// module of their own, where they resolve without the names of the caller's module
-    /// (`diagnostic` may be an item of the user's). Only the one impl, which needs
+    /// The trait that the texts are on is implemented for what has the impl of the module's type,
+    /// so the attributes are in a module of their own, where they resolve without the names of the
+    /// caller's module (`diagnostic` may be an item of the user's). Only that impl, which needs
     /// `module_path!()`, and the call, which needs the marker, are in the caller's.
     fn check(&self, error: &ErrorItem) -> TokenStream {
         let (message, label, notes) = self.texts_of(error);
@@ -220,7 +216,6 @@ impl Call {
                 #[allow(unused_imports)]
                 use announce_check::Fallback as _;
                 use #repeater as #alias;
-                // The module where this expands: the hash of its path is a constant argument.
                 impl announce_check::Here for #here {}
                 #[allow(dead_code)]
                 fn __check()
@@ -240,8 +235,7 @@ impl Call {
     }
 }
 
-/// The first and last token of the syntax of an error, where it starts and ends: all of it. `None`
-/// without tokens.
+/// The first and last token of the syntax of an error. `None` without tokens.
 fn syntax_extent(ts: &TokenStream) -> Option<(TokenTree, TokenTree)> {
     let mut all = ts.clone().into_iter();
     let first = all.next()?;
@@ -273,7 +267,7 @@ mod tests {
     }
 
     /// The `type_leak(..)` META of `item` as announce writes it, with the repeater
-    /// `crate::__repeater` and the id 7 (the rules of announce, with the default options).
+    /// `crate::__repeater` and the id 7.
     fn meta_of(item: &syn::Item) -> TokenStream {
         let mut leaker = Leaker::with_rule(crate::leak::rules(&crate::options::Options::default()));
         let context = match item {
@@ -356,7 +350,6 @@ mod tests {
         let error = &table.referrer.errors()[0];
         let (message, label, notes) = call("deflib::lm::S").texts_of(error);
         assert_eq!(message, "use absolute path: 'Base'");
-        // In a submodule the name may be in scope for another item: it resolves only in the module.
         assert_eq!(
             label,
             "relative path: resolves only in the module of `deflib::lm::S`"
@@ -365,12 +358,11 @@ mod tests {
             notes[0],
             "`deflib::lm::S` is used outside its module `deflib::lm`"
         );
-        // Type-leak's own notes and help follow, the help last.
         let help = error.help_text().unwrap();
         assert_eq!(notes.last().map(String::as_str), Some(help));
         assert_eq!(notes.len(), 1 + error.notes.len() + 1);
-        // A call without a module, and a leading `::`. (A leading `$crate` is left out; the UI
-        // tests have it, as a proc macro of the tests cannot make an identifier of `$crate`.)
+        // A leading `$crate` is left out; the UI tests cover it, as a proc macro cannot make an
+        // identifier of `$crate`.
         assert_eq!(
             call("S").texts_of(error).2[0],
             "`S` is used outside its module"
@@ -416,16 +408,12 @@ mod tests {
                 "traitInModuleOf_S{}",
                 "impl<T:Here>InModuleOf_SforT{}",
                 "structCheck;implCheck{pub(super)fnused_outside_its_module<T:InModuleOf_S>(_:T){}}",
-                // The fallback, for where the marker of the definition is not in scope.
                 "pub(super)structElsewhere;",
                 "traitFallback{fn__announce_ctx(self)->Elsewhere;}\
                  impl<constR:u64>Fallbackfor&crate::__repeater::__AnnounceProbe<R>{\
                  fn__announce_ctx(self)->Elsewhere{Elsewhere}}}",
                 "#[allow(unused_imports)]useannounce_check::Fallbackas_;",
-                // The repeater under a name of the block, for the expressions.
                 "usecrate::__repeaterasannounce_repeater;",
-                // The module where this expands, outside the module of the check, where
-                // `module_path!()` is the caller's, and the call of the marker.
                 &format!("implannounce_check::Herefor{}{{}}", module),
                 "fn__check(){announce_check::Check::used_outside_its_module(\
                  announce_repeater::__AnnounceProbe::<7u64>.__announce_ctx());}};",
@@ -437,9 +425,8 @@ mod tests {
             "{}",
             out
         );
-        // The traits and the attributes are in a module of their own, out of the caller's names;
-        // the impl, which needs `module_path!()`, and the call, which needs the marker, are in the
-        // caller's scope.
+        // The traits and the attributes are in a module of their own; the impl and the call are in
+        // the caller's scope.
         let (outside, inside) = out.split_once("modannounce_check{").unwrap();
         let (inside, caller) = inside.split_once("}#[allow(unused_imports)]").unwrap();
         assert!(
@@ -464,7 +451,6 @@ mod tests {
         let texts = out.contains("#[diagnostic::on_unimplemented(");
         assert_eq!(texts, cfg!(announce_diagnostic), "{}", out);
         if texts {
-            // Braces of the message are doubled: they are format strings.
             has(
                 &out,
                 &[
@@ -481,7 +467,6 @@ mod tests {
 
     #[test]
     fn the_repeater_is_the_one_of_the_table() {
-        // Everything the check names is in the module of the table, wherever that is.
         let entry = entry_of("a::S", quote! { pub struct S<T: Base>(pub T); });
         let table = entry.type_leak().unwrap().unwrap();
         let projection = Projection::new(syn::parse_quote!(crate::deep::__other), 7);
@@ -518,7 +503,6 @@ mod tests {
                 "announce_repeater::__AnnounceProbe::<7u64>",
             ],
         );
-        // Part of the errors: only those.
         let one = squash(entry.same_context_check(&errors[..1]).unwrap());
         assert_eq!(one.matches("const_:()={").count(), 1, "{}", one);
         // A `&ReferrerError` is the slice, as a callback passes it.

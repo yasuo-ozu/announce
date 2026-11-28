@@ -44,10 +44,8 @@ use syn::Result;
 ///     .into()
 /// }
 /// #
-/// # // `a::Get!` is there: `generate` runs.
 /// # let out = my_callback(syn::parse_quote! { [cb!] a::Get! => [] { trait Get {} } });
 /// # assert_eq!(out.to_string(), "const COUNT : usize = 1usize ;");
-/// # // It is missing: the callback fetches it and is called again.
 /// # let out = my_callback(syn::parse_quote! { [cb!] }).to_string();
 /// # assert!(out.starts_with("a :: Get !") && out.contains("cb !"), "{}", out);
 /// ```

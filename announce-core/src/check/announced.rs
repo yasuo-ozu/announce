@@ -36,7 +36,6 @@ mod tests {
         assert!(out.contains("::announce::Announce"), "{}", out);
         assert!(out.contains("?::core::marker::Sized"), "{}", out);
         assert!(out.starts_with("const_:()="), "{}", out);
-        // `check_trait` is `check_type` of the `dyn` type.
         let direct = s(check_type(
             &syn::parse_quote!(::announce),
             &syn::parse_quote!(dyn my::Tr),

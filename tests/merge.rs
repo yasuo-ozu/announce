@@ -123,7 +123,6 @@ fn attributes_below_a_derive_of_another_trait() {
     is_announce::<merge::AttrBelowDerive>();
     is_announce::<merge::AttrBelowDeriveAlone>();
     is_announce::<merge::AttrBelowDeriveAmongOthers>();
-    // The derives ran.
     let _ = format!("{:?}", merge::AttrBelowDerive(1));
     let _ = merge::AttrBelowDeriveAmongOthers(1).clone() == merge::AttrBelowDeriveAmongOthers(1);
 }

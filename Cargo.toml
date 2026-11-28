@@ -17,12 +17,12 @@ autotests = false
 
 [features]
 # On by default. It gives `announce::format`, `announce::check`, `announce::transform`,
-# `announce::machinery` and `announce::type_leak`, which are built on proc-macro2 and syn and so need the
-# standard library. A `#![no_std]` crate (or one built for a target without std)
-# that only defines items with `#[announce]` turns it off
-# with `default-features = false`: the generated code needs only `announce::Announce`
-# and the hidden `announce::__private`. The names `announce-core` and `type-leak`
-# are the features that cargo 1.57 makes of the optional dependencies (no `dep:`).
+# `announce::machinery` and `announce::type_leak`, which are built on proc-macro2 and syn and
+# so need the standard library. A `#![no_std]` crate (or one built for a target without std)
+# that only defines items with `#[announce]` turns it off with `default-features = false`: the
+# generated code needs only `announce::Announce` and the hidden `announce::__private`. The
+# names `announce-core` and `type-leak` are the features that cargo 1.57 makes of the optional
+# dependencies (no `dep:`).
 default = ["proc-macro-api"]
 proc-macro-api = ["announce-core", "type-leak"]
 
@@ -33,14 +33,9 @@ rustdoc-args = ["--cfg", "docsrs"]
 
 [dependencies]
 announce-macros = { path = "announce-macros", version = "=0.2.0" }
-# Re-exported as `announce::machinery` (the generation code behind `#[announce]`
-# callable from other proc-macro crates) and as
-# `announce::format`, `announce::check` and `announce::transform` (the helpers
-# for callbacks, checks and transformers, and the wire format). Optional:
-# `announce-macros` depends on it anyway, but only for the host.
+# Optional: `announce-macros` depends on it anyway, but only for the host.
 announce-core = { path = "announce-core", version = "=0.2.0", optional = true }
-# Re-exported as `announce::type_leak`. Optional, like announce-core. The same
-# version as announce-core's, so both are one crate in the graph.
+# The same version as announce-core's, so both are one crate in the graph.
 type-leak = { version = "0.10.0", optional = true }
 
 [dev-dependencies]
@@ -50,8 +45,7 @@ syn = { version = "2.0.25", features = ["full", "extra-traits", "visit", "visit-
 template-quote = "0.4"
 
 [workspace]
-# The root package `announce` is a member implicitly. `tests` is the package
-# `announce-tests`: the cross-crate and UI tests, as `#[subcrate]` modules.
+# The root package `announce` is a member implicitly.
 members = [
     "announce-core",
     "announce-macros",

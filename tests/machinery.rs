@@ -23,7 +23,6 @@ pub mod user_defs {
         pub kept: i32,
     }
 
-    // Options are passed through.
     #[tracked(macro_name = NamedAnnounce, meta = test_lib::info(1))]
     pub struct Named {
         pub a: u8,
@@ -74,9 +73,7 @@ pub mod user_defs {
 
     // `tracked` calls `announce::machinery::announce`, which does what `#[announce]` does:
     // the item comes back with the runner, which holds the options, as its last attribute.
-    // The other announcement expands next and merges its options into the runner. This crate
-    // has no `announce` dependency, so the attribute names the library's re-export and the
-    // crate in `announce = ..`.
+    // The other announcement expands next and merges its options into the runner.
     #[tracked(meta = test_lib::tracked)]
     #[machinery_lib::announce::announce(announce = ::machinery_lib::announce, meta = test_lib::attr)]
     pub struct MergedBelow {
@@ -127,7 +124,6 @@ fn the_rewritten_item_is_announced() {
     let out = norm(point::OUT);
     assert!(out.contains("pubstructPoint"), "{}", out);
     assert!(out.contains("pubtracked:bool"), "{}", out);
-    // `cfg` is evaluated at the definition.
     assert!(out.contains("pubkept:i32"), "{}", out);
     assert!(!out.contains("gone"), "{}", out);
     assert!(!out.contains("#[cfg"), "{}", out);
@@ -168,7 +164,6 @@ fn the_announce_impl_resolves_through_the_facade() {
     assert_announced::<lib::Left>();
     assert_announced::<lib::Right>();
     assert_announced::<lib::PlainStruct>();
-    // The item is emitted as written (and rewritten) by the macro.
     let p = lib::Point {
         x: 1,
         kept: 2,
@@ -212,7 +207,6 @@ fn checks_that_own_attributes_work_through_the_machinery() {
     assert_eq!(rows.len(), 2);
     for (row, name) in rows.iter().zip(["Owned", "OwnedPlain"]) {
         assert_eq!(row.2, format!("struct {}", name), "{:?}", row);
-        // The check, and the names it owns.
         assert_eq!(
             norm(row.1),
             "::machinery_lib::owner,attrs(field_attr)",

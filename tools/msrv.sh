@@ -56,10 +56,9 @@ run 1.59.0 test --workspace
 run 1.78.0 test -p announce -p announce-core
 
 # The doctests only see that a failing check fails. On 1.78 it must also say why
-# (`on_unimplemented`) and must not trip over `do_not_recommend`, which 1.78 does not know. A
-# proc macro of a small workspace makes the checks (`Entry::same_context_check`): `texts-pass`
-# has a call that passes (in the module of the item, and in a function body of it), and builds
-# on 1.59 (the repeater) and on 1.78; `texts-fail` a call that fails.
+# (`on_unimplemented`) and must not trip over `do_not_recommend`, which 1.78 does not know.
+# `texts-pass` has a call that passes (in the module of the item, and in a function body of it);
+# `texts-fail` has a call that fails.
 mkdir texts texts/macros texts/pass texts/fail texts/pm
 mkdir texts/macros/src texts/pass/src texts/fail/src texts/pm/src
 # The workspace's lock file, so that the crates get the same versions (unicode-width).

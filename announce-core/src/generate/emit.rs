@@ -143,9 +143,6 @@ fn marker_impl(item: &Item, opts: &Options) -> TokenStream {
                 }
             }
             let (ig, tg, wc) = generics.split_for_impl();
-            // `deprecated`: the impl names the item, and is no use of it that the author wrote.
-            // `single_use_lifetimes` (allow by default): the lifetimes of the item are
-            // used once in the impl, as they are copied from it.
             quote! {
                 #[allow(deprecated, single_use_lifetimes)]
                 impl #ig #announce::Announce for #ident #tg #wc {}
@@ -168,13 +165,8 @@ fn marker_impl(item: &Item, opts: &Options) -> TokenStream {
 /// (`REPEATER::__AnnounceModule<HASH>`). `REPEATER` is the `repeater` of the item, which has the
 /// probe, the hash and `module_path!` (`define_repeater!`), so the marker needs no other path.
 ///
-/// The check of `Entry::same_context_check` calls the method on that probe. It finds this trait
-/// where the trait is in scope, which is this module, its function bodies and the submodules that
-/// `use super::*`; elsewhere only the fallback of the check is found. Where the trait is found,
-/// the check compares the hash of the module where it expands with the answer: only the module
-/// of the item compares equal, and a submodule (also one with the trait in scope) does not.
-/// Emitted for an item whose table has errors of type-leak: parts that resolve in the item's
-/// module only.
+/// The check of `Entry::same_context_check` (see the `same_context` module) calls the method on
+/// that probe. Emitted for an item whose table has errors of type-leak.
 fn here_marker(repeater: &Path, random: u64) -> TokenStream {
     let name = Ident::new(
         &format!("__AnnounceHere_{}", hex(random)),
@@ -214,8 +206,8 @@ pub(crate) fn real_item(prep: &Prepared, opts: &Options, owned: &OwnedAttrs) -> 
     }
 }
 
-/// What `generate` of the tests does, for a [`Prepared`] item. The steps are timed by `t`
-/// (the caller has ended the step of `prepare`).
+/// Emits everything for a [`Prepared`] item. The steps are timed by `t` (the caller has ended
+/// the step of `prepare`).
 pub(crate) fn emit(
     prep: &Prepared,
     opts: &Options,
@@ -267,15 +259,9 @@ pub(crate) fn emit(
     let marker = marker_impl(item, opts);
     t.step("marker");
 
-    // `repeater` is required when the item has types that do not resolve
-    // outside this crate. Without a `repeater` nothing is carried: a relative type, and every
-    // error of type-leak that a copy as written has, is an error here, all at once. With one, a type that has no impl is an
-    // error here, and the errors of type-leak are in the table, for the consumer; a table that
-    // has some also gets the marker that `Entry::same_context_check` looks for.
-    //
-    // Either way the definition gets the check that the primitive names that a callback copies
-    // as written are the primitives here (`Leaker::assertions()`), for every item that
-    // type-leak analyses.
+    // See `leak::table`: the table, or the errors at the definition. A table with errors of
+    // type-leak also gets the marker that `Entry::same_context_check` looks for, and every item
+    // that type-leak analyses gets the check of the primitive names (`Leaker::assertions()`).
     let outcome = crate::leak::table(item, opts, random)?;
     let assertions = outcome.assertions;
     let (leak_impls, leak_meta) = (outcome.impls, outcome.meta);
@@ -462,7 +448,6 @@ mod tests {
             generate(syn::parse2(item).unwrap(), &opts, 3, &OwnedAttrs::new())
         };
         let local = || quote! { pub struct S { pub a: Local } };
-        // One error for all the types that need a repeater, with what the definer can do.
         let item = quote! { pub struct S { pub a: Local, pub b: Other } };
         let errors: Vec<String> = attempt("", item)
             .err()
@@ -529,7 +514,6 @@ mod tests {
                 out
             );
         }
-        // A repeater on a type alias stays an error.
         assert!(attempt("repeater = crate::__repeater", quote! { pub type A = u8; }).is_err());
     }
 
@@ -805,7 +789,6 @@ mod tests {
         );
         let out = squash(marker_impl(&prep.item, &opts));
         assert!(out.ends_with("forS<'a,T,N>{}"), "{}", out);
-        // The attributes of the parameters are gone; the impl has its own.
         assert_eq!(
             out,
             "#[allow(deprecated,single_use_lifetimes)]impl<'a,T,constN:usize>::announce::AnnounceforS<'a,T,N>{}"
@@ -814,8 +797,6 @@ mod tests {
 
     #[test]
     fn the_announce_impls_allow_what_they_name_and_copy() {
-        // The impl names the item, which may be `#[deprecated]`, and copies its lifetimes, which
-        // the allow-by-default `single_use_lifetimes` flags when each is used once.
         let opts: Options = syn::parse_quote!(announce = ::l::announce);
         for (item, want) in [
             (
@@ -841,9 +822,8 @@ mod tests {
         }
     }
 
-    /// The test of the version before the item was parsed once: tokens of the
-    /// pieces of the signature (`mentions`), which `trait_is_simple_dyn` replaces
-    /// by a walk of the tree.
+    /// The reference for `trait_is_simple_dyn`: it looks at the tokens of the pieces of the
+    /// signature (`mentions`), where `trait_is_simple_dyn` walks the tree.
     fn reference_simple_dyn(t: &syn::ItemTrait) -> bool {
         fn mentions(ts: TokenStream, word: &str) -> bool {
             ts.into_iter().any(|tt| match tt {

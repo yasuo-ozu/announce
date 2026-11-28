@@ -5,22 +5,6 @@
 //! This is the part around it: the state that travels in `{ STATE }` and what
 //! `finish` does with it.
 //!
-//! The list in the query is headed by the macro that is called, so `finish!`
-//! always receives `[ finish! ]`:
-//!
-//! ```text
-//! a::check! { @announce_format "2" @__announce_attrs [ a::check!, b::check!, ANNOUNCE::__private::finish! ] { STATE } }
-//! b::check! { @announce_format "2" @__announce_attrs [ b::check!, ANNOUNCE::__private::finish! ] { STATE attrs(..) } }
-//! ANNOUNCE::__private::finish! { @announce_format "2" @__announce_attrs [ ANNOUNCE::__private::finish! ] { STATE attrs(..) } }
-//! ```
-//!
-//! Every call starts with the format prefix `@announce_format "2"`, as all calls of
-//! announce do (see [`crate::format::Input`]). The checks are user macros, so the
-//! query is written with the prefix, and a check that forwards it writes the prefix
-//! again. `finish!` is ours: it reads the query with or without the prefix, since a
-//! check written by hand may forward it without, and reports another version as one
-//! error that names both versions.
-//!
 //! ```text
 //! STATE := '[' RANDOM 'u64' ';' 'attr' '(' OPTIONS ')' '{' ITEM '}' ']'  ('attrs' '(' IDENT,* ')')*
 //! ```
@@ -36,7 +20,6 @@ use syn::parse::{Parse, ParseStream};
 use syn::{Result, Token};
 use template_quote::quote;
 
-/// The word that tags the state of the query that `#[announce]` starts.
 const TAG: &str = "attr";
 
 const STATE_ERROR: &str = "announce: the state of the attribute query was changed by a check. \
@@ -60,7 +43,6 @@ pub(crate) fn query(
     let lit = syn::LitInt::new(&format!("{}u64", random), Span::call_site());
     let tag = Ident::new(TAG, Span::call_site());
     let paths: Vec<&syn::Path> = ask.iter().map(|c| &c.path).collect();
-    // `ask` is not empty: with nothing to ask there is no query (`try_announce`).
     let first = paths.first().expect("a query needs a check");
     let format = crate::format::format_prefix();
     quote! {
@@ -286,14 +268,12 @@ mod tests {
         let item = "struct S;";
         let attr = "a::check";
         let err = |ts: TokenStream| try_finish(ts).err().unwrap().to_string();
-        // A name that rustc uses.
         let e = err(finish_input(attr, item, "attrs(doc)"));
         assert!(
             e.contains("`doc` cannot be an owned attribute name"),
             "{}",
             e
         );
-        // A check that changed the state.
         let e = err(finish_input(attr, item, "other(x)"));
         assert!(e.contains("was changed by a check"), "{}", e);
         let e = err(finish_input(attr, item, "attrs[x]"));
@@ -316,12 +296,10 @@ mod tests {
             "@__announce_attrs [ #[derive(A)] ] { [7u64; attr (a) { struct S; }] }",
         ));
         assert!(e.contains("elements left in its list"), "{}", e);
-        // The list `[ finish! ]`, whatever the path of the macro, is the end.
         try_finish(ts(
             "@__announce_attrs [ x::y! ] { [7u64; attr () { struct S; }] }",
         ))
         .unwrap();
-        // Called by hand.
         let e = err(ts("struct S;"));
         assert!(e.contains("cannot be called by hand"), "{}", e);
         // The item is parsed again, with its error.
@@ -340,8 +318,7 @@ mod tests {
         let with = norm(&finish(state("@announce_format \"2\"")));
         assert!(without.contains("Capture"), "{}", without);
         assert_eq!(without, with);
-        // Another version is one error that names both versions; it is not the
-        // error of a call by hand.
+        // Another version is one error that names both versions, not the error of a call by hand.
         let e = try_finish(state("@announce_format \"1\""))
             .err()
             .unwrap()
@@ -352,7 +329,6 @@ mod tests {
             "{}",
             e
         );
-        // `finish` turns it into a `compile_error!`.
         let out = norm(&finish(state("@announce_format \"1\"")));
         assert!(
             out.starts_with("::core::compile_error!") && out.contains("incompatiblewireformat"),

@@ -3,9 +3,7 @@
 //! attributes they have (also ones that are called `announce`), and the META holds the
 //! entries of all the announcements of the item.
 
-// The `Announce` of the `announce` that `defs` links. Under `cargo check` and clippy the
-// subcrates and this file link different builds of `announce`, so `announce::Announce`
-// would be another trait there.
+// The `Announce` of the `announce` that `defs` links (see `merge.rs`).
 use announce_tests::defs::announce::Announce;
 use announce_tests::defs::paths;
 use announce_tests::derive::summary;
@@ -148,7 +146,6 @@ fn a_renamed_import_is_an_announcement() {
     let rows = rows_foreign::ALL;
     assert_eq!(meta(rows, "Twice"), "paths::b");
     is_announce::<paths::renamed::Twice>();
-    // The three are merged in the order they expand.
     let m = meta(rows, "Thrice");
     assert!(
         m.contains("paths::a") && m.contains("paths::b") && m.contains("paths::c"),
@@ -166,14 +163,12 @@ fn a_renamed_import_is_an_announcement() {
 fn derives_of_other_traits_in_every_order() {
     let rows = rows_derives::ALL;
     assert_eq!(rows.len(), 9);
-    // The attribute is above the derive.
     assert_eq!(meta(rows, "AttrAbove"), "paths::a");
     assert_eq!(meta(rows, "AttrAboveBare"), "paths::a,paths::b");
     assert_eq!(
         meta(rows, "AttrAboveTwoBare"),
         "paths::a,paths::b1,paths::b2"
     );
-    // The derive is above the attribute.
     assert_eq!(meta(rows, "DeriveAbove"), "paths::a");
     assert_eq!(meta(rows, "DeriveAboveBare"), "paths::b,paths::a");
     // Two attributes and a derive: the announcements are merged in the order they
@@ -191,7 +186,6 @@ fn derives_of_other_traits_in_every_order() {
     is_announce::<paths::derives::TwoAttrsBelow>();
     is_announce::<paths::derives::DeriveBetween>();
     is_announce::<paths::derives::OtherDerives>();
-    // The other derives ran.
     let _ = format!("{:?}", paths::derives::OtherDerives(1).clone());
 }
 

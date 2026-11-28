@@ -23,8 +23,7 @@ pub enum Cont {
         /// The whole attribute as written: `#[derive(path)]` or `#[attr(..)]`.
         attr: Attribute,
         /// The name of the dummy enum, or `None` if written without one.
-        /// [`ContList::invoke`] then gives a random name, and a trampoline uses
-        /// its own fallback name.
+        /// [`ContList::invoke`] then gives a random name.
         name: Option<Ident>,
     },
 }
@@ -110,8 +109,6 @@ impl Parse for Cont {
 }
 
 impl Cont {
-    /// The comparison key: the tokens without the dummy name of an attribute
-    /// continuation.
     fn eq_key(&self) -> String {
         match self {
             Cont::Bang(_) => self.to_token_stream().to_string(),
@@ -319,7 +316,6 @@ mod tests {
         let bang_generic = Cont::Bang(syn::parse_quote!(p::D<T>));
         assert_eq!(bang, bang_generic);
         assert_eq!(hash_of(&bang), hash_of(&bang_generic));
-        // Different continuations differ, and a derive is not the bang of the same path.
         let other: Cont = syn::parse_quote!(
             #[derive(p::E)]
             N1
@@ -371,7 +367,6 @@ mod tests {
         assert!(out.starts_with("compile_error!{"), "{}", out);
         assert!(out.contains("cannotbeusedwith`(expr)`"), "{}", out);
         assert!(!out.contains("__AnnouncePayload"), "{}", out);
-        // The same with `expr` leading other options.
         let opts = template_quote::quote!(expr, type_leak);
         let out = s(list.invoke_with_options(Some(&opts), TokenStream::new()));
         assert!(out.contains("cannotbeusedwith`(expr)`"), "{}", out);
@@ -379,7 +374,6 @@ mod tests {
 
     #[test]
     fn only_a_leading_expr_selects_expression_position() {
-        // The rule of the trampolines, shared.
         let yes = |ts: TokenStream| is_expression_position(&ts);
         assert!(yes(template_quote::quote!(expr)));
         assert!(yes(template_quote::quote!(expr, type_leak)));
@@ -404,7 +398,6 @@ mod tests {
         let opts = template_quote::quote!(__announce_fetched(expr));
         let out = s(list.invoke_with_options(Some(&opts), template_quote::quote!(body)));
         assert!(out.contains("__AnnouncePayload"), "{}", out);
-        // A bang head forwards the group as it is, whatever it holds.
         let bang: ContList = [Cont::bang(syn::parse_quote!(p::cb))].into_iter().collect();
         let opts = template_quote::quote!(type_leak, expr);
         let out = s(bang.invoke_with_options(Some(&opts), template_quote::quote!(body)));
@@ -459,7 +452,6 @@ mod tests {
         assert_eq!(names[2], "Fixed");
         assert!(names[0].starts_with("__AnnounceT_") && names[1].starts_with("__AnnounceT_"));
         assert_ne!(names[0], names[1]);
-        // `name_dummies` is idempotent.
         let before = s(&list);
         list.name_dummies();
         assert_eq!(s(&list), before);

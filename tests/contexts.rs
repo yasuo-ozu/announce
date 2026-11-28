@@ -1,6 +1,6 @@
-//! The repeater of type-leak 0.9 as a consumer sees it: each leaked type is
-//! rewritten with the generics of its own scope, and the re-emitted items use
-//! them from a module where the relative types are not in scope.
+//! The repeater as a consumer sees it: each leaked type is rewritten with the generics of its
+//! own scope, and the re-emitted items use them from a module where the relative types are not
+//! in scope.
 use announce_tests::defs::contexts::inner::{Flag, Local, G, GC, W};
 
 macro_rules! reemit {
@@ -54,7 +54,6 @@ fn const_generics_of_every_primitive_type() {
     };
     assert_eq!(c.local, Local(1));
     let _: W<7, true, 'x', -5> = c.w;
-    // A trait with a `bool` generic, and a method with a `char` one.
     use const_trait::ConstTrait as _;
     let _: Flag<true> = X.flag();
     let _: W<0, true, 'q', 1> = X.pick::<'q'>();

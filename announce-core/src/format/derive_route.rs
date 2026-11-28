@@ -39,12 +39,11 @@ pub(crate) fn payload(item: TokenStream) -> Option<TokenStream> {
 /// trampoline dummy, returns `target! { @announce_format "2" @__announce_self {
 /// target } @__announce_dollar { $ } payload }`. Otherwise returns `None`.
 ///
-/// `target` is the absolute path of the `#[announce(macro_name = ..)]` macro. Pick
-/// a path that is valid at the user's site. The prefixes are for the trampoline (see
-/// [the wire format](crate::format)). `@announce_format "2"` is the version of
-/// the format; the payload of the dummy starts with it, and it is moved to the front
-/// of the call. The trampoline needs its own path to call itself again, when it holds
-/// a large item once, and a real `$` to un-escape an item or a META that has `$` in it.
+/// `target` is the absolute path of the `#[announce(macro_name = ..)]` macro. Pick a path that is
+/// valid at the user's site. The prefixes are for the trampoline (see [the wire
+/// format](crate::format)): it needs its own path to call itself again, when it holds a large
+/// item once, and a real `$` to un-escape an item or a META that has `$` in it. The payload of
+/// the dummy starts with `@announce_format "2"`, which is moved to the front of the call.
 ///
 /// In a proc-macro crate this is a `#[proc_macro_derive(Parse)]` function. The example is run
 /// as a doctest, which cannot define a proc macro: it has no attribute, and `proc_macro`
@@ -63,25 +62,20 @@ pub(crate) fn payload(item: TokenStream) -> Option<TokenStream> {
 /// #   TokenStream::new()
 /// }
 /// #
-/// # // The dummy of a trampoline call goes to `::pars::ParseAnnounce!`, other items do not.
 /// # let dummy = ContList(vec![Cont::derive(syn::parse_quote!(Parse))]).invoke(TokenStream::new());
 /// # let out = derive_parse(dummy).to_string();
 /// # assert!(out.starts_with(":: pars :: ParseAnnounce !"), "{}", out);
 /// # assert!(derive_parse(syn::parse_quote! { struct S; }).is_empty());
 /// ```
 pub fn redirect(item: TokenStream, target: &Path) -> Option<TokenStream> {
-    // The payload starts with `@announce_format "VERSION"`, written by whoever
-    // made the dummy. A call starts with it, before the two prefixes below, and
-    // keeps the version it was made with, so that a trampoline of another version
-    // reports the mismatch. A payload without it (a hand-made dummy) gets the
+    // The payload starts with `@announce_format "VERSION"` from whoever made the dummy. The call
+    // starts with it, before the two prefixes below, and keeps that version, so that a
+    // trampoline of another version reports the mismatch. A hand-made dummy without it gets the
     // version of this crate.
     let (format, body) = split_format(payload(item)?);
     let format = format.unwrap_or_else(format_prefix);
-    // A trampoline whose payload or META contains `$` needs a real `$` from its
-    // caller (`@__announce_dollar { $ }`); the others ignore it. A trampoline
-    // that holds its item once calls itself again and needs its own path
-    // (`@__announce_self { path }`); the others ignore that too. The derive route cannot re-invoke the
-    // trampoline itself, so both prefixes are always added here.
+    // Both prefixes are always added (the derive route cannot re-invoke the trampoline to ask
+    // which it needs): a trampoline that does not need one ignores it.
     let dollar = proc_macro2::Punct::new('$', proc_macro2::Spacing::Alone);
     Some(quote! {
         #target ! { #format @__announce_self { #target } @__announce_dollar { #dollar } #body }
@@ -132,7 +126,6 @@ mod tests {
             out_s
         );
         assert!(out_s.ends_with("cb!]body}"), "{}", out_s);
-        // The prefix of the payload is moved to the front, not copied.
         assert_eq!(out_s.matches("@announce_format").count(), 1, "{}", out_s);
         // The `$` is a real punct, not a string.
         let has_dollar = out.into_iter().any(|tt| match tt {
@@ -143,7 +136,6 @@ mod tests {
             _ => false,
         });
         assert!(has_dollar);
-        // What `redirect` produces parses as an `Input` (the prefix is skipped).
         let input: Input = syn::parse2(
             match redirect(dummy, &syn::parse_quote!(::x::Y))
                 .unwrap()

@@ -1,5 +1,3 @@
-//! Helpers that the unit tests of several modules share.
-
 use proc_macro2::TokenStream;
 use template_quote::ToTokens;
 
@@ -36,8 +34,7 @@ pub(crate) fn derive_input(args: &str, body: &str) -> TokenStream {
     it.collect()
 }
 
-/// The sentinel of a struct `S` without generics (in the crate `::l::announce`), as
-/// printed: it stands after the item.
+/// The sentinel of a struct `S` without generics, as printed.
 pub(crate) const CHK: &str = "#[allow(deprecated)]const_:()={trait__AnnounceSentinel{}\
                    impl__AnnounceSentinelforSwhereS:::l::announce::Announce{}};";
 

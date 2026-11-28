@@ -229,7 +229,6 @@ impl OwnedAttrs {
         out
     }
 
-    /// From names written as text, for the unit tests of this crate.
     #[cfg(test)]
     pub(crate) fn from_strs(names: &[&str]) -> Self {
         Self::from_idents(
@@ -341,7 +340,6 @@ impl ToTokens for OwnedAttrs {
     }
 }
 
-/// The path that stands in for an attribute about to be removed.
 const MARK: &str = "__announce_removed_attribute";
 
 /// Removes every attribute of `item` for which `remove` returns true, at any depth
@@ -378,7 +376,6 @@ pub(crate) fn remove_attributes(
     Ok(true)
 }
 
-/// Removes the `#[MARK ..]` and `#![MARK ..]` attributes, at any depth.
 fn drop_marked_attributes(ts: TokenStream) -> TokenStream {
     use proc_macro2::{Delimiter, Group, TokenTree};
     let tts: Vec<TokenTree> = ts.into_iter().collect();
@@ -416,7 +413,6 @@ fn drop_marked_attributes(ts: TokenStream) -> TokenStream {
     out.into_iter().collect()
 }
 
-/// The attribute names of a META `attrs(..)` element, if it is one.
 pub(crate) fn owned_from_meta(meta: &Meta) -> Option<OwnedAttrs> {
     if !meta.path.is_ident(META_NAME) {
         return None;
@@ -424,7 +420,6 @@ pub(crate) fn owned_from_meta(meta: &Meta) -> Option<OwnedAttrs> {
     OwnedAttrs::parse_names(meta.args.clone().unwrap_or_default()).ok()
 }
 
-/// All the owned names that the META of an entry lists, merged.
 pub(crate) fn owned_from_metas(metas: &[Meta]) -> OwnedAttrs {
     let mut out = OwnedAttrs::new();
     let mut seen = HashSet::new();
@@ -558,7 +553,6 @@ mod tests {
             s(&it),
             "#[doc=\"docs\"]#[derive(Clone)]pubstructS{#[serde(rename=\"x\")]puba:u8,pubb:u8,}"
         );
-        // Nothing to strip: the item is not touched.
         assert!(!owned.strip(&mut it).unwrap());
         assert!(!OwnedAttrs::new().strip(&mut it).unwrap());
     }
@@ -568,10 +562,8 @@ mod tests {
         let mut item: syn::Item = syn::parse_quote! { #[a] struct S { #[b] x: u8 } };
         assert!(remove_attributes(&mut item, |a| a.path().is_ident("b")).unwrap());
         assert_eq!(s(&item), "#[a]structS{x:u8}");
-        // Nothing matches any more: the item is not touched, and the answer is `false`.
         assert!(!remove_attributes(&mut item, |a| a.path().is_ident("b")).unwrap());
         assert_eq!(s(&item), "#[a]structS{x:u8}");
-        // The outer attribute goes too, and the closure sees each attribute once.
         let mut seen = 0;
         assert!(remove_attributes(&mut item, |a| {
             seen += 1;
@@ -587,7 +579,6 @@ mod tests {
         let mut o = OwnedAttrs::new();
         assert!(o.is_empty());
         o.extend(vec![syn::parse_quote!(my_lib), syn::parse_quote!(other)]);
-        // A repeated name, also a raw one, is skipped.
         o.extend(vec![syn::parse_quote!(my_lib), syn::parse_quote!(r#other)]);
         assert_eq!(o.names().len(), 2);
         assert_eq!(s(&o), "attrs(my_lib,other)");
@@ -604,7 +595,6 @@ mod tests {
             syn::parse_quote!(r#a),
         ]);
         assert_eq!(s(&o), "attrs(b,a)");
-        // A raw identifier is its plain name, also the first time.
         let plain = Ident::new("type", Span::call_site());
         let raw = OwnedAttrs::from_idents([syn::parse_quote!(r#type), plain.clone()]);
         assert_eq!(s(&raw), "attrs(type)");

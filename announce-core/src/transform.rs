@@ -27,8 +27,8 @@ impl Input {
         self.entries.first()
     }
 
-    /// For a transformer: forwards to the next element with the newest entry
-    /// replaced by `entry`. Errors if there is no entry or no next element.
+    /// For a transformer: forwards to the next element with the newest entry replaced by
+    /// `entry`. Errors if there is no entry or no next element.
     pub(crate) fn forward_transformed(&self, entry: Entry) -> Result<TokenStream> {
         if self.entries.is_empty() {
             return Err(Error::new(
@@ -48,22 +48,21 @@ impl Input {
     }
 }
 
-/// Runs a transformer: the body of a `#[proc_macro]` that gets the newest entry,
-/// rewrites it and forwards to the next list element.
+/// Runs a transformer: the body of a `#[proc_macro]` that gets the newest entry, rewrites it and
+/// forwards to the next list element.
 ///
-/// - `input` is the input of the proc macro: the tokens that the trampoline before it
-///   sends, parsed as an [`Input`].
-/// - `f` is the transformer itself. It gets the newest [`Entry`] by value and returns
-///   the rewritten one, or a `syn::Error`.
+/// - `input` is the input of the proc macro: the tokens that the trampoline before it sends,
+///   parsed as an [`Input`].
+/// - `f` is the transformer itself. It gets the newest [`Entry`] by value and returns the
+///   rewritten one, or a `syn::Error`.
 ///
 /// The result forwards the input, with the newest entry replaced by the rewritten one, to the
 /// next element of the list ([`Input::forward`]). A `syn::Error` (the input does not parse,
-/// there is no entry, the transformer is the last element of the list, or `f` fails) becomes
-/// a `compile_error!`, so the result can be returned from the proc macro as it is.
+/// there is no entry, the transformer is the last element of the list, or `f` fails) becomes a
+/// `compile_error!`, so the result can be returned from the proc macro as it is.
 ///
-/// In a proc-macro crate this is a `#[proc_macro]` function. The example is run as a
-/// doctest, which cannot define a proc macro: it has no attribute, and `proc_macro`
-/// stands for `proc_macro2`.
+/// In a proc-macro crate this is a `#[proc_macro]` function. A doctest cannot define a proc
+/// macro, so the example has no attribute, and `proc_macro` stands for `proc_macro2`.
 ///
 /// ```
 /// # use announce_core as announce;
@@ -134,11 +133,10 @@ pub fn transformer(input: TokenStream, f: impl FnOnce(Entry) -> Result<Entry>) -
     run().unwrap_or_else(|e| e.to_compile_error())
 }
 
-/// Strips an item down to its signatures. This is what the
-/// [`signature_only!`] transformer does, and custom transformers can use it too.
-/// That macro lists the rules: function bodies are replaced with
-/// `{ ::core::unimplemented!() }`, except in a `const fn` and in a fn that returns
-/// `impl Trait`.
+/// Strips an item down to its signatures. This is what the [`signature_only!`] transformer does,
+/// and custom transformers can use it too. That macro lists the rules: function bodies are
+/// replaced with `{ ::core::unimplemented!() }`, except in a `const fn` and in a fn that
+/// returns `impl Trait`.
 ///
 /// [`signature_only!`]: https://docs.rs/announce/latest/announce/macro.signature_only.html
 pub fn signature_only(item: &mut Item) {
@@ -187,9 +185,8 @@ pub fn signature_only(item: &mut Item) {
     }
 }
 
-/// The entry point of the hidden macro `signature_only!`, in a module of its own: it is
-/// reachable at the crate root only, not as `transform::..`, which `announce::transform`
-/// re-exports.
+/// The entry point of the hidden macro `signature_only!`, in a module of its own: it is reachable
+/// at the crate root only, not as `transform::..`, which `announce::transform` re-exports.
 pub(crate) mod macro_entry {
     use super::{signature_only, transformer};
     use proc_macro2::TokenStream;
@@ -197,8 +194,7 @@ pub(crate) mod macro_entry {
 
     /// The body of `announce::signature_only!`, the transformer that strips the newest entry
     /// down to its signatures ([`signature_only()`](super::signature_only)). Not part of the
-    /// API: the `#[proc_macro]` of `announce-macros` calls it. An error comes back as a
-    /// `compile_error!` invocation.
+    /// API: the `#[proc_macro]` of `announce-macros` calls it.
     #[doc(hidden)]
     pub fn signature_only_macro(input: TokenStream) -> TokenStream {
         transformer(input, |mut entry| {
@@ -230,8 +226,6 @@ mod tests {
         let mut entry = input.newest().unwrap().clone();
         entry.meta.push(syn::parse_quote!(seen));
         let out = squash(input.forward_transformed(entry).unwrap());
-        // The next element is called, with the newest entry rewritten and the others, and the
-        // rest, as they were.
         assert!(out.starts_with("cb!{"), "{}", out);
         assert!(out.contains("b::T!=>[seen]{structT;}"), "{}", out);
         assert!(out.contains("a::S!=>[]{structS;}"), "{}", out);
@@ -240,15 +234,12 @@ mod tests {
 
     #[test]
     fn forward_transformed_needs_an_entry_and_a_next_element() {
-        // The entry to put in, from an input that has one.
         let last: Input = syn::parse_quote! { [t!] a::S! => [] { struct S; } REST };
         let entry = last.newest().unwrap().clone();
-        // An input without an entry: nothing to transform.
         let no_entry: Input = syn::parse_quote! { [t!, cb!] REST };
         assert!(no_entry.newest().is_none());
         let err = no_entry.forward_transformed(entry.clone()).unwrap_err();
         assert!(err.to_string().contains("must come after"), "{}", err);
-        // The transformer is the last element of the list: nothing to forward to.
         let err = last.forward_transformed(entry).unwrap_err();
         assert!(err.to_string().contains("cannot be the last"), "{}", err);
     }

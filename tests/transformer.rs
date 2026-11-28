@@ -106,9 +106,7 @@ fn norm(s: &str) -> String {
 
 mod transformed {
     use crate::transformers::public_fields;
-    // The caller chooses the transformer.
     ::definer::Partly! { [::definer::Partly!, public_fields!, capture!] }
-    // Without it the full definition arrives.
     pub mod untouched {
         ::definer::Partly! { [::definer::Partly!, capture!] }
     }
@@ -159,7 +157,6 @@ fn a_transformer_rewrites_the_entry_that_was_added_last() {
         "{}",
         out
     );
-    // `Plain` has no META, so `tag!` leaves it alone.
     assert!(out.contains("=>[]{pubstructPlain{puba:u8,}}"), "{}", out);
 }
 

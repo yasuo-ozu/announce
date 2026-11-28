@@ -1,12 +1,6 @@
-// Makes the mocks of announce-std for the compiling rustc.
-//
-// `std-traits.txt` has the signatures of the std traits, read from std's own source by
-// `tools/gen-std`. To refresh it, run
-// `cargo run --manifest-path tools/gen-std/Cargo.toml --target-dir target/gen-std`.
-// Each record and each item in it says from which rustc version it exists. This
-// script keeps what the compiling rustc has and writes `OUT_DIR/mocks.rs`, which
-// `src/lib.rs` includes. So the mocks need no `cfg` for a compiler version: a trait or a
-// method that the compiler does not have is not in the mock.
+// Makes the mocks of announce-std for the compiling rustc: it keeps the records and items of
+// `std-traits.txt` that the compiling rustc has (see the docs of `src/lib.rs`) and writes
+// `OUT_DIR/mocks.rs`. So the mocks need no `cfg` for a compiler version.
 //
 // The script reads the file with std only, and must build on Rust 1.57 (the MSRV): no
 // `syn`, no inline format arguments (`{x}`), no let-else.
@@ -202,7 +196,6 @@ pub fn generate(data: &str, minor: u32) -> String {
         minor
     );
     for module in modules {
-        // A module whose records all need std is cfg'd as a whole.
         let std_only = records.iter().filter(|r| r.module == module).all(|r| r.std);
         let _ = writeln!(
             out,
@@ -225,10 +218,7 @@ pub fn generate(data: &str, minor: u32) -> String {
             } else {
                 ""
             };
-            // The same, for the items that rustdoc shows.
             let doc_cfg = if r.std && !std_only { DOC_CFG_STD } else { "" };
-            // The trampoline gets a hidden name; the public name is the plain `use` below,
-            // which carries the docs (the mock item itself is hidden by announce).
             let tramp = format!("__announce_std_{}", r.name);
             out.push('\n');
             out.push_str(cfg);
@@ -303,8 +293,6 @@ pub fn generate(data: &str, minor: u32) -> String {
                 out.push_str(doc_cfg);
                 let _ = writeln!(out, "#[doc(no_inline)]\npub use {};", r.path);
             } else if minor < glob_since {
-                // The glob re-export of the real trait does not work yet: a blanket subtrait
-                // with the same name stands in for it in bounds.
                 let (t, i) = match (&r.fallback_trait, &r.fallback_impl) {
                     (Some(t), Some(i)) => (t, i),
                     _ => panic!("announce-std: std-traits.txt: {} has no fallback", r.name),

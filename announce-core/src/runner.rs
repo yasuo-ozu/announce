@@ -1,11 +1,11 @@
 //! Several announcements of one item: the runner.
 //!
-//! Downstream attribute macros emit `#[announce(..)]` on the items they produce. When
-//! two announcements apply to one item they must make one trampoline and one `Announce`
-//! impl, not two (the second would be E0252 and E0119). So the announcements are merged,
-//! and **one** attribute makes the trampoline: the *runner*, which stands last among the
-//! attributes of the item, and so expands after everything that is above it (rustc
-//! expands the attributes of an item from the top).
+//! Downstream attribute macros emit `#[announce(..)]` on the items they produce. When two
+//! announcements apply to one item they must make one trampoline and one `Announce` impl, not
+//! two (the second would be E0252 and E0119). So the announcements are merged, and **one**
+//! attribute makes the trampoline: the *runner*, which stands last among the attributes of the
+//! item, and so expands after everything that is above it (rustc expands the attributes of an
+//! item from the top).
 //!
 //! # The runner
 //!
@@ -17,71 +17,66 @@
 //! )]
 //! ```
 //!
-//! It is an attribute macro of the `announce` crate that nobody writes. It is found by the
-//! last segment of its path, [`RUNNER`], and by nothing else (never by the path
-//! `announce`). Its arguments are:
+//! It is an attribute macro of the `announce` crate that nobody writes. It is found by the last
+//! segment of its path, [`RUNNER`], and by nothing else (never by the path `announce`). Its
+//! arguments are:
 //!
-//! - `__announce_format_version = "2"`: the version of this encoding, [`RUNNER_FORMAT`].
-//!   **Bump it whenever the encoding of the arguments changes.** It is read before
-//!   anything else, without parsing the rest (the other entries may be in the encoding of
-//!   another version), by looking at the entries between the top-level commas. Several
-//!   entries are allowed, and so are several runners on the item (two versions of
-//!   `announce`, at two crate paths, can both announce one item). If all the versions
-//!   that are found are the current one, the runners are merged into one, the last one
-//!   is the target, and there is exactly one entry in the result. Otherwise it is one
-//!   compile error, with the item, which lists every version found (in order, without
-//!   duplicates, with the crate path of each runner where they differ; a runner without
-//!   an entry is version `unknown`), says which version this `announce` expects, and tells
-//!   to use one version in every crate (`cargo tree -i announce`).
-//! - `__announce_sentinel = "impl"` or `"macro"`: the kind of the sentinel that the
-//!   announcement that put the runner on the item emitted next to it (see "The sentinel"
-//!   below). When runners or announcements are merged, `impl` wins, as it is the one that
-//!   the options can break. Left out when there is no sentinel.
-//! - `__announce_owned(a, b)`: the names of the attributes that the checks of the
-//!   announcements own: the answer of the query. Left out when there are none.
+//! - `__announce_format_version = "2"`: the version of this encoding, [`RUNNER_FORMAT`]. It is
+//!   read before anything else, without parsing the rest (the other entries may be in the
+//!   encoding of another version), by looking at the entries between the top-level commas.
+//!   Several entries are allowed, and so are several runners on the item (two versions of
+//!   `announce`, at two crate paths, can both announce one item). If all the versions that are
+//!   found are the current one, the runners are merged into one, the last one is the target, and
+//!   there is exactly one entry in the result. Otherwise it is one compile error, with the item,
+//!   which lists every version found (in order, without duplicates, with the crate path of each
+//!   runner where they differ; a runner without an entry is version `unknown`), says which
+//!   version this `announce` expects, and tells to use one version in every crate
+//!   (`cargo tree -i announce`).
+//! - `__announce_sentinel = "impl"` or `"macro"`: the kind of the sentinel that the announcement
+//!   that put the runner on the item emitted next to it (see "The sentinel" below). Left out when
+//!   there is no sentinel.
+//! - `__announce_owned(a, b)`: the names of the attributes that the checks of the announcements
+//!   own: the answer of the query. Left out when there are none.
 //! - the rest are the options of `#[announce(..)]` as [`Options`] prints them.
 //!
 //! # Two version markers
 //!
-//! announce has two version markers. They version different things, and are bumped
-//! independently:
+//! announce has two version markers, bumped independently:
 //!
-//! - `__announce_format_version = "2"` ([`RUNNER_FORMAT`]) is an *entry of the arguments of
-//!   the runner*, an attribute macro. It versions the encoding of those arguments, and is
-//!   read by the runners of two versions of `announce` that meet on one item.
-//! - `@announce_format "2"` ([`crate::format::ANNOUNCE_FORMAT`]) is the *first tokens of a
-//!   chain call*: every macro call that announce makes to the next element of a chain (a
-//!   trampoline, a transformer, a callback, a check, the query of the checks, the sentinel
-//!   below). It versions the wire format of those calls, and is read by the macros that
-//!   receive them, also those of the users (see [`crate::format::Input`]).
+//! - `__announce_format_version = "2"` ([`RUNNER_FORMAT`]) is an entry of the arguments of the
+//!   runner, an attribute macro. It versions the encoding of those arguments, and is read by the
+//!   runners of two versions of `announce` that meet on one item.
+//! - `@announce_format "2"` ([`crate::format::ANNOUNCE_FORMAT`]) is the first tokens of a chain
+//!   call: every macro call that announce makes to the next element of a chain (a trampoline, a
+//!   transformer, a callback, a check, the query of the checks, the sentinel below). It versions
+//!   the wire format of those calls, and is read by the macros that receive them, also those of
+//!   the users (see [`crate::format::Input`]).
 //!
-//! The runner attribute is not a chain call, so it has no `@announce_format`; the chain
-//! calls are not attributes, so they have no `__announce_format_version`. A version error of
-//! the first lists the runners that were found on the item; one of the second names the
-//! version found in the call and the one that is read.
+//! The runner attribute is not a chain call, so it has no `@announce_format`; the chain calls are
+//! not attributes, so they have no `__announce_format_version`. A version error of the first
+//! lists the runners that were found on the item; one of the second names the version found in
+//! the call and the one that is read.
 //!
 //! # `#[announce(ARGS)]`
 //!
-//! 1. If it has checks, it asks them which attributes they own (the query; it runs once
-//!    for an announcement). See [`crate::check::finish`].
-//! 2. An item that has no other outer attribute that could expand has nothing to wait for:
-//!    the trampoline is generated at once, and no runner is put on the item. Documentation
-//!    (`///` is the attribute `doc`), `#[repr(..)]` and the like cannot expand (see
-//!    [`INERT`]: built-in attributes that a bare name cannot make a macro of), and nor can
-//!    the attributes that the checks of this announcement own, which are stripped. This is
-//!    the common case of a plain item, and it takes one expansion. A `#[derive(..)]`, a
-//!    `#[cfg_attr(..)]` (which can expand to a macro), any other attribute (a bare
-//!    `#[announce]` too: it may be the macro of another crate) or an attribute with a path
-//!    (`#[x::doc]`) makes the runner.
-//! 3. Otherwise the item comes back with the runner as its last attribute, or, if the
-//!    item has one (the versions are checked first), with the options merged into it
-//!    (the runner is the target: its entries come first; options that differ are one
-//!    error with the item). The announcement that puts the runner there also emits the
-//!    sentinel after the item. Nothing else is emitted yet. The attributes that the checks
-//!    own are moved to right after the runner, in their order, after those that are there
-//!    already: rustc rejects an attribute that nothing knows above an attribute macro that
-//!    has still to expand (`cannot find attribute`), and the runner is below everything
-//!    else.
+//! 1. If it has checks, it asks them which attributes they own (the query; it runs once for an
+//!    announcement). See [`crate::check::finish`].
+//! 2. An item that has no other outer attribute that could expand has nothing to wait for: the
+//!    trampoline is generated at once, and no runner is put on the item. Documentation (`///` is
+//!    the attribute `doc`), `#[repr(..)]` and the like cannot expand (see [`INERT`]: built-in
+//!    attributes that a bare name cannot make a macro of), and nor can the attributes that the
+//!    checks of this announcement own, which are stripped. This is the common case of a plain
+//!    item, and it takes one expansion. A `#[derive(..)]`, a `#[cfg_attr(..)]` (which can expand
+//!    to a macro), any other attribute (a bare `#[announce]` too: it may be the macro of another
+//!    crate) or an attribute with a path (`#[x::doc]`) makes the runner.
+//! 3. Otherwise the item comes back with the runner as its last attribute, or, if the item has
+//!    one (the versions are checked first), with the options merged into it (the runner is the
+//!    target: its entries come first; options that differ are one error with the item). The
+//!    announcement that puts the runner there also emits the sentinel after the item. Nothing
+//!    else is emitted yet. The attributes that the checks own are moved to right after the
+//!    runner, in their order, after those that are there already: rustc rejects an attribute
+//!    that nothing knows above an attribute macro that has still to expand
+//!    (`cannot find attribute`), and the runner is below everything else.
 //!
 //! # Fragments of a `macro_rules!`
 //!
@@ -92,24 +87,23 @@
 //! given keeps its groups as long as it is passed on as a whole, but the runner takes the
 //! attributes out of the item and puts its own in, so it cannot just emit the tokens it read.
 //! It emits the call of a `macro_rules!` of the `announce` crate instead,
-//! `ANNOUNCE::__private::__announce_splice! { [ATTRIBUTES] ITEM }`, with the stream as it was given
-//! as `ITEM`: the macro takes the attributes off `ITEM` and puts `ATTRIBUTES` in front, and
+//! `ANNOUNCE::__private::__announce_splice! { [ATTRIBUTES] ITEM }`, with the stream as it was
+//! given as `ITEM`: the macro takes the attributes off `ITEM` and puts `ATTRIBUTES` in front, and
 //! a `macro_rules!` keeps the groups of what it matches as `tt`s. This is done only for an item
 //! that has such a group after its attributes and has all its attributes at the top level of the
-//! stream (the macros that expand on an item, `#[passthrough]` or the runner, get it so, also from
-//! a `$item` fragment); otherwise the tokens are emitted, as they always were. Every other place
-//! that emits the item (the item next to the capture dummy, the item with an error) puts the
-//! stream in as a whole, and the copies of the item that the callbacks get (the payload) have
-//! the group as parentheses where they matter and rustc does not report them: for a trait
-//! object, an `impl` type with several bounds and the operand of an operator (see `generate`).
-//! The query of the checks carries the item as tokens that the checks read and forward, which
-//! loses its groups. So `#[announce]` with checks first gives the item the same parentheses as
-//! the payload has (`generate::parenthesized`: for a trait object, an `impl` type with several
-//! bounds and an operand), whatever follows it among the attributes. The item that `finish` emits
-//! has them as real parentheses, and the runner or the trampoline is made from it as from any
-//! other item. A group that gets no parentheses is lost on the way, as it needs none (any other
-//! type, an expression that is not an operand), except one in the arguments of a macro call or of
-//! an attribute, which are tokens that nothing parses.
+//! stream (the macros that expand on an item, `#[passthrough]` or the runner, get it so, also
+//! from a `$item` fragment); otherwise the tokens are emitted. Every other place that emits the
+//! item (the item next to the capture dummy, the item with an error) puts the stream in as a
+//! whole, and the copies of the item that the callbacks get (the payload) have the group as
+//! parentheses where they matter and rustc does not report them: for a trait object, an `impl`
+//! type with several bounds and the operand of an operator (see `generate`). The query of the
+//! checks carries the item as tokens that the checks read and forward, which loses its groups.
+//! So `#[announce]` with checks first gives the item the same parentheses as the payload has
+//! (`generate::parenthesized`), whatever follows it among the attributes. The item that `finish`
+//! emits has them as real parentheses, and the runner or the trampoline is made from it as from
+//! any other item. A group that gets no parentheses is lost on the way, as it needs none (any
+//! other type, an expression that is not an operand), except one in the arguments of a macro
+//! call or of an attribute, which are tokens that nothing parses.
 //!
 //! # The sentinel
 //!
@@ -117,8 +111,8 @@
 //! rebuilds its input from the fields it parsed, say) drops the runner, and then nothing
 //! announces the item, with no error at the definition: the only one would be "cannot find
 //! macro `S`" at a call, somewhere else. So the announcement that **puts the runner** on the
-//! item (only that one: not an announcement that merges into a runner, and not an item that
-//! is announced at once, which has no runner to lose) also emits a *sentinel*, as an item (a
+//! item (only that one: not an announcement that merges into a runner, and not an item that is
+//! announced at once, which has no runner to lose) also emits a *sentinel*, as an item (a
 //! statement in a block) right after the item. It fails at the definition if the runner never
 //! ran, in one of two forms:
 //!
@@ -134,48 +128,47 @@
 //!   ```
 //!
 //!   (with `#[allow(deprecated)]`). If the runner is gone the error is that of `Announce`
-//!   (`on_unimplemented`), at the name of the item. The bound is in the `where` clause of
-//!   an impl: rustc checks it (a bound on a type without generic parameters that does not
-//!   hold is E0277), and it is not a use of `S` for the dead-code lint, as naming the type
-//!   in the body of a function would be: a private announced struct that nothing uses
-//!   still warns "struct `S` is never constructed" (not "field `0` is never read").
-//! - `macro`, for everything else (generic structs, traits, type aliases, inline modules,
-//!   `mock`, `emit_item = false`): a call of the trampoline,
-//!   `NAME! { @announce_format "2" @__announce_exists }`, where `NAME` is the `macro_name`,
-//!   else the name of the item, as a bare name (so it works in a block too). Like every call
-//!   that announce makes, it starts with the format prefix of the wire format (see "Two version
-//!   markers" above). The trampoline has an arm for it (the first
-//!   one, which expands to nothing, and takes the bare `NAME! { @__announce_exists }` as
-//!   well: see `generate`). If the runner is gone the error is "cannot find macro `NAME`",
-//!   at the name of the item (at `macro_name = NAME` if that is where the name is).
+//!   (`on_unimplemented`), at the name of the item. The bound is in the `where` clause of an
+//!   impl: rustc checks it (a bound on a type without generic parameters that does not hold is
+//!   E0277), and it is not a use of `S` for the dead-code lint, as naming the type in the body of
+//!   a function would be: a private announced struct that nothing uses still warns "struct `S` is
+//!   never constructed" (not "field `0` is never read").
+//! - `macro`, for everything else (generic structs, traits, type aliases, inline modules, `mock`,
+//!   `emit_item = false`): a call of the trampoline,
+//!   `NAME! { @announce_format "2" @__announce_exists }`, where `NAME` is the `macro_name`, else
+//!   the name of the item, as a bare name (so it works in a block too). The trampoline has an
+//!   arm for it (the first one, which expands to nothing, and takes the bare
+//!   `NAME! { @__announce_exists }` as well: see `generate`). If the runner is gone the error is
+//!   "cannot find macro `NAME`", at the name of the item (at `macro_name = NAME` if that is where
+//!   the name is).
 //!
-//! The sentinel carries the `#[cfg(..)]` attributes of the item, as the item and the
-//! trampoline go away together. An item with a `#[cfg_attr(..)]` that can make a `cfg`
-//! (its arguments mention `cfg`) gets no sentinel, as it could not tell if the item is there.
+//! The sentinel carries the `#[cfg(..)]` attributes of the item, as the item and the trampoline
+//! go away together. An item with a `#[cfg_attr(..)]` that can make a `cfg` (its arguments
+//! mention `cfg`) gets no sentinel, as it could not tell if the item is there.
 //!
-//! The runner records the kind in `__announce_sentinel`. A later announcement that merges
-//! options that take away what the `impl` sentinel relies on (`mock`, `emit_item = false`)
-//! is one error with the item, which says that they must be on the first announcement of the
-//! item (the type disappears with `emit_item = false`, and a mock has no impl). The item is
-//! kept with its runner, so nothing else follows.
+//! The runner records the kind in `__announce_sentinel`. A later announcement that merges options
+//! that take away what the `impl` sentinel relies on (`mock`, `emit_item = false`) is one error
+//! with the item, which says that they must be on the first announcement of the item (the type
+//! disappears with `emit_item = false`, and a mock has no impl). The item is kept with its
+//! runner, so nothing else follows.
 //!
 //! If generation fails (the capture derive reports a type error, say) it emits a stand-in for
-//! what the sentinel needs next to its error (`sentinel::sentinel_stub`: an impl, or a macro
-//! with the arm of the sentinel), so that the sentinel does not add an error about the same
-//! item; the dummy of the capture derive tells it the kind. The same is done by the runner
-//! when it reports a version error. Errors where the runner and the trampoline go away
-//! without a stand-in are followed by the error of the sentinel (the compile error of the
-//! first comes first, as the errors of macros are reported at expansion and the sentinel's
-//! at name resolution or type check): a runner whose arguments cannot be read, an item that
-//! a macro below the runner changed into another kind, and the versions error of an
-//! `announce` of another version that removes our runner.
+//! what the sentinel needs next to its error (`sentinel::sentinel_stub`: an impl, or a macro with
+//! the arm of the sentinel), so that the sentinel does not add an error about the same item; the
+//! dummy of the capture derive tells it the kind. The runner does the same when it reports a
+//! version error. Errors where the runner and the trampoline go away without a stand-in are
+//! followed by the error of the sentinel (the compile error of the first comes first, as the
+//! errors of macros are reported at expansion and the sentinel's at name resolution or type
+//! check): a runner whose arguments cannot be read, an item that a macro below the runner changed
+//! into another kind, and the versions error of an `announce` of another version that removes our
+//! runner.
 //!
 //! `mock = ..` and `emit_item = false` are options like the others: they are merged (`mock`: a
 //! value that is set wins over one that is not, two different values are the error; `emit_item`
 //! is `false` if any announcement says so, never an error), and the runner drops the item when
 //! the merged options say so. So the macros below such an announcement see the item, and expand
 //! on it, before the runner drops it: a derive that implements a trait for it fails loudly
-//! (`cannot find type`), where it was dropped with the item before.
+//! (`cannot find type`).
 //!
 //! For a `mock` that is an error at the derive, which comes first: an `#[announce]` that has
 //! `mock` (in its own options, or merged with those of the runner that is there) and sees a
@@ -190,35 +183,32 @@
 //! # The runner expands
 //!
 //! The runner is the last macro on the item. Every attribute macro that was above it has
-//! expanded, and every derive: the callbacks see the item after the other attribute
-//! macros, and without the derives that have run. It
+//! expanded, and every derive: the callbacks see the item after the other attribute macros, and
+//! without the derives that have run. It
 //!
-//! 1. checks the versions of its own arguments and of the other runners of the item. If
-//!    there are other runners (they have the same version), it merges itself into the last
-//!    one and goes away: that one expands next;
+//! 1. checks the versions of its own arguments and of the other runners of the item. If there are
+//!    other runners (they have the same version), it merges itself into the last one and goes
+//!    away: that one expands next;
 //! 2. reports an announcement that is still on the item. Everything above the runner has
 //!    expanded, so an attribute with a path that ends in `announce` (`::announce::announce`)
-//!    that is left was put there by a macro *below* the runner (by appending it to its
-//!    output, say): too late, it would make a second trampoline. It is an error, and the
-//!    attribute is removed (the options of a late announcement are not merged). A bare
-//!    `#[announce]` is not seen (it is an attribute macro like any other, of this crate
-//!    or of another), and nor is a renamed import (`#[ann]`): a late one of those makes a
-//!    second trampoline (E0252);
+//!    that is left was put there by a macro *below* the runner (by appending it to its output,
+//!    say): too late, it would make a second trampoline. It is an error, and the attribute is
+//!    removed (the options of a late announcement are not merged). A bare `#[announce]` is not
+//!    seen (it is an attribute macro like any other, of this crate or of another), and nor is a
+//!    renamed import (`#[ann]`): a late one of those makes a second trampoline (E0252);
 //! 3. generates the trampoline and the `Announce` impl, with the merged options
 //!    ([`crate::capture::capture_output`]): the item without the attributes that the checks own
-//!    (they stay in the payload; without the item at all, with `mock` or
-//!    `emit_item = false`) and the hidden capture derive, which sees the item with every
-//!    nested `#[cfg]` evaluated.
+//!    (they stay in the payload; without the item at all, with `mock` or `emit_item = false`) and
+//!    the hidden capture derive, which sees the item with every nested `#[cfg]` evaluated.
 //!
 //! # Termination
 //!
-//! Every expansion of `#[announce]` removes that attribute from the item, and either puts
-//! a runner on the item (once: the next ones find it and merge into it), or generates at
-//! once. The runner expands once (it never puts a runner
-//! on the item, only merges into the last of several, and generates at last), and the
-//! queries are chains of calls of the checks that hand over to the next element of a
-//! list that gets shorter and end in `finish`. So there is no endless run. Macros of
-//! others can still add announcements (each of them is one more `#[announce]`); they do
+//! Every expansion of `#[announce]` removes that attribute from the item, and either puts a
+//! runner on the item (once: the next ones find it and merge into it), or generates at once. The
+//! runner expands once (it never puts a runner on the item, only merges into the last of several,
+//! and generates at last), and the queries are chains of calls of the checks that hand over to
+//! the next element of a list that gets shorter and end in `finish`. So there is no endless run.
+//! Macros of others can still add announcements (each of them is one more `#[announce]`); they do
 //! so by their own expansions, which the argument does not cover.
 
 use crate::format::OwnedAttrs;
@@ -230,26 +220,20 @@ use proc_macro2::{Delimiter, Group, Ident, Span, TokenStream, TokenTree};
 use template_quote::{quote, ToTokens};
 
 /// The version of the encoding of the arguments of the runner. **Bump it whenever that
-/// encoding changes** (the entries, or the way the options inside are written), so that
-/// two versions of `announce` in one build refuse each other's runners with a clear error
-/// instead of misreading them.
+/// encoding changes** (the entries, or the way the options inside are written), so that two
+/// versions of `announce` in one build refuse each other's runners instead of misreading them.
 pub(crate) const RUNNER_FORMAT: &str = "2";
 
-/// The name of the runner, the last segment of its path.
 pub(crate) const RUNNER: &str = "__announce_runner";
 
-/// The name of the `macro_rules!` of the `announce` crate that [`assemble`] calls to put the
-/// attributes in front of an item that is not iterated: `ANNOUNCE::__private::__announce_splice!`.
+/// The `macro_rules!` of the `announce` crate that [`assemble`] calls:
+/// `ANNOUNCE::__private::__announce_splice!`.
 const SPLICE: &str = "__announce_splice";
 
-/// The entry of the arguments that holds the version.
 const VERSION_KEY: &str = "__announce_format_version";
 
-/// The entry of the arguments that holds the names that checks own.
 const OWNED_KEY: &str = "__announce_owned";
 
-/// The entry of the arguments that holds the kind of the sentinel (`"impl"` or `"macro"`),
-/// if the announcement that put the runner on the item emitted one.
 const SENTINEL_KEY: &str = "__announce_sentinel";
 
 fn conflict(c: &MergeConflict, item: &TokenStream) -> TokenStream {
@@ -258,7 +242,6 @@ fn conflict(c: &MergeConflict, item: &TokenStream) -> TokenStream {
 
 // ---- the arguments of the runner -------------------------------------------------
 
-/// `__announce_format_version = "lit"`: the text of the literal, without quotes.
 fn version_entry(entry: &[TokenTree]) -> Option<String> {
     string_entry(entry, VERSION_KEY)
 }
@@ -281,7 +264,6 @@ fn string_entry(entry: &[TokenTree], key: &str) -> Option<String> {
     }
 }
 
-/// The versions in the arguments of a runner, in order, without reading anything else.
 fn versions_in(args: &TokenStream) -> Vec<String> {
     split_commas(args.clone())
         .iter()
@@ -292,17 +274,13 @@ fn versions_in(args: &TokenStream) -> Vec<String> {
 /// The arguments of the runner, but the version.
 #[derive(Clone)]
 pub(crate) struct RunnerArgs {
-    /// The attribute names that the checks of the announcements own: the answer of the
-    /// query.
+    /// The attribute names that the checks own: the answer of the query.
     pub(crate) owned: OwnedAttrs,
-    /// The merged options.
     pub(crate) opts: Options,
-    /// The sentinel that was emitted next to the item, `None` if there is none.
     pub(crate) sentinel: Option<Sentinel>,
 }
 
 impl ToTokens for RunnerArgs {
-    /// The arguments as they are written, with the one version entry.
     fn to_tokens(&self, tokens: &mut TokenStream) {
         let key = Ident::new(VERSION_KEY, Span::call_site());
         let mut parts = vec![quote! { #key = #RUNNER_FORMAT }];
@@ -325,8 +303,7 @@ impl ToTokens for RunnerArgs {
 }
 
 impl RunnerArgs {
-    /// Reads the arguments, whose versions are all the current one (see [`version_error`]):
-    /// the version entries are dropped, the names are read, and the rest are options.
+    /// Reads the arguments, whose versions are all the current one (see [`version_error`]).
     pub(crate) fn read(args: TokenStream) -> syn::Result<RunnerArgs> {
         let mut owned = OwnedAttrs::new();
         let mut sentinel = None;
@@ -367,8 +344,7 @@ impl RunnerArgs {
         })
     }
 
-    /// Merges `folder` into this one (the target): the options, the names and the
-    /// sentinel.
+    /// Merges `folder` into this one (the target).
     fn merge(&mut self, folder: &RunnerArgs, name: &Ident) -> Result<(), MergeConflict> {
         self.opts = self.opts.merge(&folder.opts, name)?;
         self.owned.extend(folder.owned.names().iter().cloned());
@@ -376,8 +352,8 @@ impl RunnerArgs {
         Ok(())
     }
 
-    /// The error for merged options that remove what the sentinel relies on: the `Announce`
-    /// impl of the item (`mock` and `emit_item = false` have none).
+    /// The error for merged options that remove the `Announce` impl that the sentinel relies on
+    /// (`mock` and `emit_item = false` have none).
     fn check_sentinel(&self) -> Result<(), String> {
         if self.sentinel == Some(Sentinel::Impl)
             && (self.opts.mock.is_some() || !self.opts.emit_item)
@@ -405,14 +381,12 @@ fn is_runner(a: &OuterAttr) -> bool {
     a.segments.last().map_or(false, |s| s == RUNNER)
 }
 
-/// The indices of the runners among the outer attributes.
 fn runners_of(outer: &Outer) -> Vec<usize> {
     (0..outer.attrs.len())
         .filter(|&k| is_runner(&outer.attrs[k]))
         .collect()
 }
 
-/// A version found on a runner, and the path of the runner if it is known.
 struct Seen {
     version: String,
     path: Option<String>,
@@ -434,7 +408,6 @@ fn crate_path(a: &OuterAttr) -> String {
     }
 }
 
-/// What the runners at `at` say about their versions.
 fn seen_on(outer: &Outer, at: &[usize]) -> Vec<Seen> {
     let mut seen = Vec::new();
     for &k in at {
@@ -457,9 +430,8 @@ fn seen_on(outer: &Outer, at: &[usize]) -> Vec<Seen> {
     seen
 }
 
-/// The error for versions that are not all the current one, if they are not: it lists
-/// every version found, in order and once, with the crate paths of the runners that have
-/// it where the paths of the runners differ.
+/// The error for versions that are not all the current one: it lists every version found, in
+/// order and once, with the crate paths of the runners that have it where the paths differ.
 fn version_error(seen: &[Seen]) -> Option<String> {
     if seen.iter().all(|s| s.version == RUNNER_FORMAT) {
         return None;
@@ -509,8 +481,7 @@ fn version_error(seen: &[Seen]) -> Option<String> {
     ))
 }
 
-/// Merges the runners at `at` (the last one is the target; their versions are fine) and
-/// `last`'s own, if any, into one.
+/// Merges the runners at `at` (the last one is the target; their versions are fine) into one.
 fn merged_runners(
     outer: &Outer,
     at: &[usize],
@@ -561,22 +532,17 @@ fn owns(a: &OuterAttr, owned: &OwnedAttrs) -> bool {
 
 // ---- #[announce(..)] ------------------------------------------------------------------
 
-/// The built-in attributes that no macro can be: the shortcut of `can_expand_after` skips them.
+/// The built-in attributes that no macro can be: [`can_expand_after`] skips them.
 ///
-/// They are matched as a single segment without a leading `::`, and rustc makes a bare name of
-/// a built-in attribute ambiguous with any macro of that name that is in scope, so that
-/// no attribute macro can be one of these (and a path such as `x::doc` is not one). None
-/// of them expands to anything, none changes which attributes the item has, and none can
-/// be a derive helper that matters here:
-///
-/// - `doc` (`///` and `//!` are `doc`), `repr`, `must_use`, `deprecated`, `non_exhaustive`,
-///   `inline`, `cold`, `track_caller`, `no_mangle`, `automatically_derived` and `macro_use`
-///   describe the item to the compiler;
-/// - `allow`, `warn`, `deny`, `forbid` and `expect` set lint levels.
+/// They are matched as a single segment without a leading `::`: rustc makes a bare name of a
+/// built-in attribute ambiguous with any macro of that name that is in scope, so no attribute
+/// macro can be one of these (and a path such as `x::doc` is not one). None of them expands to
+/// anything, none changes which attributes the item has, and none can be a derive helper that
+/// matters here.
 ///
 /// Not in the list: `cfg` and `cfg_attr` (a `cfg_attr` can expand to a macro), `derive`, and
-/// every attribute that is not built in (the bare `announce` too: it can be a macro of
-/// another crate).
+/// every attribute that is not built in (the bare `announce` too: it can be a macro of another
+/// crate).
 const INERT: &[&str] = &[
     "doc",
     "repr",
@@ -596,10 +562,9 @@ const INERT: &[&str] = &[
     "macro_use",
 ];
 
-/// Whether something can still expand on the item after the announcement that is being
-/// made: an outer attribute that is neither [`INERT`] nor owned by the checks of the
-/// announcement (`owned`, which `#[announce]` strips). If not, the announcement is made at
-/// once, with no runner.
+/// Whether something can still expand on the item after the announcement: an outer attribute
+/// that is neither [`INERT`] nor owned by the checks of the announcement (`owned`, which
+/// `#[announce]` strips). If not, the announcement is made at once, with no runner.
 pub(crate) fn can_expand_after(item: &TokenStream, owned: &OwnedAttrs) -> bool {
     if !scan::starts_with_attr(item) {
         return false;
@@ -626,17 +591,11 @@ enum Run {
 /// attributes at `moved` right after it (after those attributes of `owned` that follow it
 /// already).
 ///
-/// The tokens that follow the attributes are those that [`scan::outer`] read. A group without
-/// delimiters among them (the fragment of a `macro_rules!` that made the item: `$t:ty` in
-/// `&'static $t`) acts like parentheses, and does not survive being read and emitted by a proc
-/// macro: rustc gives the parser a group that it skips, and `&'static dyn A + B` is an error.
-/// The stream that the macro was given keeps its groups when it is passed on as a whole, so if
-/// `announce` is `Some` (the path of the `announce` crate; `None` where the tokens are not
-/// emitted as items), the item has such a group, and its attributes are all at the top level
-/// of the stream ([`Outer::needs_splice`]), the result is
-/// `ANNOUNCE::__private::__announce_splice! { [ATTRIBUTES] ITEM }`: the macro takes the attributes
-/// off `ITEM`, which is the stream as it was given (`outer.original()`), and puts `ATTRIBUTES`
-/// (what is emitted otherwise) in front. Everything else is emitted as it always was.
+/// If `announce` is `Some` (the path of the `announce` crate; `None` where the tokens are not
+/// emitted as items) and the item needs it ([`Outer::needs_splice`]), the result is
+/// `ANNOUNCE::__private::__announce_splice! { [ATTRIBUTES] ITEM }` on the stream as it was given
+/// (`outer.original()`), with the attributes as they are otherwise emitted. See "Fragments of a
+/// `macro_rules!`" in the module docs.
 fn assemble(
     outer: &Outer,
     drop: &[usize],
@@ -650,7 +609,6 @@ fn assemble(
         [outer.tts[a.at].clone(), outer.tts[a.at + 1].clone()]
     };
     let gone = |k: usize| drop.contains(&k) || moved.contains(&k);
-    // The owned attributes that follow the runner already come first.
     let after = match &run {
         Run::Replace(at, _) => {
             let mut last = *at;
@@ -712,9 +670,8 @@ fn assemble(
     }
 }
 
-/// The `#[cfg(..)]` attributes of the item, which its sentinel has to have as well, or
-/// `None` if the item has a `#[cfg_attr(..)]` that can make a `cfg` of its own: the sentinel
-/// is left out then, as it could not tell whether the item is there.
+/// The `#[cfg(..)]` attributes of the item, which its sentinel has to have as well, or `None` if
+/// a `#[cfg_attr(..)]` can make a `cfg`: there is no sentinel then.
 fn sentinel_cfgs(outer: &Outer) -> Option<TokenStream> {
     let mut cfgs = TokenStream::new();
     for a in &outer.attrs {
@@ -731,13 +688,12 @@ fn sentinel_cfgs(outer: &Outer) -> Option<TokenStream> {
     Some(cfgs)
 }
 
-/// The message of the error for a `mock` that has a `#[derive]`.
 const MOCK_DERIVE: &str = "announce: a `mock` is not emitted, so it cannot have `#[derive]`: \
      the derive's impls would name an item that does not exist";
 
 /// The attributes of the item that derive (or may: a `cfg_attr`), if the options have `mock`:
-/// the derive expands before the runner drops the item, and its impls name an item that is
-/// not there. Nothing, for an item that is emitted.
+/// the derive expands before the runner drops the item, and its impls name an item that is not
+/// there.
 fn mock_derives(outer: &Outer, mock: bool) -> Vec<usize> {
     if mock {
         outer.derives()
@@ -746,8 +702,7 @@ fn mock_derives(outer: &Outer, mock: bool) -> Vec<usize> {
     }
 }
 
-/// The error for the attributes of the item at `at` ([`mock_derives`]), one at each of
-/// them. Empty if there are none.
+/// One error at each of the attributes at `at` ([`mock_derives`]).
 fn mock_derive_errors(outer: &Outer, at: &[usize]) -> TokenStream {
     let mut error: Option<syn::Error> = None;
     for &k in at {
@@ -762,11 +717,10 @@ fn mock_derive_errors(outer: &Outer, at: &[usize]) -> TokenStream {
     error.map_or_else(TokenStream::new, |e| e.to_compile_error())
 }
 
-/// An `#[announce]` that is emitted and has attributes of the item to wait for, with the
-/// checks answered (`owned`: what they own; empty without checks): the item with the
-/// runner and the sentinel after it, or with the options merged into the runner that is
-/// there (no sentinel then: the announcement that put the runner there emitted it). See the
-/// module docs.
+/// An `#[announce]` that has attributes of the item to wait for, with the checks answered
+/// (`owned`: what they own; empty without checks): the item with the runner and the sentinel
+/// after it, or with the options merged into the runner that is there (no sentinel then: the
+/// announcement that put the runner there emitted it). See the module docs.
 pub(crate) fn announce(
     opts: &Options,
     head: &scan::Head,
@@ -776,7 +730,7 @@ pub(crate) fn announce(
     let name = &head.ident;
     let outer = scan::outer(&item);
     let runners = runners_of(&outer);
-    // The attributes that the checks own, above the runner: below it.
+    // The attributes that the checks own, above the runner, move below it.
     let above = runners.last().copied().unwrap_or(outer.attrs.len());
     let moved: Vec<usize> = (0..above)
         .filter(|&k| !runners.contains(&k) && owns(&outer.attrs[k], owned))
@@ -808,7 +762,6 @@ pub(crate) fn announce(
         }
         return out;
     }
-    // The versions first, then the rest is read.
     if let Some(message) = version_error(&seen_on(&outer, &runners)) {
         // No runner is left, so they do not report the same error again.
         return error_with_item(
@@ -851,7 +804,6 @@ pub(crate) fn announce(
 
 // ---- the runner expands ---------------------------------------------------------------
 
-/// The message of the error for an announcement below the runner.
 const LATE: &str = "announce: this item has an `#[announce]` that expands after its \
      announcements were run, so it makes a second trampoline: a macro of the item has put it \
      below the other attributes of its output (for example by appending it to the attributes \
@@ -867,12 +819,11 @@ fn is_late(a: &OuterAttr) -> bool {
     }
 }
 
-/// What the runner expands to: `args` are its arguments, `item` the item without it.
-/// See the module docs.
+/// What the runner expands to: `args` are its arguments, `item` the item without it. See the
+/// module docs.
 pub(crate) fn run(args: TokenStream, item: TokenStream) -> TokenStream {
     let outer = scan::outer(&item);
     let others = runners_of(&outer);
-    // The versions of this runner, and of the others.
     let mut seen: Vec<Seen> = versions_in(&args)
         .into_iter()
         .map(|version| Seen {
@@ -889,8 +840,8 @@ pub(crate) fn run(args: TokenStream, item: TokenStream) -> TokenStream {
     seen.extend(seen_on(&outer, &others));
     if let Some(message) = version_error(&seen) {
         // No runner is left, so the others do not report the same error again, and no
-        // trampoline is made. The sentinel that this runner promised (if it can be read) is
-        // satisfied by a stand-in, so that it does not add an error to this one.
+        // trampoline is made. A stand-in satisfies the sentinel that this runner promised (if
+        // it can be read), so that it adds no error to this one.
         let mut out = error_with_item(
             message,
             &assemble(&outer, &others, &[], &OwnedAttrs::new(), Run::None, None),
@@ -915,8 +866,8 @@ pub(crate) fn run(args: TokenStream, item: TokenStream) -> TokenStream {
         Ok(a) => a,
         Err(e) => return error_with_item(e.to_string(), &item),
     };
-    // Another runner is on the item (put by another `announce`): this one goes into the
-    // last, which is the target. It expands next.
+    // Another runner is on the item: this one goes into the last, which is the target and
+    // expands next.
     if !others.is_empty() {
         let mut target = match merged_runners(&outer, &others, &head.ident) {
             Ok(t) => t,
@@ -939,7 +890,6 @@ pub(crate) fn run(args: TokenStream, item: TokenStream) -> TokenStream {
             Some(&target.opts.announce()),
         );
     }
-    // Announcements that a macro below the runner has put on the item.
     let mut errors = TokenStream::new();
     let late: Vec<usize> = (0..outer.attrs.len())
         .filter(|&k| is_late(&outer.attrs[k]))
@@ -958,8 +908,8 @@ pub(crate) fn run(args: TokenStream, item: TokenStream) -> TokenStream {
     };
     let random = crate::tokens::random_u64();
     let attr = mine.opts.to_token_stream();
-    // As a stream (`Extend<TokenStream>`), not token by token: the item in it keeps the groups
-    // of its fragments only if it is not iterated.
+    // As a stream (`Extend<TokenStream>`), not token by token: the item keeps the groups of its
+    // fragments only if it is not iterated.
     errors.extend([crate::capture::capture_output(
         &mine.opts,
         &attr,
@@ -987,7 +937,6 @@ mod tests {
         syn::parse2(ts(s)).unwrap()
     }
 
-    /// `announce` for `me` on `item`, printed.
     fn made(me: &str, owned: &[&str], item: &str) -> String {
         let head = scan::head(&ts(item)).unwrap();
         norm(&announce(
@@ -998,7 +947,6 @@ mod tests {
         ))
     }
 
-    /// The runner at the crate path `::l::announce` with these entries.
     fn runner(entries: &str) -> String {
         format!(
             "#[::l::announce::__private::__announce_runner({})]",
@@ -1008,7 +956,7 @@ mod tests {
 
     const V: &str = "__announce_format_version = \"2\"";
 
-    /// The sentinel of a struct `S` without generics, as printed (after the item).
+    /// The sentinel of a struct `S` without generics, as printed.
     const CHK: &str = "#[allow(deprecated)]const_:()={trait__AnnounceSentinel{}\
                        impl__AnnounceSentinelforSwhereS:::l::announce::Announce{}};";
 
@@ -1046,9 +994,6 @@ mod tests {
 
     #[test]
     fn the_item_with_a_fragment_is_passed_through_the_splice() {
-        // The group acts like parentheses, and a proc macro cannot emit one that does. The
-        // runner is put in by the macro of the `announce` crate that gets the item as it was
-        // given: the new attributes, and the item with its own (which it drops) and its group.
         let item = alias_with_fragment("#[b]");
         let head = scan::head(&item).unwrap();
         let out = announce(
@@ -1067,7 +1012,6 @@ mod tests {
                 SPLICE_CALL, runner
             )
         );
-        // Merged into a runner that is there: its arguments are replaced, in the same way.
         let item = alias_with_fragment(&format!("#[b] {}", runner));
         let head = scan::head(&item).unwrap();
         let out = announce(
@@ -1089,7 +1033,6 @@ mod tests {
 
     #[test]
     fn the_runner_that_merges_passes_the_item_through_the_splice_as_well() {
-        // The runner of `run`, where another runner is there: it merges into the last one.
         let runner = "#[::l::announce::__private::__announce_runner(\
                       __announce_format_version=\"2\",announce=::l::announce,meta=m::a)]";
         let mut item = ts(&format!("#[b] {} pub type N = &'static", runner));
@@ -1110,7 +1053,6 @@ mod tests {
 
     #[test]
     fn an_item_without_a_group_after_the_attributes_is_emitted_as_it_was() {
-        // No group without delimiters after the attributes: the tokens, not the splice.
         let item = ts("#[b] pub type N = &'static dyn A + B;");
         let head = scan::head(&item).unwrap();
         let out = marked(&announce(
@@ -1149,10 +1091,8 @@ mod tests {
 
     #[test]
     fn an_item_with_its_attributes_in_a_group_is_emitted_as_it_was() {
-        // `«#[b] pub type N = &'static «dyn A + B»;»` (a `$item` fragment): the attributes are
-        // not at the top level, so the macro of the `announce` crate could not take them off.
-        // The tokens are emitted, and the group of the type is lost. This is the limitation
-        // that the docs of `assemble` tell.
+        // A `$item` fragment: the attributes are not at the top level, so the splice macro could
+        // not take them off. The tokens are emitted, and the group of the type is lost.
         let mut whole = TokenStream::new();
         whole.extend([TokenTree::Group(Group::new(
             Delimiter::None,
@@ -1190,7 +1130,6 @@ mod tests {
             ]
             .concat()
         );
-        // Whatever the kind of the item.
         for item in [
             "pub enum S {}",
             "union S { a: u8 }",
@@ -1211,8 +1150,6 @@ mod tests {
                 out
             );
         }
-        // No options: the version is all there is. The path of the `announce` crate is the default,
-        // `::announce`.
         let out = made("", &[], "#[x] struct S;");
         assert!(
             out.contains(
@@ -1243,8 +1180,8 @@ mod tests {
 
     #[test]
     fn the_attributes_that_checks_own_follow_the_runner() {
-        // Rustc rejects an attribute that nothing knows above an attribute macro: the
-        // owned ones come after the runner, in their order; the others stay.
+        // Rustc rejects an attribute that nothing knows above an attribute macro, so the owned
+        // ones come after the runner, in their order; the others stay.
         assert_eq!(
             made(
                 "announce = ::l::announce, a::check",
@@ -1261,8 +1198,7 @@ mod tests {
             ]
             .concat()
         );
-        // A `cfg_attr` that has an owned attribute among its attributes is owned as well,
-        // and so is one nested in another; one that has not is not.
+        // A `cfg_attr` is owned if it has an owned attribute, also a nested one.
         assert_eq!(
             made(
                 "announce = ::l::announce",
@@ -1278,7 +1214,6 @@ mod tests {
             ]
             .concat()
         );
-        // Merged into the runner: those that were there stay first, the new ones follow.
         assert_eq!(
             made(
                 "announce = ::l::announce, b::check",
@@ -1296,8 +1231,6 @@ mod tests {
 
     #[test]
     fn an_announcement_merges_into_the_runner_that_is_there() {
-        // The runner is the target: its entries come first, the names are united, there
-        // is one version entry.
         assert_eq!(
             made(
                 "meta = b::x, c::check",
@@ -1310,7 +1243,6 @@ mod tests {
             "#[x]#[::l::announce::__private::__announce_runner(__announce_format_version=\"2\",\
              __announce_owned(my_lib,other),announce=::l::announce,meta=a::x,meta=b::x,c::check)]#[y]pubstructS(pubu8);"
         );
-        // Options that disagree are one error, with the item.
         let item = format!(
             "#[x] {} struct S;",
             runner(&format!("{}, macro_name = A", V))
@@ -1358,11 +1290,11 @@ mod tests {
             "#[x::doc] pub struct S;",
             "#[::doc] pub struct S;",
             "#[other] pub struct S;",
-            // A bare `announce` may be the macro of another crate: it may expand.
+            // A bare `announce` may be the macro of another crate.
             "#[announce] pub struct S;",
             "#[announce(level = 2)] pub struct S;",
             "/// d\n#[repr(C)] #[x] pub trait S {}",
-            // The names of the attributes that are not in the list, or that only look alike.
+            // Names that only look like listed ones.
             "#[docs] pub struct S;",
             "#[reprs] pub struct S;",
         ] {
@@ -1378,8 +1310,7 @@ mod tests {
 
     #[test]
     fn the_attributes_that_the_checks_own_do_not_count() {
-        // After the query: `lib_check` owns `my_lib`. Nothing else can expand, so the
-        // trampoline is made, and the attribute is stripped from the item that is emitted.
+        // After the query `my_lib` is owned: nothing else can expand, so the trampoline is made.
         let state = |item: &str, owned: &str| {
             ts(&format!(
                 "@__announce_attrs [ ::l::announce::__private::finish! ] {{ [7u64; attr (announce=::l::announce,a::check) {{ {} }}] {} }}",
@@ -1401,21 +1332,16 @@ mod tests {
             "{}",
             out
         );
-        // The item is only in the dummy: the derive emits it without the attributes. There it
-        // keeps them.
+        // The derive emits the item without them; the copy in the dummy keeps them.
         assert_eq!(out.matches("#[my_lib(x)]").count(), 1, "{}", out);
-        // A `cfg_attr` that has one of them counts as one of them.
         let out = norm(&crate::finish(state(
             "#[cfg_attr(a, my_lib(x))] pub struct S;",
             "attrs(my_lib)",
         )));
         assert!(!out.contains("__announce_runner"), "{}", out);
-        // Without the answer the attribute is an attribute that may expand: the runner,
-        // and the attribute follows it.
+        // Without the answer the attribute may expand: the runner.
         let out = norm(&crate::finish(state("#[my_lib(x)] pub struct S;", "")));
         assert!(out.contains("__announce_runner"), "{}", out);
-        // Another attribute, next to the owned one: the runner, with the owned attribute
-        // after it.
         let out = norm(&crate::finish(state(
             "#[my_lib(x)] #[derive(Debug)] pub struct S;",
             "attrs(my_lib)",
@@ -1439,7 +1365,6 @@ mod tests {
         ] {
             let out = made("announce = ::l::announce", &[], &format!("#[x] {}", item));
             assert!(out.contains("__announce_sentinel=\"impl\""), "{}", out);
-            // After the item, a sibling.
             assert!(out.ends_with(CHK), "{}", out);
             assert_eq!(out.matches("__AnnounceSentinel").count(), 2, "{}", out);
             assert!(!out.contains("__announce_exists"), "{}", out);
@@ -1480,7 +1405,6 @@ mod tests {
             );
             assert!(!out.contains("__AnnounceSentinel"), "{}: {}", item, out);
         }
-        // A raw name is called as it is written.
         let out = made("", &[], "#[x] trait r#match {}");
         assert!(
             out.ends_with("r#match!{@announce_format\"2\"@__announce_exists}"),
@@ -1491,7 +1415,6 @@ mod tests {
 
     #[test]
     fn the_sentinel_has_the_cfgs_of_the_item() {
-        // The item and its sentinel go away together.
         let out = made(
             "announce = ::l::announce",
             &[],
@@ -1508,8 +1431,7 @@ mod tests {
             "{}",
             out
         );
-        // A `cfg_attr` that is not about a `cfg` does not matter; one that can make a `cfg`
-        // leaves the sentinel out, as it could not tell if the item is there.
+        // A `cfg_attr` that can make a `cfg` leaves the sentinel out.
         let out = made(
             "announce = ::l::announce",
             &[],
@@ -1535,7 +1457,6 @@ mod tests {
 
     #[test]
     fn only_the_announcement_that_puts_the_runner_emits_a_sentinel() {
-        // Merged into the runner: no sentinel, and the one of the runner is kept.
         let item = format!(
             "#[x] {} struct S;",
             runner(&format!("{}, __announce_sentinel = \"impl\"", V))
@@ -1544,7 +1465,6 @@ mod tests {
         assert!(!out.contains("compile_error"), "{}", out);
         assert_eq!(out.matches("__announce_sentinel").count(), 1, "{}", out);
         assert!(!out.contains("__AnnounceSentinel"), "{}", out);
-        // The runner that expands, merged into another one.
         let out = norm(&run(
             ts(&format!(
                 "{}, __announce_sentinel = \"macro\", meta = a::x",
@@ -1558,14 +1478,12 @@ mod tests {
             out
         );
         assert!(!out.contains("__AnnounceSentinel"), "{}", out);
-        // At once: no runner, no sentinel.
         let out = attribute("announce = ::l::announce", "/// d\npub struct S;");
         assert!(
             !out.contains("__announce_sentinel") && !out.contains("__AnnounceSentinel"),
             "{}",
             out
         );
-        // The runner reads its sentinel, and refuses one that it does not know.
         let args =
             RunnerArgs::read(ts(&format!("{}, __announce_sentinel = \"macro\"", V))).unwrap();
         assert_eq!(args.sentinel, Some(Sentinel::Macro));
@@ -1594,8 +1512,7 @@ mod tests {
             ("emit_item = false", "`emit_item=false`"),
             ("mock = a::B", "`mock`"),
         ] {
-            // A later announcement that takes the `Announce` impl away is one error, with
-            // the item (and its runner, so that nothing else follows).
+            // The item is kept with its runner, so nothing else follows.
             let item = format!(
                 "#[x] {} struct S;",
                 runner(&format!("{}, __announce_sentinel = \"impl\"", V))
@@ -1609,7 +1526,6 @@ mod tests {
             );
             assert_eq!(out.matches("compile_error").count(), 1, "{}", out);
             assert!(out.ends_with(&norm(&ts(&item))), "{}", out);
-            // The same when the runner that expands is the one that does it.
             let out = norm(&run(ts(&format!("{}, {}", V, opt)), ts(&item)));
             assert!(
                 out.contains("mustbeonthefirstannouncementofanitem"),
@@ -1617,12 +1533,11 @@ mod tests {
                 out
             );
             assert!(out.ends_with(&norm(&ts(&item))), "{}", out);
-            // The first announcement has it already (no impl, so a macro for the sentinel).
+            // The first announcement has it already: a macro sentinel.
             let item = with("macro", opt);
             let out = made("meta = a::x", &[], &item);
             assert!(!out.contains("compile_error"), "{}", out);
         }
-        // It is the same option when the runner that expands has it.
         let out = made(
             "meta = a::x",
             &[],
@@ -1644,7 +1559,6 @@ mod tests {
         let item = format!("#[x] {} struct S;", runner(&format!("{}, meta = a::x", V)));
         let out = made("meta = b::x", &[], &item);
         assert!(!out.contains("compile_error"), "{}", out);
-        // Duplicate entries of the version are fine, and there is one in the result.
         let item = format!(
             "#[x] {} struct S;",
             runner(&format!("{}, meta = a::x, {}", V, V))
@@ -1657,8 +1571,6 @@ mod tests {
             "{}",
             out
         );
-        // Entries can come in any place and the rest need not be in the encoding of this
-        // version when the version is not ours.
         let item = format!("#[x] {} struct S;", runner(&format!("meta = a::x, {}", V)));
         let out = made("", &[], &item);
         assert!(
@@ -1668,8 +1580,8 @@ mod tests {
         );
     }
 
-    /// The text of the error for an item with these runners, from `announce` and from the
-    /// runner (`first` is the arguments of the runner that expands).
+    /// The error from `announce` and from the runner (`first` is the arguments of the runner
+    /// that expands) for an item with these runners.
     fn version_errors(first: &str, others: &[String]) -> (String, String) {
         let item = format!("#[x] {} struct S;", others.join(" "));
         let from_announce = made("", &[], &item);
@@ -1690,29 +1602,26 @@ mod tests {
         for l in listed {
             assert!(out.contains(l), "{}: {}", l, out);
         }
-        // Nothing is read: no trampoline.
         assert!(!out.contains("macro_rules"), "{}", out);
     }
 
     #[test]
     fn a_runner_of_another_version_is_refused_without_reading_it() {
-        // Two different entries in one runner. The rest is not in our encoding.
+        // The rest of the runner is not in our encoding.
         let both =
             runner("__announce_format_version = \"2\", ?? !!, __announce_format_version = \"1\"");
         let (a, r) = version_errors(V, std::slice::from_ref(&both));
         for out in [norm(&ts(&a)), r] {
             assert_version_error(&out, &["`2`,`1`"]);
         }
-        // The item is there, without the runner that reported (no cascade).
+        // The runner that reported is removed, so there is no cascade.
         let (a, _) = version_errors(V, std::slice::from_ref(&both));
         assert!(a.ends_with("#[x]structS;"), "{}", a);
         let out = norm(&run(ts(V), ts(&format!("#[x] {} struct S;", both))));
         assert!(out.ends_with("#[x]structS;"), "{}", out);
-        // One entry of another version.
         let (a, r) = version_errors(V, &[runner("__announce_format_version = \"1\", ?? !!")]);
         assert_version_error(&a, &["`1`"]);
         assert_version_error(&r, &["`1`"]);
-        // The runner that expands is the one with the other version.
         let r = norm(&run(
             ts("__announce_format_version = \"7\""),
             ts("#[x] struct S;"),
@@ -1733,19 +1642,16 @@ mod tests {
             &["`2`(in`::one::announce`),`1`(in`::two::announce`,`::three`)"],
         );
         assert_eq!(out.matches("`1`(in`::two").count(), 1, "{}", out);
-        // Once for a version at one path, in the order they come.
         let item = format!("#[x] {} {} {} struct S;", b, a, b);
         let out = made("", &[], &item);
         assert_version_error(&out, &["`1`(in`::two::announce`),`2`(in`::one::announce`)"]);
         assert_eq!(out.matches("`1`(in`::two").count(), 1, "{}", out);
-        // The runner that expands is one of them (its path is not known, so the paths do
-        // not differ).
+        // The path of the runner that expands is not known, so the paths do not differ.
         let r = norm(&run(
             ts("__announce_format_version = \"2\""),
             ts(&format!("#[x] {} struct S;", b)),
         ));
         assert_version_error(&r, &["`2`,`1`"]);
-        // The same version at the same path is listed without the path.
         let item = format!(
             "#[x] {} {} struct S;",
             runner("__announce_format_version = \"3\""),
@@ -1769,16 +1675,12 @@ mod tests {
             let item = format!("#[x] {} struct S;", r);
             let out = made("", &[], &item);
             assert_version_error(&out, &["`unknown`"]);
-            // The item is still there; the runners are not, so that they do not report
-            // the error again.
             assert!(out.ends_with("#[x]structS;"), "{}: {}", r, out);
         }
-        // The runner that expands, too: its arguments are all there is.
         for args in ["", "meta = a::x", "__announce_format_version, meta = a::x"] {
             let out = norm(&run(ts(args), ts("#[x] struct S;")));
             assert_version_error(&out, &["`unknown`"]);
         }
-        // Unknown next to the current one.
         let item = format!("#[x] {} {} struct S;", runner(V), runner("meta = a::x"));
         assert_version_error(&made("", &[], &item), &["`2`", "`unknown`"]);
     }
@@ -1787,7 +1689,6 @@ mod tests {
     fn several_runners_of_the_current_version_are_merged_into_the_last() {
         let first = "#[::one::announce::__private::__announce_runner(__announce_format_version = \"2\", __announce_owned(a), announce = ::one::announce, meta = one::x)]";
         let second = "#[::two::announce::__private::__announce_runner(__announce_format_version = \"2\", __announce_owned(b), announce = ::two::announce, meta = two::x)]";
-        // From an announcement: the last is the target, the earlier is gone.
         let out = made(
             "meta = three::x",
             &["c"],
@@ -1798,7 +1699,6 @@ mod tests {
             "#[x]#[y]#[::two::announce::__private::__announce_runner(__announce_format_version=\"2\",\
              __announce_owned(b,a,c),announce=::two::announce,meta=two::x,meta=one::x,meta=three::x)]structS;"
         );
-        // From the runner that expands: it goes into the last one, which runs next.
         let out = norm(&run(
             ts("__announce_format_version = \"2\", announce = ::zero::announce, meta = zero::x"),
             ts(&format!("#[x] {} {} struct S;", first, second)),
@@ -1808,7 +1708,6 @@ mod tests {
             "#[x]#[::two::announce::__private::__announce_runner(__announce_format_version=\"2\",\
              __announce_owned(b,a),announce=::two::announce,meta=two::x,meta=one::x,meta=zero::x)]structS;"
         );
-        // Options that disagree are one error.
         let clash = "#[::two::announce::__private::__announce_runner(__announce_format_version = \"2\", macro_name = Other)]";
         let out = made("", &[], &format!("{} {} struct S;", first, clash));
         assert!(
@@ -1829,8 +1728,6 @@ mod tests {
             )),
             ts("#[doc = \"d\"] #[my_lib(1)] pub struct S { #[my_lib(2)] pub a: u8 }"),
         ));
-        // The derive emits the item, from its copy without them; the names go in the
-        // dummy, and the item in it keeps the attributes.
         assert!(
             out.starts_with("#[derive(::l::announce::__private::Capture)]"),
             "{}",
@@ -1843,7 +1740,6 @@ mod tests {
             out
         );
         assert_eq!(out.matches("#[my_lib(1)]").count(), 1, "{}", out);
-        // No runner is left.
         assert!(!out.contains("__announce_runner"), "{}", out);
     }
 
@@ -1866,9 +1762,7 @@ mod tests {
                 out
             );
             assert_eq!(out.matches("compile_error").count(), 1, "{}", out);
-            // It does not make a second trampoline: it is not in the item, and the
-            // trampoline of the runner is.
-            // The item, and its copy in the dummy.
+            // The item, and its copy in the dummy: no second trampoline.
             assert!(
                 out.contains("Capture") && out.matches("pubstructS").count() == 2,
                 "{}",
@@ -1880,9 +1774,7 @@ mod tests {
                 out
             );
         }
-        // What is not a qualified announcement stays: other derives (also one that lists
-        // `Announce`), other attributes of the crate, a bare `announce` (it is the macro
-        // of another crate, or rustc reports it), a renamed import (not seen).
+        // What is not a qualified announcement stays, also a bare `announce` and a renamed import.
         let out = norm(&run(
             ts(V),
             ts("#[derive(Debug, Announce)] #[x::announced] #[ann] #[announce(meta = h::x)] pub struct S;"),
@@ -1895,7 +1787,6 @@ mod tests {
             "{}",
             out
         );
-        // The bare attribute is not taken over: it is on the item and on its copy.
         assert_eq!(out.matches("#[announce(meta=h::x)]").count(), 2, "{}", out);
     }
 
@@ -1917,13 +1808,11 @@ mod tests {
 
     // ---- a mock with a derive ----------------------------------------------------------
 
-    /// The message of the error, as `norm` prints it.
     fn mock_derive_message() -> String {
         MOCK_DERIVE.split_whitespace().collect()
     }
 
-    /// Whether `out` is one error about a derive on a `mock`, with no derive left in the
-    /// item, and the runner (the announcement goes on).
+    /// `out` is one error about a derive on a `mock`, with no derive left in the item.
     fn assert_one_mock_derive_error(out: &str, errors: usize) {
         assert!(out.starts_with("::core::compile_error!"), "{}", out);
         assert_eq!(out.matches("compile_error").count(), 1, "{}", out);
@@ -1965,8 +1854,6 @@ mod tests {
                 out
             );
             assert!(!out.contains("derive("), "{}: {}", item, out);
-            // The announcement goes on: the runner holds the `mock`, and the other
-            // attributes are in front of it.
             assert!(
                 out.contains("__announce_runner") && out.contains("mock=::core::option::Option"),
                 "{}: {}",
@@ -2050,8 +1937,7 @@ mod tests {
 
     #[test]
     fn what_is_not_a_derive_is_not_an_error_for_a_mock() {
-        // `x::derive` and the like are the macros of others, and `cfg_attr` without a derive,
-        // or that only has the word, is another attribute. They may expand: the runner.
+        // These may expand, so the runner is put.
         for attr in [
             "#[x::derive(Clone)]",
             "#[derives(Clone)]",
@@ -2106,7 +1992,7 @@ mod tests {
         for item in [
             "#[doc = \"d\"] pub struct S { a: u8 }",
             "#[x] #[repr(C)] pub struct S { a: u8 }",
-            // A derive is not looked for inside the item.
+            // Not looked for inside the item.
             "pub struct S { #[derive(Clone)] a: u8 }",
             "#[x] pub struct S { #[derive(Clone)] a: u8 }",
         ] {
@@ -2123,8 +2009,6 @@ mod tests {
 
     #[test]
     fn a_derive_is_an_error_when_the_mock_comes_from_another_announcement() {
-        // The runner is there, and its `mock` is not the option of the announcement that
-        // expands.
         let with_mock = format!(
             "#[derive(Clone)] {} pub struct S;",
             runner(&format!("{}, mock = a::B", V))
@@ -2132,12 +2016,10 @@ mod tests {
         let out = made("meta = a::info", &[], &with_mock);
         assert_one_mock_derive_error(&out, 1);
         assert!(out.contains("mock=a::B"), "{}", out);
-        // Neither has it in the runner, but the announcement that expands has.
         let without = format!("#[derive(Clone)] {} pub trait S {{}}", runner(V));
         let out = made("mock = a::B", &[], &without);
         assert_one_mock_derive_error(&out, 1);
-        // With several runners, merged into the last. The sentinel is the macro one, which
-        // the options do not break.
+        // The sentinel is the macro one, which the options do not break.
         let several = format!(
             "{} #[derive(Clone)] {} pub trait S {{}}",
             runner(&format!("{}, mock = a::B", V)),
@@ -2146,7 +2028,6 @@ mod tests {
         let out = made("meta = a::info", &[], &several);
         assert_one_mock_derive_error(&out, 1);
         assert_eq!(out.matches("__announce_runner").count(), 1, "{}", out);
-        // No mock anywhere: nothing.
         let out = made("meta = a::info", &[], &without);
         assert!(!out.contains("compile_error"), "{}", out);
         assert!(out.contains("derive(Clone)"), "{}", out);
@@ -2154,8 +2035,7 @@ mod tests {
 
     #[test]
     fn the_runner_reports_a_derive_that_a_macro_left_below_it() {
-        // A macro below the first announcement has put a derive after the runner: it has
-        // not expanded yet, so the runner can see it.
+        // A derive that a macro put below the runner has not expanded yet.
         for derive in [
             "#[derive(Clone)]",
             "#[cfg_attr(a, derive(Clone))]",
@@ -2166,10 +2046,8 @@ mod tests {
                 ts(&format!("#[x] {} pub struct S;", derive)),
             ));
             assert_one_mock_derive_error(&out, 1);
-            // (The dummy of the capture is a derive of its own.)
             assert!(!out.contains("derive(Clone"), "{}: {}", derive, out);
             assert!(!out.contains("prelude"), "{}: {}", derive, out);
-            // The trampoline is made, with the item in the dummy of the capture.
             assert!(
                 out.contains("#[derive(::l::announce::__private::Capture)]")
                     && out.contains("#[x]"),
@@ -2179,7 +2057,6 @@ mod tests {
             );
             assert_eq!(out.matches("pubstructS").count(), 1, "{}: {}", derive, out);
         }
-        // Another runner with `mock` is merged into the last first; then it expands.
         let item = format!(
             "{} #[derive(Clone)] pub trait S {{}}",
             runner(&format!("{}, mock = a::B", V))
@@ -2191,14 +2068,12 @@ mod tests {
             "{}",
             out
         );
-        // Without `mock`, the derive stays.
         let out = norm(&run(
             ts(&format!("{}, announce = ::l::announce, meta = a::info", V)),
             ts("#[x] #[derive(Clone)] pub struct S;"),
         ));
         assert!(!out.contains("compile_error"), "{}", out);
         assert!(out.contains("derive(Clone)"), "{}", out);
-        // The error of a late announcement is there as well, and there are two.
         let out = norm(&run(
             ts(&format!("{}, announce = ::l::announce, mock = a::B", V)),
             ts("#[derive(Clone)] #[::announce::announce] pub struct S;"),
@@ -2301,8 +2176,8 @@ mod tests {
     const B: &str = "#[::l::announce::announce(meta = m::b)]";
     const C: &str = "#[::l::announce::announce(meta = m::c)]";
 
-    /// The trampoline, from the item that is left: exactly one capture dummy, which the
-    /// capture derive turns into the trampoline later.
+    /// The item that is left must hold exactly one capture dummy, which the capture derive turns
+    /// into the trampoline later.
     fn trampoline(left: &str) -> String {
         let made = left
             .matches("derive(::l::announce::__private::Capture)")
@@ -2314,22 +2189,15 @@ mod tests {
     #[test]
     fn expansion_ends_with_one_trampoline() {
         let cases: &[(String, &[&str])] = &[
-            // the attributes merge in the order they expand
             (format!("{} {} #[x] struct S;", A, B), &["m::a", "m::b"]),
             (format!("{} {} {} #[x] struct S;", A, B, C), &["m::a", "m::b", "m::c"]),
             (format!("{} #[pass] {} trait S {{}}", A, B), &["m::a", "m::b"]),
-            // a macro that announces, with one that does not announce below it
             ("#[emit(a)] #[pass] struct S;".to_string(), &["m::a"]),
             ("#[emit(a)] #[emit(b)] struct S;".to_string(), &["m::a", "m::b"]),
-            // an unknown macro between two announcements, that announces too
             (format!("{} #[emit(two)] {} struct S;", A, B), &["m::a", "m::two", "m::b"]),
-            // a macro that leaves a copy of itself with a smaller number
             ("#[dup(4)] struct S;".to_string(), &["m::dup4", "m::dup3", "m::dup2", "m::dup1"]),
-            // derives of others, before and after
             (format!("#[derive(Debug)] {} #[derive(Clone)] struct S;", A), &["m::a"]),
-            // no other attribute: at once
             (format!("{} struct S;", A), &["m::a"]),
-            // not emitted: through the runner as well
             (format!("{} {} struct S;", "#[::l::announce::announce(announce = ::l::announce, meta = m::a, emit_item = false)]", B), &["m::a", "m::b"]),
             (format!("{} {} trait S {{}}", A, "#[::l::announce::announce(emit_item = false, meta = m::b)]"), &["m::a", "m::b"]),
         ];
@@ -2348,7 +2216,6 @@ mod tests {
             );
             assert!(!left.contains("compile_error"), "{}: {}", item, left);
             assert!(!left.contains("__announce_runner"), "{}: {}", item, left);
-            // Every announcement expands once, and the runner once.
             assert!(steps <= 4 * metas.len() + 4, "{}: {}", item, steps);
         }
     }
@@ -2366,8 +2233,8 @@ mod tests {
     #[test]
     fn an_announcement_after_the_runner_is_an_error_and_the_trampoline_is_made_once() {
         let (_, left) = expand(&format!("{} #[x] #[late(l)] struct S;", A));
-        // The runner expanded first (the announcement is added after it): it reports
-        // the late one and removes it.
+        // The runner expanded first (the announcement is added after it): it reports the late
+        // one and removes it.
         assert!(left.starts_with("::core::compile_error!"), "{}", left);
         assert_eq!(left.matches("compile_error").count(), 1, "{}", left);
         assert_eq!(

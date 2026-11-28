@@ -62,11 +62,9 @@ pub mod definer {
         pub x: i32,
     }
 
-    /// The trampoline has another name than the item.
     #[announce(macro_name = RenamedTrampoline)]
     pub struct Renamed;
 
-    /// `meta` is carried to the callback.
     #[announce(meta = nostd_info(version = 1))]
     pub struct WithMeta;
 

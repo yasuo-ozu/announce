@@ -172,10 +172,8 @@ pub mod leak_errors {
 
 // A relative type that names `Self` is carried: its impl is for what `Self` means (`()` with the
 // item's type for a `pub` struct, enum or union, the item for another one, any implementor for a
-// trait), so these
-// definitions compile. A consumer in another crate resolves them (`tests/type_leak.rs`).
-// Everything that type-leak cannot leak is its own error, in the table, which the consumer reports
-// (`leak_at_the_consumer`).
+// trait), so these definitions compile. A consumer in another crate resolves them
+// (`tests/type_leak.rs`).
 #[subcrate(::announce)]
 pub mod leak_not_carried {
     ::announce::define_repeater!(crate::__repeater);
@@ -303,8 +301,6 @@ pub mod shadowed_primitive {
 // that type-leak cannot leak is copied as written, and travels in the table as an error); a
 // callback that applies the table (`apply_leak!` calls `Entry::item_resolved`) reports each at its
 // tokens in the definition, in type-leak's own words. The table also has the impls of the entries.
-// Without a `repeater` there is no table, and the same errors are errors at the definition
-// (`leak_definition_errors`).
 #[subcrate(
     ::announce,
     announce_test_derive = derive,
@@ -666,11 +662,11 @@ pub mod audit3_errors {
     use inner::Local;
     pub const N: usize = 3;
 
-    // #7: the repeater must be a module of this crate (`crate::..`).
+    // The repeater must be a module of this crate (`crate::..`).
     #[announce::announce(repeater = ::core::marker::PhantomData)]
     pub struct NonLocal(pub Local);
 
-    // #5: a relative array length makes the type relative: it needs a repeater or an absolute path.
+    // A relative array length makes the type relative: it needs a repeater or an absolute path.
     #[announce::announce]
     pub struct RelLen(pub [u8; N]);
 }

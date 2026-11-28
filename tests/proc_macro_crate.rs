@@ -15,7 +15,6 @@ use subcrate::subcrate;
 pub mod macros {
     use proc_macro::TokenStream;
 
-    /// A callback that holds the item as a string in the constant `$name`.
     macro_rules! capture {
         (@announce_format "2" [$($l:tt)*] $($k:ident)::+ ! => [$($m:tt)*] { $($item:tt)* } $name:ident) => {
             const $name: &str = stringify!($($item)*);

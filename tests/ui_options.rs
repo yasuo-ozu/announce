@@ -25,7 +25,6 @@ pub mod allow_options {
         pub v: Vec<u8>,
     }
 
-    // The values are booleans.
     #[announce::announce(allow_std_prelude = yes)]
     pub struct BadValue;
 }
@@ -108,8 +107,8 @@ pub mod removed_options {
     pub struct B;
 }
 
-// `crate = ..` is the old name of `announce = ..`: an error at the key that says so, not "unknown
-// announce option".
+// `crate = ..` is an error at the key that says to write `announce = ..`, not "unknown announce
+// option".
 #[subcrate(
     ::announce,
     should_error = "announce: `crate = ..` is renamed: write `announce = ..`",
@@ -136,8 +135,7 @@ pub mod announce_under_another_name {
     pub struct S;
 }
 
-// An option given twice in one attribute is an error at the second key. The last value used to win
-// silently: `emit_item = false, emit_item = true` emitted the item.
+// An option given twice in one attribute is an error at the second key, not a silent last-wins.
 #[subcrate(
     ::announce,
     should_error = "announce: `macro_name` is given twice",
@@ -236,7 +234,7 @@ pub mod machinery_errors {
     should_error = "aborting due to 6 previous errors\n"
 )]
 pub mod define_repeater_misuse {
-    // Nothing, and the form of before the repeater was a module: a visibility and a name.
+    // Nothing, and the form with a visibility and a name.
     ::announce::define_repeater!();
     ::announce::define_repeater!(pub Repeater);
     // A path and more; a name that is no path of this crate and no module name (type-leak's
@@ -292,7 +290,6 @@ pub mod define_repeater_path_of_another {
 pub mod repeater_unsupported {
     ::announce::define_repeater!(crate::__repeater);
 
-    // `repeater` works on a struct, enum, union and trait only.
     #[announce::announce(repeater = crate::__repeater)]
     pub type Alias = ::core::option::Option<u8>;
 

@@ -507,7 +507,6 @@ pub fn cut_trait(info: &FileInfo, name: &str, wanted: &[&str], current: u32) -> 
         Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Brace => g.stream(),
         _ => return Err(format!("trait {} has no body", name)),
     };
-    // The head: everything before the body, with an empty body.
     let mut head_tokens: Vec<TokenTree> = chunk[n_attrs..chunk.len() - 1].to_vec();
     head_tokens.push(empty_body());
     let head_ts = sanitize(head_tokens.into_iter().collect());

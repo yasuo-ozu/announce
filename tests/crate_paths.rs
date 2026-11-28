@@ -14,7 +14,6 @@ pub mod definer {
 
     pub type Alias = ::std::vec::Vec<u8>;
 
-    /// A constant of the defining crate, named by `crate::ARR` inside a payload.
     pub const ARR: [u8; 3] = [1, 2, 3];
 
     pub mod shapes {
@@ -49,13 +48,11 @@ pub mod definer {
         pub a: crate::shapes::Foo,
     }
 
-    /// `crate::` in the signature of a trait.
     #[announce]
     pub trait Makes {
         fn make(&self) -> crate::shapes::Foo;
     }
 
-    /// A macro in the payload that uses `$crate`.
     #[announce]
     pub mod with_dollar_crate {
         #[macro_export]
@@ -108,7 +105,6 @@ fn norm(s: &str) -> String {
     s.split_whitespace().collect()
 }
 
-// This crate has none of the names the payloads use.
 #[allow(dead_code)]
 type Alias = bool;
 
@@ -124,7 +120,6 @@ fn crate_paths_refer_to_the_defining_crate() {
 }
 
 mod reemitted_for_in {
-    // `crate::ARR` is the defining crate's: this crate has no `ARR`.
     ::definer::for_in_crate! { [::definer::for_in_crate!, reemit!] }
 }
 
@@ -134,7 +129,6 @@ fn crate_after_in_of_a_for_loop_refers_to_the_defining_crate() {
 }
 
 mod reemitted_types {
-    // `crate::shapes::Foo` is the defining crate's: this crate has no `shapes`.
     ::definer::Field! { [::definer::Field!, reemit!] }
     ::definer::Makes! { [::definer::Makes!, reemit!] }
 }

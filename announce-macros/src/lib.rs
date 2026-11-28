@@ -18,9 +18,8 @@ pub fn define_repeater(input: TokenStream) -> TokenStream {
     announce_core::define_repeater(input.into()).into()
 }
 
-/// The runner: the attribute that `#[announce]` puts last among the attributes of an item,
-/// which makes the trampoline when it expands, after the other macros on the item. Not
-/// part of the API, never written by hand.
+/// The runner: the last attribute of an announced item. It makes the trampoline after the
+/// other macros on the item have expanded. Not part of the API, never written by hand.
 #[doc(hidden)]
 #[proc_macro_attribute]
 pub fn __announce_runner(attr: TokenStream, item: TokenStream) -> TokenStream {

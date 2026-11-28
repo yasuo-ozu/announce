@@ -125,10 +125,9 @@ pub mod no_continuation {
     announce_test_defs::kinds::Greet! { [announce_test_defs::kinds::Greet!] }
 }
 
-// A large item's trampoline holds the item once. The
-// calls that are errors for every trampoline say the same; the one that only
-// that layout has is a derive or attribute head written by hand, without the
-// path `announce::format::redirect` adds.
+// A large item's trampoline holds the item once. The calls that are errors for every trampoline
+// say the same; the one that only that layout has is a derive or attribute head written by hand,
+// without the path `announce::format::redirect` adds.
 #[subcrate(
     ::announce,
     announce_test_defs = defs,
@@ -162,7 +161,6 @@ pub mod large_errors {
     announce_test_defs::large::BigTrait! { [announce_test_defs::large::BigTrait!] }
     announce_test_defs::large::big_mod! { not a list }
 
-    // The derive route emits items: not usable in expression position.
     pub fn main() {
         let _ = announce_test_defs::large::BigStruct! {
             (expr) [announce_test_defs::large::BigStruct!, #[derive(::announce_test_defs::large::BigParse)] N, cb!]

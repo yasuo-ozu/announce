@@ -11,7 +11,6 @@ use announce::format::Input;
 use announce_tests::defs::wire as defs;
 use template_quote::ToTokens;
 
-/// The callback: it prints its whole input.
 macro_rules! show {
     ($($t:tt)*) => { stringify!($($t)*) };
 }

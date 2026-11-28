@@ -9,18 +9,16 @@ use syn::parse::{Parse, ParseStream};
 use syn::{Error, Result, Token};
 use template_quote::{quote, ToTokens};
 
-/// What an announcement expands to when it is made (see `runner`), once the attribute
-/// names that its checks own are known (`owned`; empty without checks): the item and the
-/// capture dummy.
+/// What an announcement expands to once the attribute names that its checks own are known
+/// (`owned`; empty without checks): the item and the capture dummy.
 ///
-/// The derive sees the copy with every nested cfg
-/// evaluated in this crate, then `remove` deletes the dummy. Without owned
-/// attributes the item is emitted here, as written. With owned attributes it
-/// is the derive that emits it, from its cfg-evaluated copy and without them.
+/// The derive sees the copy with every nested cfg evaluated in this crate, then `remove` deletes
+/// the dummy. Without owned attributes the item is emitted here, as written. With owned
+/// attributes it is the derive that emits it, from its cfg-evaluated copy and without them.
 ///
-/// `sentinel` is the kind of sentinel that the announcement emitted next to the item, if
-/// it did: the derive then emits a stand-in for what the sentinel needs if it fails, so
-/// that the error it reports is not followed by the one of the sentinel.
+/// `sentinel` is the kind of sentinel that the announcement emitted next to the item, if it did:
+/// the derive then emits a stand-in for what the sentinel needs if it fails, so that the error
+/// it reports is not followed by the one of the sentinel.
 pub(crate) fn capture_output(
     opts: &Options,
     attr: &TokenStream,
@@ -52,13 +50,12 @@ pub(crate) fn capture_output(
     }
 }
 
-/// Arguments of the hidden `#[__announce(RANDOM; [OWNED;] OPTIONS)]` helper
-/// attribute that `#[announce]` puts on the capture dummy. `OWNED` is a bracketed,
-/// comma-separated list of the attribute names that the checks own; it is left
-/// out when there are none.
+/// Arguments of the hidden `#[__announce(RANDOM; [SENTINEL;] [OWNED;] OPTIONS)]` helper attribute
+/// that `#[announce]` puts on the capture dummy. `SENTINEL` is the word of the sentinel, if there
+/// is one. `OWNED` is a bracketed, comma-separated list of the attribute names that the checks
+/// own; it is left out when there are none.
 pub(crate) struct CaptureArgs {
     pub(crate) random: u64,
-    /// The sentinel of the announcement, if it emitted one (see `sentinel::Sentinel`).
     pub(crate) sentinel: Option<crate::sentinel::Sentinel>,
     pub(crate) owned: crate::format::OwnedAttrs,
     pub(crate) opts: Options,
@@ -96,16 +93,15 @@ impl Parse for CaptureArgs {
     }
 }
 
-/// What the `Capture` derive reads from its input, the capture dummy:
-/// the arguments of `#[__announce(..)]` and the tokens of the item, if it is
-/// still there (it is gone when it was `#[cfg]`'d out).
+/// What the `Capture` derive reads from the capture dummy: the arguments of `#[__announce(..)]`
+/// and the tokens of the item, if it is still there (it is gone when it was `#[cfg]`'d out).
 struct Dummy {
     args: CaptureArgs,
     item: Option<TokenStream>,
 }
 
-/// Reads the dummy `#[__announce(ARGS)] .. enum Cap { V = { ITEM 0 } }` from its
-/// top-level tokens, without parsing it. `None` if it has another shape.
+/// Reads the dummy `#[__announce(ARGS)] .. enum Cap { V = { ITEM 0 } }` from its top-level
+/// tokens, without parsing it. `None` if it has another shape.
 fn scan_dummy(input: TokenStream) -> Option<(TokenStream, Option<TokenStream>)> {
     use proc_macro2::{Delimiter, TokenTree};
     let mut it = input.into_iter().peekable();
@@ -217,11 +213,10 @@ fn read_dummy(input: TokenStream) -> syn::Result<Dummy> {
     }
 }
 
-/// The body of the hidden `Capture` derive that `#[announce]` expands to.
-/// Not part of the API.
+/// The body of the hidden `Capture` derive that `#[announce]` expands to. Not part of the API.
 ///
-/// The item is parsed here, once: everything else is done
-/// on that tree and on the tokens it prints.
+/// The item is parsed here, once: everything else is done on that tree and on the tokens it
+/// prints.
 #[doc(hidden)]
 pub fn capture(input: TokenStream) -> syn::Result<TokenStream> {
     let mut t = timing::Timer::new("capture");
@@ -234,7 +229,7 @@ pub fn capture(input: TokenStream) -> syn::Result<TokenStream> {
     let args = dummy.args;
     let item: syn::Item = match syn::parse2(tokens.clone()) {
         Ok(item) => item,
-        // The announcement has a sentinel: what it needs stands in for the trampoline.
+        // If the announcement has a sentinel, what it needs stands in for the trampoline.
         Err(e) => match (args.sentinel, scan::head(&tokens)) {
             (Some(sentinel), Ok(head)) => {
                 let mut out = e.to_compile_error();
@@ -348,16 +343,14 @@ mod tests {
         assert!(out.contains("::l::announce::AnnounceforS{}"), "{}", out);
         // The item itself is not part of it: `#[announce]` emitted it.
         assert!(!out.starts_with("pubstruct"), "{}", out);
-        // Gone with its `#[cfg]`.
         assert!(capture(derive_input(DUMMY_ARGS, "")).unwrap().is_empty());
-        // Not a valid item: the error of the parse.
         assert!(capture(derive_input(DUMMY_ARGS, "pub struct S { pub a: }")).is_err());
     }
 
     #[test]
     fn capture_keeps_the_real_item_next_to_its_error() {
-        // With owned attributes the derive emits the item, so an error in the type
-        // context is followed by the item (without the owned attributes and the cfgs).
+        // With owned attributes the derive emits the item, so an error is followed by the item
+        // (without the owned attributes and the cfgs).
         let args = "7u64; [my_lib]; announce = ::l::announce";
         let out = norm(
             &capture(derive_input(
@@ -388,7 +381,6 @@ mod tests {
         let without: CaptureArgs = syn::parse2(ts("5u64; c::check")).unwrap();
         assert_eq!(without.sentinel, None);
         assert!(syn::parse2::<CaptureArgs>(ts("5u64; sentinel_cake; c::check")).is_err());
-        // The announcement writes the word into the dummy, the capture reads it.
         let out = norm(&capture_output(
             &Options::default(),
             &TokenStream::new(),
@@ -406,8 +398,6 @@ mod tests {
 
     #[test]
     fn capture_leaves_what_the_sentinel_needs_next_to_its_error() {
-        // The error is reported; the sentinel of the announcement is satisfied, so that it
-        // does not add an error about the same item.
         let args = "7u64; sentinel_impl; announce = ::l::announce";
         for body in ["pub struct S { pub a: Local }", "pub struct S { pub a: }"] {
             let out = norm(&capture(derive_input(args, body)).unwrap());
@@ -445,7 +435,6 @@ mod tests {
                 out
             );
         }
-        // Without a sentinel there is nothing of the kind.
         let out =
             norm(&capture(derive_input(DUMMY_ARGS, "pub struct S { pub a: Local }")).unwrap());
         assert!(
@@ -453,7 +442,6 @@ mod tests {
             "{}",
             out
         );
-        // The item is `cfg`'d out: nothing, as its sentinel.
         let args = "7u64; sentinel_macro; announce = ::l::announce";
         assert!(capture(derive_input(args, "")).unwrap().is_empty());
     }

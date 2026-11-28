@@ -48,10 +48,9 @@
 //! a path that its users can reach. The library re-exports the crate
 //! (`#[doc(hidden)] pub use announce;`, next to the re-export of its macros), and
 //! the macro passes `announce = ::my_lib::announce`. If the users do depend on
-//! `announce` under that name, nothing is needed. When the item has several
-//! announcements, the option counts on the first one to expand, or on every one (see
-//! [Several announcements on one
-//! item](macro@crate::announce#several-announcements-on-one-item)).
+//! `announce` under that name, nothing is needed. With several announcements on the item,
+//! the option goes on the first one to expand, or on every one (see [Several announcements
+//! on one item](macro@crate::announce#several-announcements-on-one-item)).
 //!
 //! # Output
 //!

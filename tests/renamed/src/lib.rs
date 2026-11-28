@@ -5,7 +5,7 @@ pub mod inner {
     pub struct Local(pub u8);
 }
 
-/// The `Announce` impl and the capture derive must resolve through `::ann`.
+/// The `Announce` impl must resolve through `::ann`.
 #[ann::announce(announce = ::ann)]
 pub struct Plain {
     pub a: u8,

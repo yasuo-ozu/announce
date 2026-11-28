@@ -51,10 +51,8 @@ use syn::{Attribute, Result, Token};
 ///     .into()
 /// }
 /// #
-/// # // The attribute is owned by the check, and allowed.
 /// # let ok = my_check(syn::parse_quote! { (), struct S { #[my_lib(skip)] a: u8 } });
 /// # assert!(ok.is_empty(), "{}", ok);
-/// # // `bad` is an error at the attribute.
 /// # let err = my_check(syn::parse_quote! { (), struct S { #[my_lib(bad)] a: u8 } }).to_string();
 /// # assert!(err.contains("compile_error") && err.contains("`bad` is not allowed"), "{}", err);
 /// ```
@@ -122,7 +120,6 @@ pub struct CheckInput {
 }
 
 impl CheckInput {
-    /// The same input with the declared attribute names.
     pub(crate) fn with_owned(mut self, owned: OwnedAttrs) -> Self {
         self.owned = owned;
         self
@@ -137,7 +134,6 @@ impl CheckInput {
 
 impl Parse for CheckInput {
     fn parse(input: ParseStream) -> Result<Self> {
-        // The call starts with `@announce_format "2"`, unless it was written by hand.
         parse_format(input)?;
         if input.peek(Token![@]) {
             return Err(input.error(
@@ -202,7 +198,6 @@ mod tests {
             s(out),
             "b::check!{@announce_format\"2\"@__announce_attrs[b::check!,f::finish!]{stattrs(my_lib,other)}}"
         );
-        // No names: the state is passed on as it is, and the closure is not run.
         let out = check(q(), &[], |_| panic!("the query is not a call"));
         assert_eq!(
             s(out),
@@ -259,7 +254,6 @@ mod tests {
                 Ok(quote! { pub const SEEN: u8 = 1; })
             },
         );
-        // Whatever the closure returns is the result.
         assert_eq!(s(out), "pubconstSEEN:u8=1;");
         let (args, item, owned, found) = seen.unwrap();
         assert_eq!(args, "x,y");
@@ -270,7 +264,6 @@ mod tests {
         );
         assert_eq!(owned, ["my_lib", "other"]);
         assert_eq!(found, 2);
-        // The closure can change the input (`&mut`) and has no names to own.
         let out = check(syn::parse_quote! { (), struct S; }, &[], |c| {
             assert!(c.owned.is_empty());
             c.args = quote! { changed };
@@ -281,7 +274,6 @@ mod tests {
 
     #[test]
     fn check_turns_errors_into_compile_errors() {
-        // An error of the closure.
         let out = s(check(
             syn::parse_quote! { (), struct S(u8); },
             &[],
@@ -298,7 +290,6 @@ mod tests {
             Ok(TokenStream::new())
         }));
         assert!(!ran && out.contains("compile_error"), "{}", out);
-        // A reserved name, on the query and on the call.
         for input in [
             syn::parse_quote! { @__announce_attrs [ a!, f::finish! ] { st } },
             syn::parse_quote! { (), struct S; },

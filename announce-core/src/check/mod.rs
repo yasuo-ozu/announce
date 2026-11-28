@@ -12,8 +12,8 @@
 //!   not announced.
 //!
 //! A check can own attribute names (`#[my_lib(skip)]`): see
-//! [`OwnedAttrs`](crate::format::OwnedAttrs) for what they are and what they match. What the
-//! definer writes and gets is described in [`#[announce]`][announce-checks]. This page has the
+//! [`OwnedAttrs`](crate::format::OwnedAttrs) for what they are and what they match, and
+//! [`#[announce]`][announce-checks] for what the definer writes and gets. This page has the
 //! protocol between `#[announce]` and the checks, called the *query*, and how to write a check.
 //!
 //! # The query
@@ -92,7 +92,6 @@
 //!     .into()
 //! }
 //! #
-//! # // The query is answered with the names, and the check itself runs on its input.
 //! # let out = my_check(syn::parse_quote! { @__announce_attrs [ me!, next! ] { st } });
 //! # assert!(out.to_string().contains("attrs (my_lib , other)"), "{}", out);
 //! # assert!(my_check(syn::parse_quote! { (), struct S; }).is_empty());

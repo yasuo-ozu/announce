@@ -8,7 +8,6 @@ fn table_of(meta: &str) -> TypeLeak {
     syn::parse_str(&meta.replace("$crate", "crate")).unwrap_or_else(|e| panic!("{}: {}", e, meta))
 }
 
-/// How many entries a table has.
 fn entries_of(table: &TypeLeak) -> usize {
     table.referrer.iter().count()
 }
@@ -30,7 +29,7 @@ fn without_id(meta: &str) -> String {
     format!("{}ID{}", &m[..start], &m[end..])
 }
 
-// H4: a repeater, but only absolute types: the table is there and empty (no entry, no error).
+// A repeater, but only absolute types: the table is there and empty (no entry, no error).
 mod empty {
     pub mod re {
         ::announce_tests::defs::empty_table::NoLeaks! { [::announce_tests::defs::empty_table::NoLeaks!, ::announce_tests::derive::apply_leak!] M }
@@ -50,13 +49,11 @@ fn repeater_with_only_absolute_types_has_an_empty_table() {
         "{}",
         meta
     );
-    // No entry and no error.
     let table = table_of(empty::re::M[0]);
     assert_eq!(entries_of(&table), 0);
     assert!(table.referrer.errors().is_empty());
     // `Entry::type_leak()` is `Some`, with no entry.
     assert_eq!(empty::ty::T, ["[]"]);
-    // The item is unchanged.
     let v = empty::re::NoLeaks {
         a: 1,
         b: vec![2],
@@ -65,7 +62,7 @@ fn repeater_with_only_absolute_types_has_an_empty_table() {
     assert_eq!(v.b, [2]);
 }
 
-// M6: bounds and const generics of the item survive in the table and the item.
+// Bounds and const generics of the item survive in the table and the item.
 mod bounds {
     pub mod bounded {
         ::announce_tests::defs::table_bounds::Bounded! { [::announce_tests::defs::table_bounds::Bounded!, ::announce_tests::derive::apply_leak!] M }
@@ -119,7 +116,7 @@ fn repeater_table_const_generics() {
     assert_eq!(*b.0 .0, 7);
 }
 
-// M7: `allow_std_prelude = true` with a repeater.
+// `allow_std_prelude = true` with a repeater.
 mod prelude {
     pub mod re {
         ::announce_tests::defs::prelude_leak::Holder! { [::announce_tests::defs::prelude_leak::Holder!, ::announce_tests::derive::apply_leak!] M }
@@ -222,7 +219,6 @@ fn a_repeater_table_has_the_errors_and_the_entries() {
         mixed
     );
     assert!(!table_of(m[1]).referrer.errors().is_empty());
-    // No error.
     assert!(table_of(m[2]).referrer.errors().is_empty());
     // The entries: `OnlyErrors` has none, `Mixed` has one (`Local`, and not `Wrap<'_>`).
     assert_eq!(errors::only::T, ["[]"]);

@@ -160,7 +160,6 @@ fn the_payload_keeps_the_attributes_and_meta_lists_them() {
         "{}",
         out
     );
-    // The docs (on the item and on `c`) are not in the payload.
     assert!(
         !out.contains("#[doc=") && !out.contains("documentedfield"),
         "{}",
@@ -225,7 +224,6 @@ fn meta_lists_the_attrs_after_the_checks() {
         metas[2],
         "announce_test_derive::lib_check,announce_test_derive::lib_check,attrs(my_lib)"
     );
-    // No attribute is owned: no `attrs(..)`.
     assert_eq!(
         metas[3],
         "announce_test_derive::no_tuple,$crate::plain_rules_check"
@@ -398,7 +396,6 @@ mod checked_with_derive {
 fn a_check_of_an_item_with_a_derive_runs_through_the_query() {
     let row = checked_with_derive::ONE[0];
     assert_eq!(row.2, "struct CheckedWithDerive");
-    // The check is in META, and no attribute is owned.
     assert_eq!(
         norm(row.1),
         "announce_test_derive::no_tuple(runner),$crate::info(1)"
@@ -493,7 +490,6 @@ fn rest_is_unchanged_through_a_chain_with_and_without_owned_attributes() {
     ] {
         assert_eq!(norm(rest), passed());
         assert_eq!(entries, 2);
-        // One row for each entry, in the order they were visited.
         assert_eq!(owned.len(), 2);
     }
     assert_eq!(owned_first::OWNED, ["my_lib,other,tag,rules", ""]);
