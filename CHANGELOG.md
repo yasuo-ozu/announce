@@ -250,7 +250,8 @@
     Where 0.2.0 wrote `entry.owned_attrs().find(&item)`, write `entry.owned_attributes()?`.
   - `CheckInput::owned` (an `OwnedAttrs`) is `CheckInput::owned_attrs`, a `Vec<Ident>` of the
     names that the check owns, in the order given to `checker`. `CheckInput::owned_attributes()`
-    still gives the owned attributes of the item, in source order.
+    still gives the owned attributes of the item, in source order. The new
+    `CheckInput::owns(attr)` tests one attribute, where 0.2.0 code wrote `input.owned.owns(attr)`.
   - What a name matches is in the docs of `announce::check`.
 - Breaking: `check::checker` takes the names of the attributes it owns as `&[Ident]`
   (`&[syn::parse_quote!(my_lib)]`), where 0.2.0's `announce::helper::check` took `&[&str]`. A name

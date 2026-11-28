@@ -179,6 +179,34 @@ impl CheckInput {
     pub fn owned_attributes(&self) -> Vec<Attribute> {
         OwnedAttrs::from_idents(self.owned_attrs.iter().cloned()).find(&self.item)
     }
+
+    /// Whether `attr` is owned by the check: the first name of its path, without a leading `::`,
+    /// is one of [`owned_attrs`](Self::owned_attrs). It is the rule by which `#[announce]` removes
+    /// the attributes ([what an owned name matches](crate::check#what-an-owned-name-matches)). Use
+    /// it to test an attribute where it is written, for example on the item or on one field.
+    ///
+    /// ```
+    /// # use announce_core as announce;
+    /// # use proc_macro2::TokenStream;
+    /// let run = |input: TokenStream| {
+    ///     announce::check::checker(input, &[syn::parse_quote!(my_lib)], |c| {
+    ///         // `#[my_lib(..)]` marks a field, not the struct.
+    ///         if let syn::Item::Struct(s) = &c.item {
+    ///             if let Some(attr) = s.attrs.iter().find(|a| c.owns(a)) {
+    ///                 return Err(syn::Error::new_spanned(attr, "`#[my_lib]` marks a field"));
+    ///             }
+    ///         }
+    ///         Ok(TokenStream::new())
+    ///     })
+    ///     .to_string()
+    /// };
+    /// assert_eq!(run(syn::parse_quote! { (), struct S { #[my_lib(skip)] a: u8 } }), "");
+    /// let err = run(syn::parse_quote! { (), #[my_lib(skip)] struct S { a: u8 } });
+    /// assert!(err.contains("marks a field"), "{}", err);
+    /// ```
+    pub fn owns(&self, attr: &Attribute) -> bool {
+        OwnedAttrs::from_idents(self.owned_attrs.iter().cloned()).owns(attr)
+    }
 }
 
 impl Parse for CheckInput {
@@ -212,6 +240,29 @@ mod tests {
     use proc_macro2::Span;
     use syn::parse_quote;
     use template_quote::quote;
+
+    #[test]
+    fn owns_is_the_rule_that_removes_the_attributes() {
+        let c: CheckInput = parse_quote! { (), struct S; };
+        assert!(!c.owns(&parse_quote!(#[my_lib])));
+        let c = c.with_owned(OwnedAttrs::from_idents([parse_quote!(my_lib)]));
+        for (attr, owned) in [
+            (quote!(#[my_lib]), true),
+            (quote!(#[my_lib(skip)]), true),
+            (quote!(#[my_lib = 1]), true),
+            (quote!(#[my_lib::tag]), true),
+            (quote!(#[r#my_lib]), true),
+            (quote!(#[::my_lib::tag]), false),
+            (quote!(#[a::my_lib]), false),
+            (quote!(#[my_libs]), false),
+            (quote!(#[doc = "x"]), false),
+        ] {
+            let attr: Attribute = syn::parse::Parser::parse2(Attribute::parse_outer, attr.clone())
+                .unwrap()
+                .remove(0);
+            assert_eq!(c.owns(&attr), owned, "{}", s(&attr));
+        }
+    }
 
     /// The query that `b::check!` gets from `a::check!`.
     fn query() -> TokenStream {
