@@ -12,14 +12,12 @@ macro_rules! detect {
     (@announce_format "2" [$($list:tt)*] $($rest:tt)*) => {
         pub const CALLER: &str = "announce";
     };
-    // Called by hand.
     ($($call:tt)*) => {
         pub const CALLER: &str = "hand";
     };
 }
 
-/// A trampoline of each layout calls `detect!` with the prefix. `$(:: $seg:ident)+`
-/// is the path of the trampoline.
+/// A trampoline of each layout calls `detect!` with the prefix.
 macro_rules! called_by {
     ($($name:ident => $(:: $seg:ident)+;)*) => {$(
         mod $name {

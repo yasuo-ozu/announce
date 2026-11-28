@@ -367,7 +367,6 @@ mod tests {
         assert_eq!(resolved, "#[derive(Debug)]pubstructS{puba:u8,pubb:Local}");
         assert_eq!(entry.owned_attrs().find(&entry.item().unwrap()).len(), 2);
 
-        // With a table: the types go through the repeater, and the attributes are gone too.
         let meta = {
             let mut leaker = type_leak::Leaker::new();
             let item: syn::ItemStruct = syn::parse_quote! { pub struct S { a: u8, b: Local } };
@@ -401,10 +400,8 @@ mod tests {
         assert_eq!(s(&nv[0].path), "a");
         assert_eq!(s(&nv[1].value), "\"x\"");
         assert_eq!(s(&nv[2].value), "1+2");
-        // No args: empty list.
         let m: Meta = syn::parse_quote!(lib::info);
         assert!(args(&m).unwrap().is_empty());
-        // A flag is an error.
         let m: Meta = syn::parse_quote!(lib::info(a = 1, on));
         assert!(args(&m).is_err());
         // Array expressions are expressions; types are not.

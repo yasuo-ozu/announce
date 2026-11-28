@@ -31,7 +31,6 @@ fn the_item_is_used_with_a_trait_object_and_constants_of_its_module() {
     assert_eq!(item.a.n(), 3);
     assert_eq!(item.b.iter().sum::<u8>(), 6);
     assert_eq!(item.c.0, [4, 5, 6]);
-    // The length is the constant of the defining module.
     assert_eq!(item.b.len(), announce_tests::defs::carried::m::N);
 }
 

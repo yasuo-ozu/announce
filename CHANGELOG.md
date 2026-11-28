@@ -28,6 +28,10 @@
 
 ### Changed
 
+- announce requires announce-macros and announce-core of its own version exactly (`=0.3.0`),
+  and so does announce-macros for announce-core. The code that announce-core writes calls
+  hidden items of announce, which may change in any release, so a lock file can no longer
+  mix two releases (a newer announce-core with an older announce).
 - Breaking: the wire format is version 2 (`@announce_format "2"`, `ANNOUNCE_FORMAT`), and so is
   the encoding of the arguments of the runner (`__announce_format_version = "2"`). An item
   announced by announce 0.2 and a macro built with this version, or the reverse, is one error

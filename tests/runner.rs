@@ -62,9 +62,7 @@ fn meta(rows: Rows, key: &str) -> String {
     row.1.split_whitespace().collect()
 }
 
-// The `Announce` of the `announce` that `defs` links. Under `cargo check` and clippy the
-// subcrates and this file link different builds of `announce`, so `announce::Announce`
-// would be another trait there.
+// The `Announce` of the `announce` that `defs` links (see `merge.rs`).
 fn is_announce<T: announce_tests::defs::announce::Announce>() {}
 
 fn norm(s: &str) -> String {
@@ -113,7 +111,6 @@ fn a_renamed_import_is_an_announcement_in_every_order() {
     is_announce::<d::EmitBeforeRenamed>();
     is_announce::<d::EmitAfterRenamed>();
     is_announce::<d::Names>();
-    // The derive of someone else ran.
     let _ = format!("{:?}", d::Names(1).clone());
 }
 
@@ -132,7 +129,6 @@ fn derives_of_other_traits_and_the_bare_attribute() {
     is_announce::<d::AttrThenDeriveBare>();
     is_announce::<d::DeriveThenAttr>();
     is_announce::<d::DeriveAmong>();
-    // The derives ran.
     let _ = format!("{:?}", d::DeriveThenAttr(1));
 }
 
@@ -202,7 +198,6 @@ fn two_announcements_with_checks_that_own_attributes() {
             assert!(m.contains(name), "{}: {}", name, m);
         }
     }
-    // The items compile without the attributes.
     let _ = d::TwoChecks { a: 1, b: 2, t: 3 };
     let _ = d::TwoChecksEnum::B(1);
     is_announce::<d::TwoChecks>();
@@ -226,7 +221,6 @@ fn two_announcements_with_checks_that_own_attributes() {
         "{}",
         out
     );
-    // The docs and the derives are not in it.
     assert!(
         !out.contains("#[derive") && !out.contains("#[doc"),
         "{}",
@@ -372,7 +366,6 @@ fn owned_attributes_below_other_macros() {
     for name in ["my_lib", "other", "tag", "lib_check", "other_check"] {
         assert!(m.contains(name), "{}: {}", name, m);
     }
-    // The payloads keep the attributes, where they were.
     let out = norm(owned_after_pass::OUT);
     assert!(
         out.contains("#[my_lib(x)]pubstructOwnedAfterPass(pubu8);"),
@@ -381,15 +374,9 @@ fn owned_attributes_below_other_macros() {
     );
 }
 
-// ---- A crate of macros and a definer of this file ----
-
-// Several announcements of one item, from several crates, make one trampoline, one
-// `Announce` impl and one META with the entries of all of them.
-//
-// The first announcement puts the runner (the hidden attribute `__announce_runner`) last
-// among the attributes of the item, the others are merged into it, and the runner makes
-// the trampoline once every other macro has run. A second trampoline or `Announce` impl
-// would not compile in `definer`; a check that ran twice would define its constant twice.
+// The same from several crates. The runner is the hidden attribute `__announce_runner`,
+// last among the attributes of the item. A second trampoline or `Announce` impl would not
+// compile in `definer`; a check that ran twice would define its constant twice.
 //
 // - `macros`: a proc-macro crate with attribute macros that stand between the
 //   announcements (one returns its input, one announces what it produces), two checks
@@ -685,7 +672,6 @@ mod crates {
     fn the_attribute_with_its_own_name_twice_is_one_announcement() {
         let rows = rows_a::ALL;
         assert_eq!(rows.len(), 10);
-        // The second `#[announce]` is merged into the runner that the first has put on the item.
         assert_eq!(meta(rows, "BareTwice"), "runner::b");
         assert_eq!(meta(rows, "BareTwiceEnum"), "runner::a,runner::b");
         assert_eq!(meta(rows, "BareTwiceUnion"), "runner::a,runner::b");
@@ -697,8 +683,6 @@ mod crates {
     #[test]
     fn a_renamed_import_is_an_announcement_in_every_order() {
         let rows = rows_a::ALL;
-        // The renamed attribute is merged into the runner: the entries of the announcement
-        // that expanded first come first.
         assert_eq!(meta(rows, "RenamedTwice"), "runner::b");
         assert_eq!(meta(rows, "RenamedAfterPass"), "runner::a,runner::b");
         assert_eq!(meta(rows, "RenamedAmongPass"), "runner::a,runner::b");
@@ -714,7 +698,6 @@ mod crates {
             meta(rows, "EmitAfterRenamed"),
             "runner::a,runner::b,runner::e"
         );
-        // Under both names and the full path, with a derive of someone else.
         assert_eq!(meta(rows, "Names"), "runner::a,runner::b,runner::c");
         is_announced::<definer::RenamedTwice>();
         is_announced::<definer::RenamedAfterPass>();
@@ -723,7 +706,6 @@ mod crates {
         is_announced::<definer::EmitBeforeRenamed>();
         is_announced::<definer::EmitAfterRenamed>();
         is_announced::<definer::Names>();
-        // The derive of someone else ran.
         let _ = format!("{:?}", definer::Names(1).clone());
     }
 
@@ -731,7 +713,6 @@ mod crates {
     fn derives_of_other_traits_do_not_stop_the_announcements_from_merging() {
         let rows = rows_b::ALL;
         assert_eq!(meta(rows, "AttrThenDerive"), "runner::a");
-        // The bare attribute expands first, the attribute below it is merged into its runner.
         assert_eq!(meta(rows, "DeriveThenAttr"), "runner::b,runner::a");
         is_announced::<definer::AttrThenDerive>();
         is_announced::<definer::DeriveThenAttr>();
@@ -741,7 +722,6 @@ mod crates {
     #[test]
     fn checks_of_several_announcements_are_united_and_asked_once() {
         let rows = rows_b::ALL;
-        // The checks of both announcements, the names that each owns, and the META of both.
         for key in ["TwoChecks", "TwoChecksEnum"] {
             let m = meta(rows, key);
             assert!(
@@ -755,7 +735,6 @@ mod crates {
                 assert!(m.contains(name), "{}: {}", key, m);
             }
         }
-        // The items compile without the attributes that the checks own.
         let _ = definer::TwoChecks { a: 1, b: 2, t: 3 };
         let _ = (definer::TwoChecksEnum::A, definer::TwoChecksEnum::B(1));
         is_announced::<definer::TwoChecks>();
@@ -1035,7 +1014,6 @@ fn the_items_and_copies_of_fragments_with_a_check_have_the_parentheses_that_matt
         c: s.c,
     };
     assert_eq!((c.a, c.b, c.c), (1, [2, 3], None));
-    // `$e * 3` with `$e` = `1 + 2` is `(1 + 2) * 3`: 9 and not 7, in the item and in the copy.
     let nine: strict::checked::Nine = [0; 9];
     assert_eq!(nine.len(), 9);
     let nine: strict::checked::NineAfterPass = [0; 9];
@@ -1044,7 +1022,6 @@ fn the_items_and_copies_of_fragments_with_a_check_have_the_parentheses_that_matt
     assert_eq!(nine.len(), 9);
     let nine: strict::copies::checked_nine_after_pass::copied::NineAfterPass = [0; 9];
     assert_eq!(nine.len(), 9);
-    // A trait object keeps its parentheses.
     let x: strict::checked::Reference = &5u8;
     assert!(x.is::<u8>());
     let x: strict::checked::ReferenceAfterPass = &5u8;
@@ -1101,7 +1078,6 @@ fn a_fragment_keeps_its_group_through_the_checks() {
     assert!(x.is::<u8>());
     let x: fragment_copies::CheckedBelowPassCopy = &5u8;
     assert!(x.is::<u8>());
-    // `$e * 3` with `$e` = `1 + 2` is `(1 + 2) * 3` = 9, and not `1 + 2 * 3` = 7.
     let a: d::ArrayChecked = [0; 9];
     assert_eq!(a.len(), 9);
     let a: d::ArrayCheckedAfterPass = [0; 9];

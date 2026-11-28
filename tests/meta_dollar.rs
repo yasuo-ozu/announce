@@ -92,7 +92,6 @@ fn an_error_of_type_leak_with_dollar_comes_out_as_written() {
         assert!(
             text.starts_with("type_leak(repeater=$crate::meta_dollar::__meta_dollar_repeater,id=")
         );
-        // The table reads back, with the error and the entry (`Local`) next to it.
         let table = table_of(meta);
         let errors = table.referrer.errors();
         assert_eq!(errors.len(), 1, "{}", text);

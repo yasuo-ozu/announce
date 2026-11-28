@@ -162,11 +162,9 @@ pub struct Input {
 
 impl Parse for Input {
     fn parse(input: ParseStream) -> Result<Self> {
-        // `@announce_format "2"` comes first, before everything else.
         let format = parse_format(input)?;
-        // The `@__announce_self { path }` and `@__announce_dollar { $ }`
-        // prefixes are meant for trampolines; skip them if a callback
-        // receives them.
+        // The `@__announce_self { path }` and `@__announce_dollar { $ }` prefixes are for
+        // trampolines: skip them if a callback receives them.
         while input.peek(Token![@]) {
             let fork = input.fork();
             let _: Token![@] = fork.parse()?;
@@ -197,10 +195,9 @@ impl Parse for Input {
                     syn::parse::discouraged::Speculative::advance_to(input, &fork);
                 }
                 Err(e) => {
-                    // `KEY =>` means an entry was intended: report it instead
-                    // of silently treating it as REST.
-                    // (`KEY => [` or `KEY => {` only; `foo! => bar` is valid
-                    // REST.)
+                    // `KEY =>` means an entry was intended: report it instead of silently
+                    // treating it as REST (`KEY => [` or `KEY => {` only; `foo! => bar` is valid
+                    // REST).
                     let probe = input.fork();
                     if probe.parse::<Cont>().is_ok()
                         && probe.parse::<Token![=>]>().is_ok()
@@ -245,12 +242,10 @@ impl Input {
         self.fetch_conts(new.into_iter().collect())
     }
 
-    /// The bookkeeping of [`fetch`](Self::fetch) and [`gather`](Self::gather):
-    /// refuses a continuation that was fetched before and left no entry,
-    /// records the new ones in the options group, and invokes `[new.., <list>]`.
+    /// What [`fetch`](Self::fetch) and [`gather`](Self::gather) share: refuses a continuation
+    /// that was fetched before and left no entry, and records the new ones.
     fn fetch_conts(&self, new: Vec<Cont>) -> TokenStream {
-        // Already fetched once, but no entry came back: not a trampoline. The
-        // bookkeeping travels in the options group.
+        // Already fetched once, but no entry came back: not a trampoline.
         let fetched = self.fetched_paths();
         if let Some(c) = new
             .iter()
@@ -344,10 +339,8 @@ impl Input {
     /// # }
     /// #
     /// # let needed = || vec![Cont::bang(syn::parse_quote!(a::S))];
-    /// # // `a::S!` is there: `gather` is ready.
     /// # let input: Input = syn::parse_quote! { [cb!] a::S! => [] { struct S; } };
     /// # assert_eq!(run(input, needed())?.to_string(), "struct S ;");
-    /// # // It is missing: the tokens fetch it and call the callback again.
     /// # let out = run(syn::parse_quote! { [cb!] }, needed())?.to_string();
     /// # assert!(out.starts_with("a :: S !") && out.contains("cb !"), "{}", out);
     /// # Ok::<(), syn::Error>(())
@@ -383,7 +376,6 @@ impl Input {
     ///     Ok(quote!(const COUNT: usize = #n;))
     /// }
     /// #
-    /// # // `a::S` is not there yet: the check goes in front of the fetch.
     /// # let input: Input = syn::parse_quote! { [cb!] };
     /// # let out = run(input, vec![syn::parse_quote!(a::S)])?.to_string();
     /// # assert!(out.starts_with("const _ : () ="), "{}", out);
@@ -504,13 +496,11 @@ mod tests {
     fn fetch_prepends_and_returns() {
         let input: Input = syn::parse_quote! { [me!, next!] a::F! => [] { struct S; } (rest) };
         let out = s(input.fetch([Cont::bang(syn::parse_quote!(g::G))]));
-        // The fetch is recorded in the options group.
         assert_eq!(
             out,
             "g::G!{@announce_format\"2\"(__announce_fetched(g::G))[g::G!,me!,next!]a::F!=>[]{structS;}(rest)}"
         );
         assert_eq!(Cont::bang(syn::parse_quote!(a::F)), input.entries[0].key);
-        // Nothing to fetch: nothing to record.
         let out = s(input.fetch([]));
         assert_eq!(
             out,
@@ -520,9 +510,7 @@ mod tests {
 
     #[test]
     fn fetch_of_a_path_that_left_no_entry_is_an_error() {
-        // The bookkeeping of `gather`, shared. `g::G`
-        // was fetched, the callback is called again and has no entry for it.
-        // (`g::G` forwarded to `me` without adding an entry.)
+        // `g::G` was fetched, and the callback is called again with no entry for it.
         let again: Input = syn::parse_quote! {
             (__announce_fetched(g::G)) [me!] a::F! => [] { struct S; }
         };
@@ -531,17 +519,14 @@ mod tests {
             out,
             "compile_error!{\"announce:`g::G!`wasfetchedbutdidnotprovideadefinition;isitan`#[announce]`trampoline?\"}"
         );
-        // The same message as `gather`.
         let from_gather = match again.gather([Cont::bang(syn::parse_quote!(g::G))]) {
             Gather::Fetch(ts) => s(ts),
             Gather::Ready(_) => panic!(),
         };
         assert_eq!(out, from_gather);
-        // Generic arguments do not hide the path.
         let out = s(again.fetch([Cont::bang(syn::parse_quote!(g::G<u8>))]));
         assert!(out.contains("wasfetchedbutdidnotprovide"), "{}", out);
-        // A path that did answer (an entry is there) may be fetched again, and
-        // other paths are fetched as usual; the record grows.
+        // A path that did answer may be fetched again; other paths are fetched as usual.
         let answered: Input = syn::parse_quote! {
             (mine, __announce_fetched(g::G)) [me!] g::G! => [] { struct G; }
         };
@@ -557,7 +542,6 @@ mod tests {
             "{}",
             out
         );
-        // One of several missing paths is enough for the error.
         let out = s(again.fetch([
             Cont::bang(syn::parse_quote!(h::H)),
             Cont::bang(syn::parse_quote!(g::G)),
@@ -568,7 +552,6 @@ mod tests {
     #[test]
     fn fetch_and_gather_share_the_record() {
         let input: Input = syn::parse_quote! { [me!] };
-        // `gather` fetches `g::G` ...
         let first = match input.gather([Cont::bang(syn::parse_quote!(g::G))]) {
             Gather::Fetch(ts) => ts,
             Gather::Ready(_) => panic!(),
@@ -577,13 +560,10 @@ mod tests {
             s(&first),
             "g::G!{@announce_format\"2\"(__announce_fetched(g::G))[g::G!,me!]}"
         );
-        // ... and the callback, called again by a non-trampoline, fetches it
-        // raw: the error is the same whichever one is used.
         let body: Input =
             syn::parse2(template_quote::quote! { (__announce_fetched(g::G)) [me!] }).unwrap();
         assert!(s(body.fetch([Cont::bang(syn::parse_quote!(g::G))]))
             .contains("wasfetchedbutdidnotprovide"));
-        // And the other way round.
         let raw = input.fetch([Cont::bang(syn::parse_quote!(g::G))]);
         assert_eq!(
             s(&raw),
@@ -671,7 +651,6 @@ mod tests {
         let items: Vec<String> = input.option_items().into_iter().map(s).collect();
         assert_eq!(items, ["expr", "other", "ns(1,2)"]);
         assert!(input.has_option("other"));
-        // No options group: no items.
         let plain: Input = syn::parse_quote! { [cb!] REST };
         assert!(plain.option_items().is_empty());
     }
@@ -698,7 +677,6 @@ mod tests {
         assert_eq!(s(input.entries[0].key.path()), "a::F");
         assert_eq!(s(&input.entries[0].meta[0]), "x::check(1)");
         assert_eq!(s(&input.rest), "(rest)");
-        // The prefix is dropped on `forward` and `fetch`.
         let out = s(input.forward().unwrap());
         assert!(!out.contains("__announce_dollar"), "{}", out);
     }
@@ -731,7 +709,6 @@ mod tests {
         let input: Input = syn::parse2(ts).unwrap();
         assert!(input.has_option("o"));
         assert_eq!(input.list.0.len(), 1);
-        // The prefixes are dropped on `forward`.
         let ts = template_quote::quote! { @ __announce_self { F } [cb!, n!] };
         let out = s(syn::parse2::<Input>(ts).unwrap().forward().unwrap());
         assert!(!out.contains("__announce_self"), "{}", out);
@@ -741,7 +718,6 @@ mod tests {
     fn input_rejects_other_prefixes() {
         assert!(syn::parse2::<Input>(template_quote::quote! { @ other { x } [cb!] }).is_err());
         assert!(syn::parse2::<Input>(template_quote::quote! { @ [cb!] }).is_err());
-        // The prefix alone is not an input.
         let dollar = mk_dollar();
         let ts = template_quote::quote! { @ __announce_dollar { #dollar } };
         assert!(syn::parse2::<Input>(ts).is_err());

@@ -79,9 +79,8 @@
 //!   lines in the messages are those of the copy. A span in another subcrate has no
 //!   source to show; its label is printed as a note.
 //! - `should_error = "aborting due to N previous errors\n"` pins the number of errors,
-//!   and with the `\n` that there is no warning (`..; M warnings emitted\n` otherwise):
-//!   trybuild compared the whole output, the other expectations only look for what they
-//!   name.
+//!   and with the `\n` that there is no warning (`..; M warnings emitted\n` otherwise).
+//!   The other expectations only look for what they name.
 //! - The UI texts are those of current compilers; `tools/msrv.sh` empties `tests/ui_*.rs`
 //!   for the old ones.
 
@@ -93,7 +92,7 @@ pub mod derive {
     use proc_macro2::TokenStream as TokenStream2;
     use template_quote::{quote, ToTokens};
 
-    /// announce-aware derive: redirects trampolines to `::announce_tests::defs::conflict::ParseAnnounce!`.
+    /// announce-aware derive: redirects trampolines to `defs::conflict::ParseAnnounce!`.
     #[proc_macro_derive(Parse)]
     pub fn derive_parse(input: TokenStream) -> TokenStream {
         let input: TokenStream2 = input.into();
@@ -346,10 +345,9 @@ pub mod derive {
         .into()
     }
 
-    /// A check that reads the attribute query by hand and asserts that the list is
-    /// headed by this very macro (`head_probe!`, whatever path it is written with):
-    /// the head of the list is the macro being called. It owns `probed`, and answers
-    /// with `Query::answer`, which drops the head and calls the next element.
+    /// A check that reads the attribute query by hand and asserts that the list is headed by
+    /// this very macro (`head_probe!`, whatever path it is written with). It owns `probed`,
+    /// and answers with `Query::answer`, which drops the head and calls the next element.
     #[proc_macro]
     pub fn head_probe(input: TokenStream) -> TokenStream {
         use announce::check::CheckCall;
@@ -384,8 +382,7 @@ pub mod derive {
         }
     }
 
-    /// A check written the way checks were before the attribute query existed: it
-    /// parses `CheckInput` and does not answer the query.
+    /// A check that parses `CheckInput` and does not answer the attribute query.
     #[proc_macro]
     pub fn old_style_check(input: TokenStream) -> TokenStream {
         match syn::parse::<announce::check::CheckInput>(input) {
@@ -545,10 +542,10 @@ pub mod derive {
         .into()
     }
 
-    /// Records, for every entry in visiting order, `pub const <REST>: &[(&str, usize, usize, String)]`
-    /// is not possible in a const, so the rows are strings: `"names|in item|in stripped"`:
-    /// the owned attribute names of the entry (`Entry::owned_attrs`, comma separated), the
-    /// number of owned attributes in `Entry::item` and in `Entry::item_without_owned_attrs`.
+    /// Records `pub const <REST>: &[&str]`, a row `"names|in item|in stripped"` for every entry
+    /// in visiting order: the owned attribute names of the entry (`Entry::owned_attrs`, comma
+    /// separated), the number of owned attributes in `Entry::item` and in
+    /// `Entry::item_without_owned_attrs`.
     #[proc_macro]
     pub fn owned_report(input: TokenStream) -> TokenStream {
         announce::format::callback(input.into(), |input| {
@@ -665,7 +662,8 @@ pub mod derive {
     /// `apply_leak_as! { [..] NAME TYPE }`: re-emits every entry's item with its table applied and
     /// `Self` written as `TYPE` (type-leak's `Visitor::with_self`): for an item whose entries
     /// name `Self`, `TYPE` is the definer's own type, the one that the impl of the repeater is
-    /// for. It ends with `Referrer::finish()` after the visit. Records the number of entries as `pub const NAME: usize`.
+    /// for. It ends with `Referrer::finish()` after the visit. Records the number of entries as
+    /// `pub const NAME: usize`.
     #[proc_macro]
     pub fn apply_leak_as(input: TokenStream) -> TokenStream {
         use syn::visit_mut::VisitMut;
@@ -947,12 +945,10 @@ pub mod derive {
 
     /// An attribute macro of another crate that happens to be called `announce`, like
     /// `#[metrics::announce(level = 2)]`. It returns the item and a constant next to it:
-    /// `#[announce(level = N)]` makes `FOREIGN_<ITEM>_<N>: u32 = N`, and any other arguments
-    /// (also none, or `meta = path`, which are arguments of ours as well) make
-    /// `FOREIGN_<ITEM>_ARGS: &str`, the arguments without spaces. `#[announce]` must never
-    /// take it for an announcement or swallow it: not by the path
-    /// `announce_test_derive::announce`, nor when it is imported and written as the bare
-    /// `#[announce(level = 2)]`, `#[announce]` or `#[announce(meta = path)]`.
+    /// `FOREIGN_<ITEM>_<N>: u32 = N` for `level = N`, else `FOREIGN_<ITEM>_ARGS: &str`, the
+    /// arguments without spaces (also for none, or `meta = path`, which are ours as well).
+    /// `#[announce]` must never take it for an announcement or swallow it, whether it is
+    /// written with its path or imported and written bare.
     #[proc_macro_attribute]
     pub fn announce(attr: TokenStream, item: TokenStream) -> TokenStream {
         let attr: TokenStream2 = attr.into();
@@ -1026,12 +1022,10 @@ pub mod derive {
         find(state.clone()).unwrap_or_default()
     }
 
-    /// A check that counts the queries it is asked. It answers the query of an item with
-    /// an attribute name that owns the number of the answer, `queried_0` for the first
-    /// query that it answers for that item, `queried_1` for the second, ..., so META lists
-    /// `attrs(queried_0)` if the query was sent once. A query that is sent again
-    /// for the same item shows in the names. (A thread-local counter: the compiler
-    /// expands macros on one thread.)
+    /// A check that counts the queries it is asked. It answers the query of an item with the
+    /// attribute name `queried_<n>`, `n` counting the queries it has answered for that item, so
+    /// META lists `attrs(queried_0)` if the query was sent once and a repeated query shows in
+    /// the names. (A thread-local counter: the compiler expands macros on one thread.)
     #[proc_macro]
     pub fn count_query(input: TokenStream) -> TokenStream {
         use announce::check::CheckCall;
@@ -1182,9 +1176,10 @@ pub mod defs {
     use announce::announce;
 
     pub mod carried {
-        //! Types that name something of this module without being a path to it, carried by a `repeater`:
-        //! a trait object, an array length and a const generic argument. Without a `repeater` the same
-        //! items fail (`audit3_errors` and `repeater_required` in `tests/ui_leak.rs`).
+        //! Types that name something of this module without being a path to it, carried by a
+        //! `repeater`: a trait object, an array length and a const generic argument. Without a
+        //! `repeater` the same items fail (`audit3_errors` and `repeater_required` in
+        //! `tests/ui_leak.rs`).
 
         use announce::announce;
 
@@ -1364,7 +1359,8 @@ pub mod defs {
             }
         }
 
-        /// With owned attributes the derive emits the item (not [`#[announce]`](macro@announce)): it keeps its docs.
+        /// With owned attributes the derive emits the item (not
+        /// [`#[announce]`](macro@announce)): it keeps its docs.
         #[announce(crate::rules_check)]
         pub struct Owned {
             /// Doc of a.
@@ -1376,13 +1372,12 @@ pub mod defs {
     }
     pub mod large {
         //! Items of more than 300 tokens (the threshold of `layout = auto`): their trampoline
-        //! holds the item once (`Layout::Single`). Each one is well over 300
-        //! tokens; `tests/large.rs` runs them through every route and
-        //! `large_errors` in `tests/ui_trampoline.rs` pins the errors only that layout has.
+        //! holds the item once (`Layout::Single`). `tests/large.rs` runs them through every
+        //! route and `large_errors` in `tests/ui_trampoline.rs` pins the errors only that
+        //! layout has.
 
         use super::announce;
 
-        // A trait with 30 required methods.
         #[announce]
         pub trait BigTrait {
             fn m0(&self, x: u32) -> u32;
@@ -2111,7 +2106,6 @@ pub mod defs {
         pub use announce_test_derive::big_parse_attr;
         pub use announce_test_derive::BigParse;
 
-        // A large item with a check and `meta`.
         #[announce(announce_test_derive::no_tuple(big), meta = my_lib::info(big))]
         pub struct BigChecked {
             pub f0: u32,
@@ -2508,8 +2502,8 @@ pub mod defs {
     }
     pub mod merge {
         //! Items with several announcements: `#[announce]` attributes, next to derives of other
-        //! traits, and macros that announce what they produce. Each of them must make one trampoline and one
-        //! `Announce` impl, whose META holds the entries of all announcements
+        //! traits, and macros that announce what they produce. Each of them must make one
+        //! trampoline and one `Announce` impl, whose META holds the entries of all announcements
         //! (`tests/merge.rs` reads it). Nothing here may be an error.
 
         #![allow(dead_code)]
@@ -2633,8 +2627,7 @@ pub mod defs {
 
         // ---- checks run once each --------------------------------------------------
 
-        /// Both announcements list `tick(shared)`: an exact duplicate, run once. `tick`
-        /// leaves a constant, so a second run would define it twice.
+        /// Both announcements list `tick(shared)`: an exact duplicate, run once.
         #[announce(tick(left), tick(shared), meta = merge::a)]
         #[::announce::announce(tick(shared), tick(right), meta = merge::b)]
         pub struct Ticked(pub u8);
@@ -2784,7 +2777,8 @@ pub mod defs {
             (@announce_format "2" ($($args:tt)*), $($item:tt)*) => {};
         }
 
-        /// Attributes on every kind of position of a struct. The definer is not built with `cfg(test)`.
+        /// Attributes on every kind of position of a struct. The definer is not built with
+        /// `cfg(test)`.
         #[announce(announce_test_derive::record_attrs)]
         #[derive(Clone, Debug, PartialEq)]
         pub struct Fields {
@@ -2954,7 +2948,8 @@ pub mod defs {
             }
         }
 
-        /// A mock: its copy in the `const _` block is compiled too, and must not have the attributes.
+        /// A mock: its copy in the `const _` block is compiled too, and must not have the
+        /// attributes.
         pub mod mocks {
             use super::announce;
 
@@ -3043,14 +3038,6 @@ pub mod defs {
         //! `tests/paths.rs` reads the META of the trampolines made here. Nothing here
         //! may be an error: a second trampoline or `Announce` impl would not compile, and a
         //! check that ran twice for one item would define its constant twice.
-        //!
-        //! - other crates' attributes that are called `announce` are not announcements, and keep
-        //!   working next to ours;
-        //! - a renamed import (`use announce::announce as ann`) is an announcement;
-        //! - derives of other traits, above and below the attributes;
-        //! - checks that own attributes, next to other announcements, asked once;
-        //! - items that are not emitted (`emit_item = false`, `mock`);
-        //! - macros that announce what they produce.
 
         #![allow(dead_code)]
 
@@ -3243,9 +3230,7 @@ pub mod defs {
         #[my_lib(on_item)]
         pub struct OwnedAndEmitted(pub u8);
 
-        /// The query is sent once for each announcement. `count_query` owns the name
-        /// `queried_<n>`, where `n` counts the queries it has answered for the item: `queried_0`
-        /// is the first and only query of an announcement.
+        /// The query is sent once for each announcement: `queried_0` and no more.
         #[::announce::announce(count_query)]
         #[passthrough]
         pub struct QueriedOnce(pub u8);
@@ -3290,8 +3275,7 @@ pub mod defs {
         #[::announce::announce(meta = paths::b)]
         pub struct NotEmittedBelow(pub u8);
 
-        /// `emit_item = false` is on a later announcement of a trait here. For a struct, enum or
-        /// union without generics it has to be on the first (see the UI test `merge_not_first`).
+        /// `emit_item = false` on a later announcement of a trait (see the module `merge`).
         #[::announce::announce(meta = paths::b)]
         #[::announce::announce(emit_item = false, meta = paths::a)]
         pub trait NotEmittedAbove {}
@@ -3525,13 +3509,6 @@ pub mod defs {
         //! merged into it, and the runner makes one trampoline and one `Announce` impl when it
         //! expands (a second trampoline would not compile). The META of the trampolines is read by
         //! `tests/runner.rs`.
-        //!
-        //! - the attribute with its own name, and a renamed import of it, in every order and with
-        //!   macros between;
-        //! - derives of other traits, above and below the attribute, and the bare attribute;
-        //! - checks that own attributes (on the item, in fields, in a `cfg_attr`), two
-        //!   announcements with checks of their own, the query asked once for each;
-        //! - the items that are not structs, and the other macros.
         #![allow(dead_code)]
 
         use announce::announce;
@@ -3715,8 +3692,7 @@ pub mod defs {
             pub d: u8,
         }
 
-        /// The query is sent once for each announcement: `count_query` owns `queried_<n>` for
-        /// the n-th query that it answers for an item.
+        /// The query is sent once for each announcement.
         #[ann(count_query)]
         pub struct RunQueriedOnce(pub u8);
 
@@ -3734,7 +3710,7 @@ pub mod defs {
         #[announce(meta = runner::b)]
         pub struct RunQueriedWithDerive(pub u8);
 
-        /// Each check runs once (`tick` leaves a constant: a second run would define it twice).
+        /// Each check runs once.
         #[ann(tick(left), tick(shared), meta = runner::a)]
         #[ann(tick(shared), tick(right), meta = runner::b)]
         pub struct Ticked(pub u8);
@@ -3932,8 +3908,6 @@ pub mod defs {
         }
         use inner::Meters;
 
-        /// A point.
-        ///
         /// A check (that owns the attribute `my_lib`), a `meta = ..` entry and a doc
         /// comment: the docs are not in the payload, the owned attribute is.
         #[announce(announce_test_derive::lib_check, meta = crate::info(1))]
@@ -4346,8 +4320,8 @@ pub mod defs {
             pub b: Local,
         }
 
-        /// A `pub` item that names `Self`: the impl of the entry is for `()`, and writes the type of
-        /// the item for `Self`.
+        /// A `pub` item that names `Self`: the impl of the entry is for `()`, and writes the type
+        /// of the item for `Self`.
         #[deprecated]
         #[announce(repeater = crate::deprecated_items::__deprecated_repeater)]
         pub struct PubSelf {
@@ -4548,7 +4522,6 @@ pub mod defs {
         pub mod nested {
             use super::announce;
 
-            /// A `pub` struct.
             #[announce(
                 mock = ::core::option::Option,
                 repeater = crate::mock_in_place::repeater::__mock_repeater
@@ -4614,7 +4587,6 @@ pub mod defs {
                 use super::super::Outer;
                 use ::core::fmt::Debug;
 
-                /// What the module has.
                 pub struct In(pub Outer);
 
                 impl In {
@@ -4632,7 +4604,6 @@ pub mod defs {
             /// What the mocks of this module name.
             pub struct Local;
 
-            /// A `pub` struct.
             #[::announce::announce(
                 mock = ::core::option::Option,
                 repeater = crate::mock_in_place::repeater::__mock_repeater
@@ -4682,7 +4653,6 @@ pub mod defs {
         /// copy of the mock: they are impls of a trait of the repeater, that the table allows to be
         /// non-local, as for any item with a `repeater` in a function body.)
         pub fn in_a_fn() -> &'static [(&'static str, &'static str, &'static str)] {
-            /// The type of the mock, in the body.
             pub struct InFn;
 
             #[announce(
@@ -4707,7 +4677,6 @@ pub mod defs {
             /// An impl in the copy of a module of a function body: it is local to the block.
             #[announce(mock = ::core::option)]
             pub mod inline {
-                /// What the module has.
                 #[derive(Clone)]
                 pub struct In;
 
@@ -4772,8 +4741,8 @@ pub mod defs {
         }
     }
 
-    /// Type-leak: `Local` resolves only in this crate; with `(type_leak)` the
-    /// payload refers to it through `crate::leaky::__leaky_repeater`.
+    /// `Local` resolves only in this crate; with a `repeater` the payload refers to it through
+    /// `crate::leaky::__leaky_repeater`.
     pub mod leaky {
         use super::announce;
 
@@ -4801,7 +4770,7 @@ pub mod defs {
         pub struct NoRepeater;
     }
 
-    /// Regressions: `crate::` after a single `:` and `$crate` in a payload macro.
+    /// `crate::` after a single `:`, and `$crate` in a payload macro.
     pub mod crate_paths2 {
         use super::announce;
         pub struct Foo(pub u8);
@@ -4853,7 +4822,6 @@ pub mod defs {
         }
     }
 
-    /// These used to break the definer's own build.
     pub mod audit_high {
         use super::announce;
 
@@ -4873,7 +4841,6 @@ pub mod defs {
         #[announce]
         pub trait UsesOwnSend: crate::audit_high::own::Send {}
 
-        /// Raw identifier.
         #[announce]
         #[allow(non_camel_case_types)]
         pub struct r#match;
@@ -4911,7 +4878,6 @@ pub mod defs {
         pub struct ArrLocal<const N: usize>(pub [Local; N]);
     }
 
-    /// Repeater tables and the analysis.
     pub mod audit3 {
         use super::announce;
 
@@ -4930,22 +4896,22 @@ pub mod defs {
         use inner::{Local, LocalG, LocalL};
         pub const N: usize = 3;
 
-        /// #1: method-level generics and lifetimes in interned types.
+        /// Method-level generics and lifetimes in interned types.
         #[announce(repeater = crate::audit3::__audit3_repeater)]
         pub trait MethodGenerics {
             fn f<U>(&self, x: LocalG<U>) -> U;
             fn g<'a>(&'a self, x: &'a u8) -> LocalL<'a>;
         }
 
-        /// #2: a bound mentioning an interned type.
+        /// A bound mentioning an interned type.
         #[announce(repeater = crate::audit3::__audit3_repeater)]
         pub struct Bnd<T: ::core::convert::From<Local>>(pub T, pub Local);
 
-        /// #3: a default type parameter that is an interned type.
+        /// A default type parameter that is an interned type.
         #[announce(repeater = crate::audit3::__audit3_repeater)]
         pub struct Dflt<T = Local>(pub T);
 
-        /// #5: absolute value paths.
+        /// Absolute value paths.
         #[announce]
         pub enum Discr {
             A = crate::audit3::N as isize,
@@ -4998,11 +4964,10 @@ pub mod defs {
         pub struct NoLeaks2;
     }
 
-    /// An entry that names `Self` has its impl for what `Self` means: for the `pub` struct, an impl
-    /// for `()` that writes `Holder` for `Self`, and for a trait any implementor
-    /// (`impl<__S: Shape> ..`). The
-    /// definition compiles, and a consumer in another crate resolves the item with
-    /// `Entry::item_resolved` (`tests/type_leak.rs`).
+    /// An entry that names `Self` has its impl for what `Self` means: for the `pub` struct, an
+    /// impl for `()` that writes `Holder` for `Self`, and for a trait any implementor
+    /// (`impl<__S: Shape> ..`). The definition compiles, and a consumer in another crate
+    /// resolves the item with `Entry::item_resolved` (`tests/type_leak.rs`).
     pub mod self_entries {
         use super::announce;
 
@@ -5233,8 +5198,7 @@ pub mod defs {
         pub struct Present;
     }
 
-    /// The repeater of type-leak 0.9: every entry is written from the context of
-    /// the scope where its type occurs, and const
+    /// Every entry is written from the context of the scope where its type occurs, and const
     /// generics of every primitive type are carried.
     pub mod contexts {
         use super::announce;
@@ -5257,7 +5221,7 @@ pub mod defs {
         }
         use inner::{Flag, Local, G, GC, W};
 
-        /// A: the bound `X: Clone` of `f` must not reach the impl of `G<X>`.
+        /// The bound `X: Clone` of `f` must not reach the impl of `G<X>`.
         #[announce(repeater = crate::contexts::__contexts_repeater)]
         pub trait SameTextTwice {
             fn f<X: ::core::clone::Clone>(&self, x: X) -> GC<X>;

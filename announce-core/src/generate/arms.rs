@@ -190,7 +190,6 @@ fn direct_arms(fallback: &Ident, v: &Variant) -> TokenStream {
     ));
     if *needs_dollar {
         out.extend(quote! {
-            // Re-invoke through the head path, adding a real `$`.
             (#format_pat $( ($($o:tt)*) )? [ $($hp:ident)? $(:: $hs:ident)* ! $($l:tt)* ] $($r:tt)*) => {
                 $($hp)? $(:: $hs)* ! { #format_out @__announce_dollar { $ } $( ($($o)*) )? [ $($hp)? $(:: $hs)* ! $($l)* ] $($r)* }
             };
@@ -277,9 +276,9 @@ fn arms(fallback: &Ident, plain: &Variant, single: bool) -> TokenStream {
     out
 }
 
-/// `trampoline` of the tests, with the pass that makes the payload from `source`: the
-/// escaping of `$`, the rewriting of `crate::` and (for the tokens of a
-/// [`Prepared`](super::Prepared)) the dropping of the marked attributes are one pass over it.
+/// The trampoline: the generated macro and its re-export. The payload is made from `source` by
+/// `pass` in one pass: the escaping of `$`, the rewriting of `crate::` and (for the tokens of a
+/// [`Prepared`](super::Prepared)) the dropping of the marked attributes.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn trampoline_with(
     ident: &Ident,
@@ -341,9 +340,6 @@ pub(super) fn trampoline_with(
     let (payload, counts) = apply(source, &pass);
     t.step("payload");
     let single = is_single(opts.layout, meta_count.tokens + counts.tokens);
-    // Global options other than a leading `expr` are not interpreted by the
-    // trampoline; they are forwarded unchanged (a namespace for helpers, e.g.
-    // `gather`'s bookkeeping).
     let plain = Variant {
         meta,
         payload,
@@ -393,11 +389,9 @@ mod tests {
     use crate::generate::{plain, CFG, DOC};
     use proc_macro2::{Delimiter, TokenTree};
 
-    /// The generated macro and its re-export, carrying `payload` (item tokens)
-    /// with META = checks, `meta =` entries, `attrs(..)` (the owned attribute
-    /// names), `mock(..)` and `extra_meta`. (The code goes through
-    /// [`trampoline_with`]; this is its form for tokens that need no more than the
-    /// escaping, which the tests use.)
+    /// The generated macro and its re-export, carrying `payload` (item tokens) with META = checks,
+    /// `meta =` entries, `attrs(..)` (the owned attribute names), `mock(..)` and `extra_meta`. It
+    /// goes through [`trampoline_with`] with the escaping only.
     fn trampoline(
         ident: &Ident,
         vis: &Visibility,
@@ -521,7 +515,6 @@ mod tests {
             for banned in ["macro_export", "proc_macro", "cfg"] {
                 assert!(!out.contains(banned), "`{}`: {}", shown, out);
             }
-            // One re-export, with the visibility of the item.
             assert_eq!(
                 out.matches("use__announce_S_").count(),
                 1,
@@ -550,9 +543,8 @@ mod tests {
     fn single_layout_holds_the_item_once() {
         let out = emitted(Layout::Single, struct_of(3));
         assert_eq!(out.matches("marker_zzz").count(), 1, "{}", out);
-        // The item arm, the call it makes, and the output arms (three next
-        // shapes, and the `(expr)` error) matching the two groups as one `tt`
-        // each.
+        // The item arm, the call it makes, and the output arms (three next shapes and the `(expr)`
+        // error) matching the two groups as one `tt` each.
         assert_eq!(out.matches("@__announce_emit[").count(), 1, "{}", out);
         assert_eq!(
             out.matches("@__announce_emit$__announce_m:tt$__announce_i:tt")
@@ -758,7 +750,6 @@ mod tests {
                     i,
                     pat
                 );
-                // Every call in a transcriber starts with the prefix.
                 let mut found = Vec::new();
                 calls_in(out.clone(), &mut found);
                 for head in &found {
@@ -821,9 +812,8 @@ mod tests {
 
     #[test]
     fn both_layouts_start_with_the_arm_of_the_sentinel() {
-        // The arm that `NAME! { @announce_format "2" @__announce_exists }` of the sentinel
-        // matches is the first, so that no other arm sees the call; with `$` in the payload as
-        // well. The prefix is optional there, so the bare call is taken too.
+        // The arm that the sentinel's call matches is the first, so that no other arm sees it, also
+        // with `$` in the payload. The prefix is optional there, so the bare call is taken too.
         for layout in [Layout::Direct, Layout::Single] {
             for payload in [struct_of(2), quote! { pub struct S { pub a: [u8; $n] } }] {
                 let out = emitted(layout, payload);

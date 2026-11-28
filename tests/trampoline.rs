@@ -254,7 +254,6 @@ mod reemitted_for_in {
 
 #[test]
 fn crate_after_in_of_a_for_loop_refers_to_the_defining_crate() {
-    // The `crate` after the `in` of a `for` loop is the defining crate's.
     assert_eq!(reemitted_for_in::for_in_crate::sum(), 6);
 }
 
@@ -264,7 +263,6 @@ mod transformed {
     // The caller chooses the transformer; the definition is a plain #[announce].
     ::announce_tests::defs::transformed::Partly! { [::announce_tests::defs::transformed::Partly!, public_fields!, summary!] T }
     ::announce_tests::defs::transformed::Partly! { [::announce_tests::defs::transformed::Partly!, public_fields!, capture!] }
-    // Without the transformer the full definition arrives.
     pub mod untouched {
         ::announce_tests::defs::transformed::Partly! { [::announce_tests::defs::transformed::Partly!, capture!] }
     }
@@ -323,7 +321,6 @@ mod leaked {
         use super::apply_leak;
         ::announce_tests::defs::leaky::LeakTrait! { [::announce_tests::defs::leaky::LeakTrait!, apply_leak!] M }
     }
-    // The payload itself is the original item.
     pub mod raw {
         ::announce_tests::defs::leaky::Leaky! { [::announce_tests::defs::leaky::Leaky!, capture!] }
     }
@@ -500,7 +497,6 @@ fn expression_and_type_positions() {
         "{}",
         m
     );
-    // Two `$`-payloads in one chain.
     let both = ::announce_tests::defs::kinds::with_macro! {
         (expr) [::announce_tests::defs::kinds::with_macro!, ::announce_tests::defs::kinds::with_macro2!, expr_two!]
     };
@@ -510,10 +506,8 @@ fn expression_and_type_positions() {
     let g: &str =
         ::announce_tests::defs::kinds::Greet! { [::announce_tests::defs::kinds::Greet!, expr_cb!] };
     assert!(norm(g).starts_with("pubtraitGreet"));
-    // With a transformer in the chain.
     let t: &str = ::announce_tests::defs::kinds::Sig! { (expr) [::announce_tests::defs::kinds::Sig!, ::announce::signature_only!, expr_cb!] };
     assert!(norm(t).contains("{::core::unimplemented!()}"), "{}", t);
-    // Type position.
     let x: FromTypePosition = 7;
     assert_eq!(x, 7u32);
 }
@@ -567,8 +561,7 @@ fn options_are_forwarded() {
     assert_eq!(norm(o), "expr,my_opt(1)");
 }
 
-// `$`-payloads no longer emit helper items: they work in type position and in
-// expression position without `(expr)`.
+// `$`-payloads work in type position and in expression position without `(expr)`.
 macro_rules! dollar_ty_cb {
     ($($t:tt)*) => {
         u64
@@ -673,7 +666,7 @@ fn crate_option_names_the_announce_crate() {
     );
 }
 
-// M8: `signature_only!` on a module with const fn, `impl Trait`, plain fns, nested
+// `signature_only!` on a module with const fn, `impl Trait`, plain fns, nested
 // modules and an impl block. The module is re-emitted and used.
 mod sig_full {
     ::announce_tests::defs::sig_full::m! { [::announce_tests::defs::sig_full::m!, ::announce::signature_only!, reemit!] }
@@ -689,7 +682,7 @@ fn signature_only_on_a_module_keeps_const_and_opaque_fns() {
     // `impl Trait` fns keep their bodies, also in impl blocks.
     assert_eq!(m::opaque().to_string(), "8");
     assert_eq!(format!("{:?}", m::S.opaque_method()), "12");
-    // The other fns, in impl blocks and nested modules too, now panic.
+    // The other fns, in impl blocks and nested modules too, panic.
     let panics =
         |f: &dyn Fn() -> u32| std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).is_err();
     assert!(panics(&|| m::plain()));
@@ -697,7 +690,7 @@ fn signature_only_on_a_module_keeps_const_and_opaque_fns() {
     assert!(panics(&|| m::nested::deep()));
 }
 
-// M9: the module-wrapper pattern.
+// The module-wrapper pattern.
 mod wrapper {
     use announce_tests::defs::wrapper as w;
     use announce_tests::derive::summary;
@@ -744,7 +737,6 @@ fn module_wrapper_pattern() {
     }
     assert_eq!(w::Gadget::f(&X), 4);
     assert!(announced!(dyn w::Gadget));
-    // The unwrapped, resolved copy.
     impl w::Base for X {}
     impl wrapper::resolved::Resolved::Resolved for X {
         fn f(&self) -> w::Local {
@@ -754,7 +746,7 @@ fn module_wrapper_pattern() {
     assert_eq!(wrapper::resolved::Resolved::Resolved::f(&X).0, 6);
 }
 
-// M10: `#[announce]` on a union with a derive, used across crates.
+// `#[announce]` on a union with a derive, used across crates.
 mod union_with_meta {
     ::announce_tests::defs::union_with_meta::Raw! { [::announce_tests::defs::union_with_meta::Raw!, reemit!] }
     pub mod meta {
@@ -768,12 +760,11 @@ fn announce_on_a_union_with_a_derive() {
     assert!(announced!(announce_tests::defs::union_with_meta::Raw));
     assert_eq!(union_with_meta::meta::S[0].2, "union Raw");
     assert_eq!(norm(union_with_meta::meta::S[0].1), "$crate::info(union)");
-    // The re-emitted union is the one as written.
     let r = union_with_meta::Raw { f: 1.0 };
     assert_eq!(unsafe { r.i }, 1.0f32.to_bits());
 }
 
-// M11: pattern and statement positions.
+// Pattern and statement positions.
 macro_rules! struct_pat {
     (@announce_format "2" [$($l:tt)*] $($p:ident)? $(:: $s:ident)* ! => [$($m:tt)*]
      { $(#[$($a:tt)*])* $v:vis struct $name:ident $($body:tt)* } $($r:tt)*) => {
@@ -822,7 +813,6 @@ fn statement_position() {
     // A `let` produced by the callback; `bound` comes from REST, so it is visible here.
     ::announce_tests::defs::kinds::Named! { [::announce_tests::defs::kinds::Named!, let_cb!] bound }
     assert!(norm(bound).contains("pubstructNamed"), "{}", bound);
-    // Items re-emitted into a function body, followed by a use.
     ::announce_tests::defs::kinds::Tuple! { [::announce_tests::defs::kinds::Tuple!, reemit!] }
     let t = Tuple::<&str>("x", 1);
     assert_eq!((t.0, t.1), ("x", 1));
@@ -832,7 +822,7 @@ fn statement_position() {
     assert_eq!(unsafe { b.f }, 0.0);
 }
 
-// M12: the item-level `#[cfg]` is false in the defining crate: the other half is
+// The item-level `#[cfg]` is false in the defining crate: the other half is
 // `cfg_gone` in `tests/ui_options.rs`. A true cfg leaves the trampoline.
 mod cfg_present {
     ::announce_tests::defs::gone::Present! { [::announce_tests::defs::gone::Present!, capture!] }
@@ -844,8 +834,6 @@ fn item_level_true_cfg_keeps_the_trampoline() {
     assert!(out.contains("pubstructPresent;"), "{}", out);
     assert!(!out.contains("cfg"), "{}", out);
 }
-
-// ---- A callback crate and a definer of this file ----
 
 // A trampoline called across real crate boundaries, and a chain of trampolines
 // delivered to a callback written with `announce::format::callback`.
@@ -1143,7 +1131,6 @@ mod crates {
         assert!(out.contains("only_in_definer"), "{}", out);
         assert!(!out.contains("only_in_test"), "{}", out);
         assert!(!out.contains("#[cfg"), "{}", out);
-        // `cfg_attr(.., doc = ..)` is evaluated too, and the doc is not in the payload.
         assert!(!out.contains("cfg_attrevaluatedinthedefiner"), "{}", out);
         assert!(out.contains("pubc:u8"), "{}", out);
         assert!(!norm(cfg_eval::shape::OUT).contains("OnlyInTest"));
@@ -1164,18 +1151,14 @@ mod crates {
 
     mod derive_route {
         use crate::callbacks::summary;
-        // The continuation is the derive: the name `Parse` is the derive, which redirects the
-        // payload to `ParseAnnounce!`.
         ::definer::Greet! {
             [::definer::Greet!, #[derive(::definer::conflict::Parse)] Named1, summary!] VIA_DERIVE
         }
-        // Two unnamed derive routes in one module: `announce::format` names the dummies.
         pub mod twice {
             use crate::callbacks::{start, summary};
             start!([#[derive(::definer::conflict::Parse)], summary!] ONE);
             start!([#[derive(::definer::conflict::Parse)], summary!] TWO);
         }
-        // The attribute form: the attribute consumes the dummy.
         pub mod attr {
             use crate::callbacks::summary;
             ::definer::Shape! {

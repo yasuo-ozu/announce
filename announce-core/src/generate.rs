@@ -84,10 +84,9 @@ fn is_doc_string(a: &syn::Attribute) -> bool {
 /// - an attribute of an owned name: lost by the copies that rustc compiles (the
 ///   path gets the segment [`CUT_OWN`] in front).
 ///
-/// `syn`'s `VisitMut` can change an attribute but not take it out of its list (the
-/// hook for that is recent), so an attribute is renamed here and dropped from
-/// the printed tokens later (see `remove_attributes` in `format/owned.rs`, which does
-/// the same and then parses the item again; this does not).
+/// `syn`'s `VisitMut` can change an attribute but not take it out of its list, so an attribute
+/// is renamed here and dropped from the printed tokens later (see `remove_attributes` in
+/// `format/owned.rs`, which does the same and then parses the item again; this does not).
 ///
 /// It also makes the parentheses that a group without delimiters stands for (what a `$t:ty` or
 /// `$e:expr` of a `macro_rules!` is), where they matter and rustc does not lint them, in the tree
@@ -209,7 +208,6 @@ fn paren_operands(e: &mut syn::Expr) -> bool {
 /// attribute is marked, and none is visited (`#[doc = $e]` takes no parentheses).
 #[derive(Default)]
 struct Parens {
-    /// A group without delimiters was made a parenthesized type or expression.
     made: bool,
 }
 
@@ -243,10 +241,8 @@ fn has_invisible_group(tokens: &TokenStream) -> bool {
 /// when `tokens` are not an item that syn parses (the error is reported where the item is
 /// parsed for good).
 ///
-/// The tokens that a proc macro emits again have no group of that kind: rustc skips it, and
-/// gives the next macro the tokens without it. So a macro that cannot pass the item on as a
-/// whole (the checks forward it inside the query, as tokens they read) makes the parentheses
-/// first, while it still gets the groups.
+/// A macro that cannot pass the item on as a whole (the checks forward it inside the query, as
+/// tokens they read) makes the parentheses first, while it still gets the groups.
 pub(crate) fn parenthesized(tokens: &TokenStream) -> Option<TokenStream> {
     if !has_invisible_group(tokens) {
         return None;
@@ -430,9 +426,8 @@ fn marked_attribute(
     Some(j + 1)
 }
 
-/// One pass over `ts`, which does what `p` says at once: drops and restores the
-/// marked attributes, escapes `$` and rewrites `crate::`, and counts the tokens
-/// it produces, in place of three separate passes.
+/// One pass over `ts`, which does what `p` says at once: drops and restores the marked
+/// attributes, escapes `$` and rewrites `crate::`, and counts the tokens it produces.
 ///
 /// `$` is escaped as `$__dollar` (the payload is un-escaped by the trampoline at
 /// each hop).
@@ -443,9 +438,8 @@ fn marked_attribute(
 /// left alone: there it is the visibility's own syntax, which takes no `$crate`.
 /// That is the `in` that opens the parentheses after `pub`; any other `in`
 /// (`for x in crate::ARR {}`) is followed by an ordinary path, which is rewritten.
-/// An escaped `$crate` (`$ __dollar crate`) is left alone as well: the
-/// previous token of the input is read, so the decision is that of the two passes
-/// (escape, then rewrite) that this replaces.
+/// An escaped `$crate` (`$ __dollar crate`) is left alone as well: the previous token of the
+/// input is read.
 ///
 /// `in_pub_paren`: `ts` is the inside of the parentheses that follow `pub`.
 fn run(ts: TokenStream, p: &Pass, c: &mut Counts, in_pub_paren: bool) -> TokenStream {
@@ -535,8 +529,8 @@ fn apply(ts: &TokenStream, p: &Pass) -> (TokenStream, Counts) {
 /// again. A stream the compiler handed to the macro is a handle to its own tokens, in
 /// which a doc comment is still the one token the lexer made, and an old compiler
 /// (1.59) prints it as `///` where it prints what `syn` writes as `#[doc = ".."]`.
-/// The copies that go to the checks and to the compiler are made again, as they
-/// always were, so that they look the same on every compiler.
+/// The copies that go to the checks and to the compiler are made again, so that they look the
+/// same on every compiler.
 fn rebuilt(ts: &TokenStream, p: &Pass) -> TokenStream {
     run(ts.clone(), p, &mut Counts::default(), false)
 }
@@ -557,7 +551,7 @@ mod tests {
     use super::*;
     use template_quote::quote;
 
-    /// `$` escaped as `$__dollar`, on its own (the passes of the code are one).
+    /// `$` escaped as `$__dollar`, on its own.
     fn escape_dollar(ts: TokenStream, found: &mut bool) -> TokenStream {
         let pass = Pass {
             cut: 0,
@@ -719,10 +713,8 @@ mod tests {
             dc(quote! { pub(in crate) fn f() {} }),
             "pub(incrate)fnf(){}"
         );
-        // A bare `crate` that is not followed by `::`.
         assert_eq!(dc(quote! { use crate; }), "usecrate;");
         assert_eq!(dc(quote! { a.crate }), "a.crate");
-        // Also inside other groups: a field, a module body.
         assert_eq!(
             dc(quote! { struct S(pub(in crate::m) u8, crate::T); }),
             "structS(pub(incrate::m)u8,$crate::T);"
@@ -741,12 +733,9 @@ mod tests {
             dc(quote! { const C: u8 = { let mut s = 0; for x in crate::ARR { s += x; } s }; }),
             "constC:u8={letmuts=0;forxin$crate::ARR{s+=x;}s};"
         );
-        // `in` inside parentheses that do not follow `pub`.
         assert_eq!(dc(quote! { f(in crate::x) }), "f(in$crate::x)");
         assert_eq!(dc(quote! { not_pub(in crate::x) }), "not_pub(in$crate::x)");
-        // `pub in crate::x` without the parentheses is not a visibility.
         assert_eq!(dc(quote! { pub in crate::x }), "pubin$crate::x");
-        // Next to a visibility.
         assert_eq!(
             dc(quote! { pub(in crate::m) fn f() { for x in crate::ARR {} } }),
             "pub(incrate::m)fnf(){forxin$crate::ARR{}}"
@@ -762,9 +751,7 @@ mod tests {
         let escaped = escape_dollar(quote! { $crate::x }, &mut found);
         assert!(found);
         assert_eq!(squash(crate_to_dollar_crate(escaped)), "$__dollarcrate::x");
-        // An unescaped `$ crate` is left alone as well.
         assert_eq!(dc(quote! { $crate::x }), "$crate::x");
-        // Both side by side.
         let mut found = false;
         let both =
             crate_to_dollar_crate(escape_dollar(quote! { $crate::x + crate::y }, &mut found));
@@ -773,10 +760,8 @@ mod tests {
 
     #[test]
     fn keeps_crate_after_a_path_separator_but_not_after_a_single_colon() {
-        // `a::crate::b`: `crate` is a path segment after `::`.
         assert_eq!(dc(quote! { a::crate::b }), "a::crate::b");
         assert_eq!(dc(quote! { ::crate::b }), "::crate::b");
-        // `x: crate::T` is a type ascription after a single colon.
         assert_eq!(dc(quote! { fn f(x: crate::T) {} }), "fnf(x:$crate::T){}");
         assert_eq!(
             dc(quote! { struct S { a: crate::T, b: Vec<crate::U> } }),
@@ -812,7 +797,6 @@ mod tests {
             token_count(&quote! { f(a, [b], {}) }),
             1 + 2 + 1 + 1 + (2 + 1) + 1 + 2
         );
-        // Punctuation counts one token each.
         assert_eq!(token_count(&quote! { a :: b }), 4);
     }
 
@@ -870,13 +854,11 @@ mod tests {
             out
         );
         assert!(out.contains("#[doc(inline)]fnf(&self)"), "{}", out);
-        // Macro bodies are opaque.
         assert!(
             out.contains("macro_rules!k{()=>{#[doc=\"inamacro\"]};}k!(#[doc=\"inacall\"]x);"),
             "{}",
             out
         );
-        // Nothing to strip: unchanged.
         let item: Item = syn::parse2(quote! { #[doc(hidden)] pub struct S; }).unwrap();
         assert_eq!(
             squash(strip_docs(item).unwrap()),
@@ -916,7 +898,7 @@ mod tests {
         assert!(!out.contains("__announce_removed_attribute"), "{}", out);
         assert_eq!(squash(&item), out);
 
-        // Macro bodies are opaque; an item without `cfg` is returned as it is.
+        // Macro bodies are opaque.
         let item: Item = syn::parse2(quote! {
             #[cfg(a)]
             mod m { #![cfg(w)] m!(#[cfg(z)] x); }
@@ -1360,8 +1342,6 @@ mod tests {
             // What the copy that a callback gets has: nothing else is made.
             assert_eq!(made, copy_of(template, groups), "{}", template);
         }
-        // The group of a group: the inner one is made parentheses (it is the trait object), and
-        // the outer one, which holds parentheses now, stays a group.
     }
 
     #[test]

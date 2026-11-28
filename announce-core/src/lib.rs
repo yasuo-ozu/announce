@@ -8,13 +8,12 @@
 //! lives here, in an ordinary library. `announce-macros` is a thin wrapper
 //! around it. The crate name and layout are not a stable interface.
 //!
-//! The API of the generation is [`announce()`] and [`Options`] (`announce::machinery`). See their docs, and
-//! `announce::machinery` for how a library uses them. [`format`](mod@format) is what
-//! callbacks use (`announce::format`): the wire format of the calls that announce makes, the
-//! parser [`format::Input`] of the tokens a trampoline sends, and the function
-//! [`format::callback()`]. [`check`] is what checks use
-//! (`announce::check`): the function [`check::check()`] and the query protocol.
-//! [`transform`] is what transformers use (`announce::transform`): the function
+//! The generation is [`announce()`] and [`Options`] (`announce::machinery`); see their docs, and
+//! `announce::machinery` for how a library uses them. [`format`](mod@format) is what callbacks
+//! use (`announce::format`): the wire format of the calls that announce makes, the parser
+//! [`format::Input`] of the tokens a trampoline sends, and the function [`format::callback()`].
+//! [`check`] is what checks use (`announce::check`): the function [`check::check()`] and the
+//! query protocol. [`transform`] is what transformers use (`announce::transform`): the function
 //! [`transform::transformer()`].
 
 #![warn(unreachable_pub)]
@@ -42,8 +41,7 @@ use template_quote::{quote, ToTokens};
 pub use options::{Check, Layout, Options};
 
 // The bodies of the hidden macros of announce-macros (`finish!`, the `Capture` derive) and of
-// `signature_only!`. A proc-macro crate cannot export functions, so they live here; they are not
-// part of the API.
+// `signature_only!`; a proc-macro crate cannot export functions.
 #[doc(hidden)]
 pub use capture::capture;
 #[doc(hidden)]
@@ -107,17 +105,12 @@ pub fn try_announce(attr: TokenStream, item: TokenStream) -> syn::Result<TokenSt
     t.step("scan");
     let attr = opts.to_token_stream();
     let random = tokens::random_u64();
-    // The query of the checks, which ends with the announcement (`finish`), or the
-    // announcement.
     let out = if opts.checks.is_empty() {
         announce_now(&opts, &attr, item, random, &OwnedAttrs::new(), &head)
     } else {
-        // The checks read the item from the tokens of the query and forward them, which loses
-        // the groups of the fragments of a `macro_rules!` that made it (the rest of the
-        // announcement, that makes the item again from what `finish` reads, cannot have
-        // them), so the item has the parentheses they stand for when it starts the query.
-        // Whether the attributes that follow `#[announce]` expand or not does not matter: the
-        // item goes the same way, with the runner (see `runner`) or not, after `finish`.
+        // The checks forward the query's tokens, which loses the groups without delimiters that
+        // `macro_rules!` fragments make, so the item starts the query with the parentheses they
+        // stand for.
         let item = generate::parenthesized(&item).unwrap_or(item);
         check::finish::query(&opts, &attr, &item, random, &opts.checks)
     };
@@ -125,10 +118,9 @@ pub fn try_announce(attr: TokenStream, item: TokenStream) -> syn::Result<TokenSt
     Ok(out)
 }
 
-/// The announcement, once the attribute names that its checks own are known (`owned`:
-/// empty without checks): the trampoline at once if nothing can expand after it, or the
-/// item with the runner (see `runner`). That is so for `mock` and `emit_item = false`
-/// as well: the runner drops the item.
+/// The announcement, once the attribute names that its checks own are known (`owned`: empty
+/// without checks): the trampoline at once if nothing can expand after it, else the item with
+/// the runner (see `runner`).
 pub(crate) fn announce_now(
     opts: &Options,
     attr: &TokenStream,
@@ -137,17 +129,14 @@ pub(crate) fn announce_now(
     owned: &OwnedAttrs,
     head: &scan::Head,
 ) -> TokenStream {
-    // No other attribute that could expand (documentation, `repr`, .. and the attributes
-    // that the checks own do not): there is nothing to wait for.
     if !runner::can_expand_after(&item, owned) {
         return capture::capture_output(opts, attr, item, random, owned, None);
     }
     runner::announce(opts, head, item, owned)
 }
 
-/// What the runner `#[<crate path>::__private::__announce_runner(args)]` does to
-/// the item that follows it. Not part of the API: it is the body of the hidden attribute
-/// macro that `#[announce]` puts last among the attributes of an item. See the docs of
+/// The body of the hidden attribute macro `#[<crate path>::__private::__announce_runner(args)]`,
+/// which `#[announce]` puts last among the attributes of an item. See the docs of
 /// `announce::announce` ("Several announcements on one item").
 #[doc(hidden)]
 pub fn run_announce(args: TokenStream, item: TokenStream) -> TokenStream {
@@ -198,7 +187,6 @@ pub fn try_define_repeater(input: TokenStream) -> syn::Result<TokenStream> {
         Ok(path)
     })
     .parse2(input)?;
-    // A path that cannot name the module is type-leak's error at the path.
     let mut definition = type_leak::repeater_definition(&path)?;
     definition.attrs.push(syn::parse_quote! {
         #[doc = "The repeater of `#[announce(repeater = ..)]`: a module that carries the types \
@@ -206,15 +194,13 @@ pub fn try_define_repeater(input: TokenStream) -> syn::Result<TokenStream> {
                  copy them. Defined by `announce::define_repeater!`; do not implement its traits \
                  or write its paths yourself."]
     });
-    // type-leak's check of the path in the module names its traits by the whole path, as the
-    // caller wrote it, so a crate that denies `unused_qualifications` would get an error at the
-    // path of the call. The attribute is in front of the one for `missing_docs`.
+    // type-leak's check of the path names its traits by the path as written, so a crate that denies
+    // `unused_qualifications` would get an error at the call.
     definition
         .attrs
         .push(syn::parse_quote! { #[allow(unused_qualifications)] });
-    // The 17 traits and their `type Type` have no docs, and a crate that denies `missing_docs`
-    // would need a wrapper module around the call to allow it. The hidden items are skipped by
-    // the lint already; the check of the path in the module is private.
+    // The traits and their `type Type` have no docs, and a crate that denies `missing_docs` would
+    // need a wrapper module around the call.
     definition
         .attrs
         .push(syn::parse_quote! { #[allow(missing_docs)] });
@@ -224,10 +210,9 @@ pub fn try_define_repeater(input: TokenStream) -> syn::Result<TokenStream> {
     Ok(quote! { #definition })
 }
 
-/// The items that the check of `Entry::same_context_check` names through the repeater, so that it
-/// needs no path to `announce` where it is emitted: the probe that a definition's marker answers,
-/// the type that the answer is, the hash of a module path, and `module_path!` for both sides. The
-/// re-export is a path, so it works in a `#[no_implicit_prelude]` module too. All are hidden.
+/// The items that the check of `Entry::same_context_check` names through the repeater, so that
+/// it needs no path to `announce` where it is emitted. The `module_path!` re-export is a path,
+/// so it works in a `#[no_implicit_prelude]` module too. All are hidden.
 fn module_probe_items() -> Vec<syn::Item> {
     vec![
         syn::parse_quote! {
@@ -238,7 +223,7 @@ fn module_probe_items() -> Vec<syn::Item> {
             #[doc(hidden)]
             pub struct __AnnounceModule<const HASH: u64>;
         },
-        // FNV-1a, 64 bits, over the bytes of the path: a `while` loop, as a `const fn` has no `for`.
+        // FNV-1a over the bytes of the path; a `while` loop, as a `const fn` cannot use `for`.
         syn::parse_quote! {
             #[doc(hidden)]
             pub const fn __announce_module_hash(path: &str) -> u64 {
@@ -268,10 +253,6 @@ mod tests {
 
     #[test]
     fn define_repeater_is_type_leaks_definition() {
-        // The tokens are `type_leak::repeater_definition()`'s, with the docs and
-        // `#[allow(missing_docs)]` on top and the items of the check of
-        // `Entry::same_context_check` at the end of the module, after type-leak's own check of
-        // the path.
         let probe: TokenStream = module_probe_items()
             .iter()
             .map(|item| item.to_token_stream())
@@ -289,8 +270,6 @@ mod tests {
             let got = norm(&out);
             assert!(got.ends_with(&expected), "{}\n{}", got, expected);
             assert!(got.starts_with("#[doc="), "{}", got);
-            // A module, always `pub`, and its macro, named after it. `missing_docs` is allowed on
-            // the module, right in front of it: its traits have no docs.
             let name = path.rsplit("::").next().unwrap();
             assert!(got.contains(&format!("pubmod{}{{", name)), "{}", got);
             assert!(
@@ -299,8 +278,7 @@ mod tests {
                 got
             );
             assert_eq!(got.matches("missing_docs").count(), 1, "{}", got);
-            // The check of the path names the module by the path as written: a crate that denies
-            // `unused_qualifications` needs no wrapper (`tests/src/lib.rs`, `mock_in_place`).
+            // type-leak's check names the module by the path as written, so no wrapper is needed.
             assert!(
                 got.contains(&format!(
                     "#[allow(unused_qualifications)]#[allow(missing_docs)]pubmod{}{{",
@@ -319,9 +297,6 @@ mod tests {
 
     #[test]
     fn the_check_that_the_path_is_the_module_is_type_leaks_and_in_the_module() {
-        // type-leak ends its module with a hidden `const _` (a function `__type_leak_is_here`). It
-        // is inside the module, once, before the items of the context check, and nothing follows
-        // the module.
         for (path, name) in [
             ("crate::__repeater", "__repeater"),
             ("crate::detail::__repeater", "__repeater"),
@@ -336,7 +311,6 @@ mod tests {
             assert!(module < check && check < probe, "{}", got);
             assert_eq!(got.matches("__type_leak_is_here").count(), 1, "{}", got);
             assert!(got.ends_with('}'), "{}", got);
-            // Nothing of announce's old check is left.
             assert!(!got.contains("__announce_repeater_is_here"), "{}", got);
         }
     }
@@ -357,7 +331,6 @@ mod tests {
                 bad,
                 error
             );
-            // The error only: no module.
             let out = norm(&define_repeater(ts(bad)));
             assert!(
                 out.starts_with("::core::compile_error!") && !out.contains("pubmod"),
@@ -376,7 +349,6 @@ mod tests {
             "pubconstfn__announce_module_hash(path:&str)->u64{",
             "pubuse::core::module_pathas__announce_module_path;",
         ] {
-            // Each one is hidden: the attribute is right in front of it.
             let at = out
                 .find(item)
                 .unwrap_or_else(|| panic!("{} in {}", item, out));
@@ -398,7 +370,6 @@ mod tests {
             "crate::m<u8>::__repeater",
             "crate::__repeater, crate::other",
             "1",
-            // The form before the repeater was a module.
             "pub Repeater",
             "pub(crate) Repeater",
             "Repeater",
@@ -406,7 +377,6 @@ mod tests {
             let e = try_define_repeater(ts(bad)).err();
             assert!(e.is_some(), "{:?} was accepted", bad);
         }
-        // The message shows the form to write, and says that the old one is gone.
         let out = norm(&define_repeater(ts("pub Repeater")));
         assert!(
             out.starts_with("::core::compile_error!")
@@ -420,8 +390,6 @@ mod tests {
 
     #[test]
     fn announce_names_the_given_crate() {
-        // An item with no other attribute is announced at once: the item and the capture
-        // derive, which names the given crate.
         for item in ["pub struct S { pub a: u8 }", "pub trait T { fn f(&self); }"] {
             let out = norm(&announce(ts("announce = ::l::announce"), ts(item)));
             assert!(out.starts_with(&norm(&ts(item))), "{}", out);
@@ -437,8 +405,6 @@ mod tests {
             );
             assert!(!out.contains("__announce_runner"), "{}", out);
         }
-        // An item with another attribute has the runner as its last attribute, in the
-        // given crate, and nothing else.
         let out = norm(&announce(
             ts("announce = ::l::announce"),
             ts("#[derive(Debug)] pub struct S { pub a: u8 }"),
@@ -463,7 +429,7 @@ mod tests {
             ts("announce = ::l::announce, macro_name = N"),
             item,
         ));
-        // Only the random numbers differ; the attribute arguments are the same.
+        // The random numbers differ, so compare the arguments only.
         let args = |s: &str| {
             s.split("u64;")
                 .nth(1)
@@ -491,7 +457,6 @@ mod tests {
     #[test]
     fn layout_is_an_option_of_the_attribute() {
         let item = "pub struct S { pub a: u8 }";
-        // The capture derive reads it, and makes the trampoline of that layout.
         let captured = |opts: &str| {
             norm(
                 &capture(derive_input(
@@ -504,7 +469,6 @@ mod tests {
         assert!(!captured("").contains("__announce_emit"));
         assert!(!captured(", layout = direct").contains("__announce_emit"));
         assert!(captured(", layout = single").contains("__announce_emit"));
-        // The attribute hands the option to the capture derive, and to the runner.
         let out = norm(&announce(ts("layout = single"), ts(item)));
         assert!(out.contains("#[__announce("), "{}", out);
         assert!(out.contains("layout=single"), "{}", out);
@@ -527,8 +491,6 @@ mod tests {
             ts("announce = ::l::announce, a::check, b::check(x), meta = m::info"),
             ts("pub struct S { pub a: u8 }"),
         ));
-        // The first check is called, and heads the list: all the checks and
-        // `finish!` follow, like a continuation list.
         assert!(
             out.starts_with(
                 "a::check!{@announce_format\"2\"@__announce_attrs[a::check!,b::check!,::l::announce::__private::finish!]{[",
@@ -536,13 +498,11 @@ mod tests {
             "{}",
             out
         );
-        // The state: a random number, the mode, the attribute and the item.
         assert!(
             out.contains(";attr(announce=::l::announce,meta=m::info,a::check,b::check(x)){pubstructS{puba:u8}}]}}"),
             "{}",
             out
         );
-        // Nothing else yet: no item, no runner, no capture dummy.
         assert!(
             !out.contains("Capture")
                 && !out.contains("__announce_runner")
@@ -550,7 +510,6 @@ mod tests {
             "{}",
             out
         );
-        // Without checks there is no query.
         let out = norm(&announce(
             ts("announce = ::l::announce, meta = m::info"),
             ts("pub struct S;"),
@@ -592,11 +551,9 @@ mod tests {
 
     #[test]
     fn the_query_carries_the_item_with_the_parentheses_of_its_fragments() {
-        // The checks read the item from the tokens of the query and forward them, which loses a
-        // group without delimiters. So the parentheses that it stands for are made before the
-        // query is sent, for a trait object and an operand: with nothing after `#[announce]`,
-        // and with attributes that can expand (those go the same way: the runner comes after
-        // `finish`).
+        // The checks forward the query's tokens and lose groups without delimiters, so the
+        // parentheses they stand for are made before the query is sent, with or without
+        // attributes that can expand.
         for attrs in ["", "#[x]", "#[x] #[y]"] {
             let item = item_with_fragments(attrs);
             let out = announce(ts("announce = ::l::announce, a::check"), item.clone());
@@ -610,13 +567,11 @@ mod tests {
                 "{}",
                 out
             );
-            // Without checks nothing changes: the item is passed on as a whole, with its groups
-            // (the trampoline is made from the item, or by the runner, which keeps them).
+            // Without checks the groups stay.
             let out = announce(ts("announce = ::l::announce"), item);
             assert!(has_invisible_group(&out), "{}", out);
         }
-        // A group that needs no parentheses, and an item without groups, are passed as they
-        // were: the same tokens, not the printed tree (the groups stay).
+        // A group that needs no parentheses stays as it is.
         use proc_macro2::{Delimiter, Group, TokenTree};
         let mut fields = ts("pub a:");
         fields.extend([TokenTree::Group(Group::new(Delimiter::None, ts("u8")))]);
@@ -628,19 +583,17 @@ mod tests {
 
     // ---- several announcements of one item (see `runner`) --------------------------
 
-    /// Follows `#[announce(..)]` on the item the way rustc does, with checks that own
-    /// attributes (`owned`: the check and the names it owns), until the trampoline: the
-    /// first attribute whose path ends in `announce` is expanded, then the runner; the
-    /// rest of the attributes are inert here. Returns the terminal output and how many
-    /// times the query was sent.
+    /// Follows `#[announce(..)]` on the item the way rustc does, with checks that own attributes
+    /// (`owned`: the check and the names it owns), until the trampoline: the first attribute whose
+    /// path ends in `announce` is expanded, then the runner; the other attributes are inert here.
+    /// Returns the terminal output and how many times the query was sent.
     fn drive(attr: &str, item: &str, owned: &[(&str, &[&str])]) -> (String, usize) {
         let (mut attr, mut item) = (ts(attr), ts(item));
         let mut queries = 0;
         let mut out = announce(attr.clone(), item.clone());
         for _ in 0..20 {
             if norm(&out).contains("@__announce_attrs") {
-                // The call of the first check. The checks forward the query, each adds
-                // its `attrs(..)`, `finish!` ends it.
+                // Play the checks: each adds its `attrs(..)`, `finish!` ends the query.
                 queries += 1;
                 let group = match out.clone().into_iter().last() {
                     Some(proc_macro2::TokenTree::Group(g)) => g,
@@ -663,8 +616,6 @@ mod tests {
             if norm(&out).contains("Capture") {
                 return (norm(&out), queries);
             }
-            // The next macro is the first attribute from the top that is an `announce`,
-            // or the runner when none is left: its arguments, and the item without it.
             let o = scan::outer(&out);
             let at = o
                 .attrs
@@ -702,9 +653,6 @@ mod tests {
     #[test]
     fn the_query_is_sent_once_for_an_announcement() {
         let owned: &[(&str, &[&str])] = &[("a::check", &["my_lib"]), ("b::check", &["other"])];
-        // The first expansion sends the query, `finish` puts the runner on the item with
-        // the answer in its arguments, and the owned attribute after it. The runner makes
-        // the trampoline without asking again.
         let first = norm(&announce(
             ts("announce = ::l::announce, a::check"),
             ts("#[other] #[my_lib(x)] pub struct S;"),
@@ -727,7 +675,6 @@ mod tests {
             ]
             .concat()
         );
-        // The same, driven all the way.
         let (end, queries) = drive(
             "announce = ::l::announce, a::check",
             "#[other] #[my_lib(x)] pub struct S;",
@@ -735,21 +682,18 @@ mod tests {
         );
         assert_eq!(queries, 1, "{}", end);
         assert_eq!(end.matches("Capture").count(), 1, "{}", end);
-        // The owned names go to the capture derive, which emits the item without them.
         assert!(
             end.contains("#[__announce(")
                 && end.contains("[my_lib];announce=::l::announce,a::check)]"),
             "{}",
             end
         );
-        // An answer without names is carried as well, and is no reason to ask again.
         let (end, queries) = drive(
             "announce = ::l::announce, b::check",
             "#[x] pub struct S;",
             &[],
         );
         assert_eq!(queries, 1, "{}", end);
-        // No other attribute, no runner: one query, and the trampoline.
         let (end, queries) = drive("announce = ::l::announce, a::check", "pub struct S;", owned);
         assert_eq!(queries, 1);
         assert!(!end.contains("__announce_runner"), "{}", end);
@@ -757,9 +701,7 @@ mod tests {
 
     #[test]
     fn two_announcements_with_checks_ask_once_each() {
-        // Two announcements with checks, merged into the runner: the query is sent for
-        // each of them once, and the answers are united. The attribute of each stands
-        // after the runner when it expands.
+        // Merged into the runner: one query for each announcement, and the answers are united.
         let owned: &[(&str, &[&str])] = &[("a::check", &["my_lib"]), ("b::check", &["other"])];
         let item = "#[::l::announce::announce(b::check)] #[my_lib(x)] #[other(y)] pub struct S;";
         let (end, queries) = drive("announce = ::l::announce, a::check", item, owned);
@@ -770,12 +712,10 @@ mod tests {
             "{}",
             end
         );
-        // The same checks twice: one query for each announcement, the check once in META.
         let item = "#[::l::announce::announce(a::check)] #[my_lib(x)] pub struct S;";
         let (end, queries) = drive("announce = ::l::announce, a::check", item, owned);
         assert_eq!(queries, 2, "{}", end);
         assert_eq!(end.matches("a::check").count(), 1, "{}", end);
-        // The same on a trait.
         let item = "#[::l::announce::announce(b::check)] #[my_lib(x)] #[other(y)] pub trait T {}";
         let (end, queries) = drive("announce = ::l::announce, a::check", item, owned);
         assert_eq!(queries, 2, "{}", end);
@@ -786,9 +726,7 @@ mod tests {
     fn an_item_that_is_not_emitted_goes_through_the_runner_as_well() {
         for opt in ["emit_item = false", "mock = a::B"] {
             let attr = format!("announce = ::l::announce, {}", opt);
-            // Another attribute: the runner, which holds the option and drops the item
-            // when it expands; the macros below see the item until then. (A `mock` cannot have
-            // a derive: see `runner`.)
+            // A `mock` cannot have a derive (see `runner`).
             let other = if opt == "mock = a::B" {
                 "#[x::other]"
             } else {
@@ -803,8 +741,6 @@ mod tests {
                 opt.replace(' ', "")
             );
             assert_eq!(out, want);
-            // No other attribute: nothing to wait for, the dummy alone (the item is not
-            // emitted).
             let out = norm(&announce(ts(&attr), ts("pub struct S;")));
             assert!(
                 out.starts_with("#[derive(::l::announce::__private::Capture)]")
@@ -813,7 +749,6 @@ mod tests {
                 out
             );
             assert_eq!(out.matches("pubstructS").count(), 1, "{}", out);
-            // The runner makes the trampoline and drops the item.
             let args = format!("__announce_format_version = \"2\", {}", attr);
             let out = norm(&run_announce(ts(&args), ts("#[doc = \"d\"] pub struct S;")));
             assert!(
@@ -822,7 +757,6 @@ mod tests {
                 out
             );
             assert_eq!(out.matches("pubstructS").count(), 1, "{}", out);
-            // With a check, the query comes first, then the runner.
             let out = norm(&announce(ts(&format!("{}, a::check", attr)), ts(&item)));
             assert!(
                 out.starts_with("a::check!{@announce_format\"2\"@__announce_attrs"),
@@ -845,8 +779,8 @@ mod tests {
 
     #[test]
     fn announcements_merge_with_one_that_is_not_emitted() {
-        // The values that are set win over those that are not, in both orders; two `mock`s that
-        // differ are the one merge error. `emit_item` is false if any announcement says so.
+        // A set value wins over an unset one, in both orders. `emit_item` is false if any
+        // announcement says so.
         let runner = |opt: &str| {
             format!(
                 "#[::l::announce::__private::__announce_runner(__announce_format_version = \"2\"{})]",
@@ -879,7 +813,7 @@ mod tests {
             "{}",
             out
         );
-        // `emit_item = true` is the default: it never conflicts with `false`, in either order.
+        // `true` is the default, so it never conflicts with `false`.
         for (me, other) in [
             ("emit_item = false", ", emit_item = true"),
             ("emit_item = true", ", emit_item = false"),
@@ -896,7 +830,6 @@ mod tests {
                 out
             );
         }
-        // Different `mock`s are a conflict, in one error with the item.
         let out = norm(&announce(
             ts("mock = a::B"),
             ts(&format!(
@@ -927,7 +860,6 @@ mod tests {
         assert!(out.contains("(`ParseAlt`and`Parse`)"), "{}", out);
         assert!(out.contains("onetrampoline"), "{}", out);
         assert!(out.ends_with(&norm(&ts(&item))), "{}", out);
-        // The same when one runner expands with another on the item.
         let out = norm(&run_announce(
             ts("__announce_format_version = \"2\", macro_name = ParseAlt"),
             ts(&format!("{} pub trait Parse {{}}", runner(""))),
@@ -949,8 +881,7 @@ mod tests {
 
     #[test]
     fn the_attribute_reads_no_more_than_the_head_of_the_item() {
-        // The syntax of the rest is the business of the derive: an item with an
-        // error in it is passed on, to be refused there.
+        // The derive validates the rest: an item with a syntax error is passed on.
         for item in ["pub struct S { pub a: }", "pub trait T { fn }"] {
             let out = norm(&announce(TokenStream::new(), ts(item)));
             assert!(
@@ -960,7 +891,6 @@ mod tests {
                 out
             );
         }
-        // But what is not a supported item is refused at once, with the same errors.
         for (src, msg) in [
             ("pub fn f() {}", "supports struct, enum"),
             ("mod m;", "only inline modules"),
@@ -969,7 +899,6 @@ mod tests {
             let e = try_announce(TokenStream::new(), ts(src)).err().unwrap();
             assert!(e.to_string().contains(msg), "{}: {}", src, e);
         }
-        // The kinds, with all their qualifiers.
         for src in [
             "struct S;",
             "pub(crate) enum E {}",

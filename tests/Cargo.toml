@@ -16,7 +16,7 @@ doctest = false
 
 [dependencies]
 announce = { path = ".." }
-# The attribute, and `build::compile` for `build.rs`, which is also a test target (see above).
+# The attribute, and `build::compile` for `build.rs`.
 subcrate = "0.2.1"
 # For helper_api.rs, and for the proc-macro subcrates (`#[subcrate(proc_macro, ::syn, ..)]`),
 # which link these three.

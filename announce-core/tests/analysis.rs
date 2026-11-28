@@ -13,8 +13,8 @@
 //! are relative and what the prelude holds are type-leak's (the tests of type-leak have them).
 //! Here are the mapping of the options to type-leak's rules, the errors at the definition and
 //! their layout, the META, the repeater impls, the check of the primitive names and
-//! `Entry::same_context_check`. The smoke tests run many items through the same path and check what
-//! has to hold for any item, with no expected verdict.
+//! `Entry::same_context_check`. The smoke tests run many items through the same path and check
+//! what has to hold for any item, with no expected verdict.
 //!
 //! The smoke tests take three knobs from the environment:
 //! `ANNOUNCE_ANALYSIS_ITEMS` (the number of random items, 200), `ANNOUNCE_ANALYSIS_SEED`
@@ -151,7 +151,6 @@ fn four(repeater: bool) -> Vec<Opts> {
     v
 }
 
-/// The 8 combinations of the options.
 fn all_options() -> Vec<Opts> {
     let mut v = four(false);
     v.extend(four(true));
@@ -220,7 +219,6 @@ fn analyse(opts: &str, item: TokenStream) -> Answer {
     }
 }
 
-/// Reads what the derive made.
 fn read(out: TokenStream, mut a: Answer) -> Answer {
     let file: syn::File = match syn::parse2(out.clone()) {
         Ok(f) => f,
@@ -439,9 +437,7 @@ struct Acc {
     meta: Option<(usize, usize)>,
     /// The entries of the table, if it is to be checked.
     entries: Option<&'static [&'static str]>,
-    /// The repeater impls.
     impls: usize,
-    /// The marker trait.
     marker: bool,
     /// The names of the primitive check; `None`: no check.
     check: Option<&'static [&'static str]>,
@@ -578,7 +574,6 @@ fn verify(a: &Answer, want: &Want) -> Result<(), String> {
                 }
                 _ => {}
             }
-            // A rejected item emits neither the trampoline nor the check.
             if a.trampoline || a.check_items > 0 || a.repeater_impls > 0 || a.marker {
                 return Err(format!("rejected, and yet it emits: {:?}", a));
             }
@@ -693,7 +688,7 @@ fn every_analysed_kind_gets_the_primitive_check() {
 
 #[test]
 fn the_options_choose_the_rules_of_type_leak() {
-    // (item, what each of the 8 option strings gives: (allow_primitive, allow_std_prelude, repeater))
+    // (item, what the 8 option strings give: (allow_primitive, allow_std_prelude, repeater))
     type Row = (&'static str, fn(Opts) -> Want);
     let rows: Vec<Row> = vec![
         // `allow_primitive`: a primitive needs no repeater, and with one it is not checked.
@@ -952,7 +947,6 @@ fn check_meta(a: &Answer, t: &TypeLeak, st: &mut Stats, bad: &mut Vec<String>) {
             a.marker_id, t.projection.id
         ));
     }
-    // The round trip of the META.
     match syn::parse2::<TypeLeak>(t.meta()) {
         Ok(back) if back.meta().to_string() == t.meta().to_string() => {}
         Ok(_) => bad.push("the META does not round-trip".into()),
@@ -1029,8 +1023,8 @@ fn check_meta(a: &Answer, t: &TypeLeak, st: &mut Stats, bad: &mut Vec<String>) {
 }
 
 /// An error of a `Self` that compiles as written, and breaks only where a copy writes a type for
-/// `Self` that adds a lifetime to the inputs of a signature (type-leak's `written_by_host`, F133):
-/// a copy as written does not write it.
+/// `Self` that adds a lifetime to the inputs of a signature (type-leak's `written_by_host`): a
+/// copy as written does not write it.
 fn only_where_a_type_is_written_for_self(e: &type_leak::ErrorItem) -> bool {
     e.syntax.to_string() == "Self"
         && e.reason != type_leak::Reason::BoundCycle
@@ -1247,9 +1241,7 @@ impl Rng {
 /// What a type may name where it is written.
 #[derive(Clone)]
 struct Ctx {
-    /// Type parameters in scope.
     types: Vec<&'static str>,
-    /// Const parameters in scope.
     consts: Vec<&'static str>,
     /// A trait item (`Self::Out` and the like make sense).
     in_trait: bool,
@@ -1302,7 +1294,6 @@ const PRELUDE_LEAVES: &[&str] = &[
 ];
 
 fn gen_type(r: &mut Rng, c: &Ctx, depth: usize) -> String {
-    // Leaves.
     if depth == 0 || r.chance(35) {
         if r.chance(c.good) {
             let mut leaves: Vec<String> = PRIMS.iter().map(|s| s.to_string()).collect();
@@ -1815,7 +1806,8 @@ const SHAPES: &[&str] = &[
     "trait Tr { type Out; fn f(&self) -> Local<Self::Out>; }",
     "trait Tr { type G<'a>; fn f<'a>(&'a self) -> Self::G<'a>; }",
     "trait Tr { fn f(&self) where Self::Out: Clone; }",
-    // Forms with a syntax of their own: `dyn`, `impl`, qualified paths, macros, `for<..>`, patterns, `async`, variadics.
+    // Forms with a syntax of their own: `dyn`, `impl`, qualified paths, macros, `for<..>`,
+    // patterns, `async`, variadics.
     "struct S { a: Box<dyn ::core::fmt::Debug> }",
     "struct S { a: &'static dyn ::core::fmt::Debug }",
     "trait Tr { fn f(&self) -> impl ::core::fmt::Debug; }",

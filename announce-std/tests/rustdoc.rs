@@ -8,8 +8,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// Traits that every supported rustc has, in core: the derive-named ones (they are the
-/// ones that went missing) and one that is not derive-named.
+/// Traits that every supported rustc has, in core: the derive-named ones and one that is not.
 const MOCKS: &[(&str, &str)] = &[
     ("clone", "Clone"),
     ("cmp", "PartialEq"),
@@ -51,7 +50,6 @@ fn module_pages_list_the_mocks() {
         if !reexported && !dir.join(format!("trait.{}.html", name)).exists() {
             missing.push(format!("{}::{} (trait)", module, name));
         }
-        // The trampoline.
         if !dir.join(format!("macro.{}.html", name)).exists() {
             missing.push(format!("{}::{}! (macro)", module, name));
         }

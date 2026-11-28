@@ -1,17 +1,14 @@
-//! A scan of the first tokens of an item, which tells its kind and name without
-//! parsing it.
+//! A scan of the first tokens of an item, which tells its kind and name without parsing it.
 //!
-//! `#[announce]` has to refuse an item it does not support (`fn`, `impl`, `mod
-//! m;`, ..) at once, with the error that says what is supported. Everything
-//! else about the item, its syntax included, is validated once, by `syn`, in the
-//! `Capture` derive. So the attribute reads only the top-level tokens up to the
-//! name: the outer attributes, the visibility, `unsafe` / `auto`, the keyword and
-//! the identifier. It never looks inside a group, apart from the first token of
+//! `#[announce]` has to refuse an item it does not support (`fn`, `impl`, `mod m;`, ..) at once,
+//! with the error that says what is supported. Everything else about the item, its syntax
+//! included, is validated once, by `syn`, in the `Capture` derive. So the attribute reads only
+//! the top-level tokens up to the name: the outer attributes, the visibility, `unsafe` / `auto`,
+//! the keyword and the identifier. It never looks inside a group, apart from the first token of
 //! `pub( .. )`, and it never reads the generics, the fields or the body.
 
 use proc_macro2::{Delimiter, Group, Ident, TokenStream, TokenTree};
 
-/// The kinds of item that `#[announce]` supports.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
     Struct,
@@ -23,7 +20,6 @@ pub(crate) enum Kind {
     Mod,
 }
 
-/// What the scan of an item found.
 #[derive(Clone, Debug)]
 pub(crate) struct Head {
     pub(crate) kind: Kind,
@@ -32,22 +28,21 @@ pub(crate) struct Head {
     pub(crate) generic: bool,
 }
 
-/// The error for an item of another kind. `generate::ident_vis` reports it as well, for an item
-/// that has been parsed.
+/// Reported by `generate::ident_vis` as well, for an item that has been parsed.
 pub(crate) const UNSUPPORTED: &str =
     "#[announce] supports struct, enum, union, trait, type alias and inline mod items";
 
-/// The error for `mod m;`. `generate::ident_vis` reports it as well.
+/// Reported by `generate::ident_vis` as well.
 pub(crate) const MOD_FILE: &str =
     "#[announce] supports only inline modules (`mod m { .. }`), not `mod m;`";
 
-/// The top-level tokens of a stream, with the contents of the groups that have
-/// no delimiter (`$item`, `$vis` fragments of a `macro_rules!` that calls
-/// `#[announce]`) read in place, as `syn` does.
+/// The top-level tokens of a stream, with the contents of the groups that have no delimiter
+/// (`$item`, `$vis` fragments of a `macro_rules!` that calls `#[announce]`) read in place, as
+/// `syn` does.
 ///
 /// That is for reading: a group without delimiters acts like parentheses
-/// (`&'static «dyn A + B»`), so tokens that are put out again must not go through
-/// here. [`Flat::rest`] gives the tokens that are not read yet, with their groups.
+/// (`&'static «dyn A + B»`), so tokens that are put out again must not go through here.
+/// [`Flat::rest`] gives the tokens that are not read yet, with their groups.
 struct Flat {
     stack: Vec<proc_macro2::token_stream::IntoIter>,
 }
@@ -59,9 +54,9 @@ impl Flat {
         }
     }
 
-    /// The tokens that have not been read yet, as they are: the rest of the innermost
-    /// group first, then the rest of each group around it. The groups without delimiters
-    /// that are still ahead stay groups.
+    /// The tokens that have not been read yet, as they are: the rest of the innermost group
+    /// first, then the rest of each group around it. The groups without delimiters that are
+    /// still ahead stay groups.
     fn rest(self) -> impl Iterator<Item = TokenTree> {
         self.stack.into_iter().rev().flatten()
     }
@@ -93,8 +88,7 @@ fn is_punct(t: Option<&TokenTree>, c: char) -> bool {
     matches!(t, Some(TokenTree::Punct(p)) if p.as_char() == c)
 }
 
-/// Whether `inside` (the contents of the group after `pub`) is a restriction:
-/// `crate`, `self`, `super` or `in path`.
+/// Whether `inside` (the contents of the group after `pub`) is a restriction.
 fn is_restriction(inside: TokenStream) -> bool {
     match inside.into_iter().next() {
         Some(TokenTree::Ident(i)) => i == "crate" || i == "self" || i == "super" || i == "in",
@@ -102,16 +96,15 @@ fn is_restriction(inside: TokenStream) -> bool {
     }
 }
 
-/// Reads the kind and the name of the item `tokens`, or says why the item is not
-/// supported. The errors are those of `generate::ident_vis`, at the whole item.
+/// Reads the kind and the name of the item `tokens`, or says why the item is not supported. The
+/// errors are those of `generate::ident_vis`, at the whole item.
 ///
-/// This is not a validation of the syntax: an item that this accepts can still
-/// be rejected by the parse of the `Capture` derive.
+/// This is not a validation of the syntax: an item that this accepts can still be rejected by
+/// the parse of the `Capture` derive.
 pub(crate) fn head(tokens: &TokenStream) -> syn::Result<Head> {
     let unsupported = || syn::Error::new_spanned(tokens, UNSUPPORTED);
     let mut it = Flat::new(tokens.clone()).peekable();
 
-    // Outer attributes: `#` and a bracketed group.
     while matches!(it.peek(), Some(TokenTree::Punct(p)) if p.as_char() == '#') {
         it.next();
         match it.next() {
@@ -119,7 +112,6 @@ pub(crate) fn head(tokens: &TokenStream) -> syn::Result<Head> {
             _ => return Err(unsupported()),
         }
     }
-    // Visibility: `pub`, `pub(crate)`, `pub(self)`, `pub(super)`, `pub(in path)`.
     if is_ident(it.peek(), "pub") {
         it.next();
         let restricted = matches!(
@@ -166,8 +158,7 @@ pub(crate) fn head(tokens: &TokenStream) -> syn::Result<Head> {
     if kind == Kind::Mod
         && !matches!(it.peek(), Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Brace)
     {
-        // `mod m;` is not supported. Anything else after the name is a syntax error
-        // that the parse of the derive reports.
+        // Anything but `mod m;` is a syntax error that the parse of the derive reports.
         if is_punct(it.peek(), ';') || it.peek().is_none() {
             return Err(syn::Error::new_spanned(tokens, MOD_FILE));
         }
@@ -180,31 +171,27 @@ pub(crate) fn head(tokens: &TokenStream) -> syn::Result<Head> {
     })
 }
 
-/// One outer attribute `#[..]` at the start of an item, as far as the scan reads it:
-/// its path and its arguments, not the arguments' contents.
+/// One outer attribute `#[..]` at the start of an item, as far as the scan reads it: its path and
+/// its arguments, not the arguments' contents.
 #[derive(Clone, Debug)]
 pub(crate) struct OuterAttr {
     /// Index of the `#` in [`Outer::tts`]; the bracket group follows it.
     pub(crate) at: usize,
-    /// The path starts with `::`.
     pub(crate) leading_colon: bool,
-    /// The segments of the path (`x::y::announce`). Empty if the attribute does not
-    /// have the form `path`, `path(..)`, `path[..]`, `path{..}` or `path = ..`.
+    /// The segments of the path (`x::y::announce`). Empty if the attribute does not have the
+    /// form `path`, `path(..)`, `path[..]`, `path{..}` or `path = ..`.
     pub(crate) segments: Vec<Ident>,
     /// The tokens inside the brackets, and how many of them are the path.
     inner: Vec<TokenTree>,
     path_len: usize,
-    /// The delimited group after the path, if there is one.
     pub(crate) args: Option<Group>,
 }
 
 impl OuterAttr {
-    /// The path is just `name`.
     pub(crate) fn is_bare(&self, name: &str) -> bool {
         !self.leading_colon && self.segments.len() == 1 && self.segments[0] == name
     }
 
-    /// The first segment of the path is one of `owned` (see `OwnedAttrs::owns`).
     pub(crate) fn is_owned_by(&self, owned: &crate::format::OwnedAttrs) -> bool {
         !self.leading_colon
             && self.segments.first().map_or(false, |s| {
@@ -212,8 +199,8 @@ impl OuterAttr {
             })
     }
 
-    /// The tokens inside the brackets with the arguments replaced: the path, then
-    /// `(args)` if `args` is not empty.
+    /// The tokens inside the brackets with the arguments replaced: the path, then `(args)` if
+    /// `args` is not empty.
     pub(crate) fn with_args(&self, args: TokenStream) -> TokenStream {
         let mut out: TokenStream = self.inner[..self.path_len].iter().cloned().collect();
         if !args.is_empty() {
@@ -266,7 +253,6 @@ impl OuterAttr {
     }
 }
 
-/// An item split into its outer attributes and the rest.
 pub(crate) struct Outer {
     /// All the top-level tokens of the item. The attributes come first: `#` and `[..]`, one
     /// after the other. A group without delimiters is read in place up to the end of the
@@ -280,17 +266,14 @@ pub(crate) struct Outer {
 }
 
 impl Outer {
-    /// The index in `tts` where the attributes end.
     pub(crate) fn attrs_end(&self) -> usize {
         self.attrs.last().map_or(0, |a| a.at + 2)
     }
 
-    /// The stream that [`outer`] read.
     pub(crate) fn original(&self) -> &TokenStream {
         &self.original
     }
 
-    /// The indices of the attributes that derive ([`OuterAttr::has_derive`]).
     pub(crate) fn derives(&self) -> Vec<usize> {
         (0..self.attrs.len())
             .filter(|&k| self.attrs[k].has_derive())
@@ -304,11 +287,10 @@ impl Outer {
     /// got), and all the attributes at the top level of the stream, so that a `macro_rules!` can
     /// take them off one by one (`announce::__announce_splice`).
     ///
-    /// This is a limitation: a stream that is one group with the attributes inside (the item of
-    /// a `$item` fragment, where the macro that expands on it is given the group; rustc gives the
-    /// attribute macros of an item the tokens of the item, so it is not what they get) has no
-    /// attribute at the top level, and the item is made again from the tokens, which lose the
-    /// groups inside it.
+    /// A stream that is one group with the attributes inside (the item of a `$item` fragment;
+    /// rustc gives the attribute macros of an item the tokens of the item, so it is not what they
+    /// get) has no attribute at the top level, and the item is made again from the tokens, which
+    /// lose the groups inside it.
     pub(crate) fn needs_splice(&self) -> bool {
         let group =
             |t: &TokenTree| matches!(t, TokenTree::Group(g) if g.delimiter() == Delimiter::None);
@@ -317,8 +299,8 @@ impl Outer {
     }
 }
 
-/// The number of outer attributes (`#` and a bracketed group) at the start of `tokens`,
-/// without opening a group that has no delimiters.
+/// The number of outer attributes at the start of `tokens`, without opening a group that has no
+/// delimiters.
 fn top_level_attrs(tokens: &TokenStream) -> usize {
     let mut it = tokens.clone().into_iter();
     let mut n = 0;
@@ -331,8 +313,7 @@ fn top_level_attrs(tokens: &TokenStream) -> usize {
     n
 }
 
-/// Whether the item starts with an outer attribute: the cheap test that comes
-/// before [`outer`].
+/// The cheap test that comes before [`outer`].
 pub(crate) fn starts_with_attr(tokens: &TokenStream) -> bool {
     is_punct(Flat::new(tokens.clone()).next().as_ref(), '#')
 }
@@ -381,10 +362,10 @@ fn parse_attr(at: usize, group: &Group) -> OuterAttr {
 /// Reads the outer attributes at the start of `tokens`.
 ///
 /// A group without delimiters is opened only while the attributes are read: `$item` is such a
-/// group, and has them inside. Where they end (the next token is not `#` and a `[..]`), the
-/// rest of `tokens` goes into [`Outer::tts`] as it is, with its groups without delimiters. They
-/// act like parentheses, so an item that is put out again from these tokens has to keep them:
-/// `&'static «dyn A + B»` is not `&'static dyn A + B`.
+/// group, and has them inside. Where they end, the rest of `tokens` goes into [`Outer::tts`] as
+/// it is, with its groups without delimiters. They act like parentheses, so an item that is put
+/// out again from these tokens has to keep them: `&'static «dyn A + B»` is not
+/// `&'static dyn A + B`.
 pub(crate) fn outer(tokens: &TokenStream) -> Outer {
     let mut flat = Flat::new(tokens.clone());
     let mut tts: Vec<TokenTree> = Vec::new();
@@ -544,19 +525,16 @@ mod tests {
         tokens.extend(ts("struct S;"));
         let h = head(&tokens).unwrap();
         assert_eq!((h.kind, h.ident.to_string()), (Kind::Struct, "S".into()));
-        // The whole item in one fragment.
         let all = TokenTree::Group(Group::new(Delimiter::None, ts("pub trait T {}")));
         let mut tokens = TokenStream::new();
         tokens.extend([all]);
         assert_eq!(head(&tokens).unwrap().kind, Kind::Trait);
     }
 
-    /// A group without delimiters of the tokens `inner`.
     fn invisible(inner: &str) -> TokenTree {
         TokenTree::Group(Group::new(Delimiter::None, ts(inner)))
     }
 
-    /// The groups without delimiters among `tts`, as the text of what they hold.
     fn invisible_groups(tts: &[TokenTree]) -> Vec<String> {
         tts.iter()
             .filter_map(|t| match t {
@@ -586,8 +564,7 @@ mod tests {
 
     #[test]
     fn outer_keeps_the_groups_after_the_attributes() {
-        // `#[a] pub type N = &'static «dyn A + B»;`: the group of a fragment inside the
-        // item stays, it acts like parentheses.
+        // `#[a] pub type N = &'static «dyn A + B»;`
         let mut tokens = ts("#[a] pub type N = &'static");
         tokens.extend([invisible("dyn A + B")]);
         tokens.extend(ts(";"));
@@ -603,8 +580,8 @@ mod tests {
 
     #[test]
     fn outer_opens_the_group_of_an_item_fragment_for_its_attributes_only() {
-        // `«#[a] #[b(1)] pub type N = &'static «dyn A + B»;»`: the whole item is a group,
-        // attributes included. They are read inside, and the group of the type stays.
+        // `«#[a] #[b(1)] pub type N = &'static «dyn A + B»;»`: the attributes are read inside the
+        // group, and the group of the type stays.
         let mut item = ts("#[a] #[b(1)] pub type N = &'static");
         item.extend([invisible("dyn A + B")]);
         item.extend(ts(";"));
@@ -622,8 +599,7 @@ mod tests {
 
     #[test]
     fn outer_reads_the_attributes_through_nested_groups() {
-        // `«« #[a] » #[b] pub struct S; » type X = u8;`: the rest of each group comes out in
-        // order after the attributes, and the tokens after the groups after them.
+        // `«« #[a] » #[b] pub struct S; » type X = u8;`
         let inner = TokenTree::Group(Group::new(Delimiter::None, ts("#[a]")));
         let mut outer_group = TokenStream::new();
         outer_group.extend([inner]);
@@ -639,7 +615,7 @@ mod tests {
 
     #[test]
     fn outer_may_open_or_keep_the_group_of_a_visibility() {
-        // `#[a] «pub» struct S;`: the attribute is found, and the item is the same either way.
+        // `#[a] «pub» struct S;`: the item is the same either way.
         let mut tokens = ts("#[a]");
         tokens.extend([invisible("pub")]);
         tokens.extend(ts("struct S;"));
@@ -665,7 +641,6 @@ mod tests {
 
     #[test]
     fn the_error_spans_the_whole_item() {
-        // The same span as `Error::new_spanned(item, ..)` of the parsed item had.
         let e = head(&ts("fn f() {}")).err().unwrap();
         let again = syn::Error::new_spanned(ts("fn f() {}"), UNSUPPORTED);
         assert_eq!(e.to_string(), again.to_string());

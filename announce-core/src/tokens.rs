@@ -1,11 +1,7 @@
-//! Small helpers on token streams and on the random ids of an announcement, shared by the
-//! generation side and by [`format`](mod@crate::format).
-
 use proc_macro2::{Group, Ident, Span, TokenStream, TokenTree};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// A random id, unique within the process: the `RANDOM` of an announcement, and what
-/// [`gensym`] makes its identifiers of. Write it with [`hex`].
+/// A random id, unique within the process: the `RANDOM` of an announcement.
 pub(crate) fn random_u64() -> u64 {
     use std::hash::{BuildHasher, Hasher};
     static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -14,12 +10,10 @@ pub(crate) fn random_u64() -> u64 {
     h.finish()
 }
 
-/// An id as 16 hex digits, the suffix of the generated names.
 pub(crate) fn hex(random: u64) -> String {
     format!("{:016x}", random)
 }
 
-/// A random identifier `<prefix><16 hex digits>`, unique within the process.
 pub(crate) fn gensym(prefix: &str) -> Ident {
     Ident::new(
         &format!("{}{}", prefix, hex(random_u64())),
@@ -45,18 +39,15 @@ pub(crate) fn respan(ts: TokenStream, span: Span) -> TokenStream {
         .collect()
 }
 
-/// An error at the announcement that is expanding, and the item as it was.
 pub(crate) fn error_with_item(message: String, item: &TokenStream) -> TokenStream {
     let mut out = syn::Error::new(Span::call_site(), message).to_compile_error();
-    // The stream as a whole, not its tokens: the groups without delimiters that the fragments of
-    // a `macro_rules!` made in it stay as they are, and the parser does not add errors of its
-    // own about the item.
+    // Extend with the stream as a whole: the groups without delimiters that `macro_rules!`
+    // fragments make stay intact, and the parser adds no errors of its own about the item.
     out.extend([item.clone()]);
     out
 }
 
-/// Whether `ts` has the identifier `word`, at any depth. An identifier is compared by its text, so
-/// the raw `r#word` is not `word`.
+/// Whether `ts` has the identifier `word` at any depth. A raw `r#word` is not `word`.
 pub(crate) fn contains_ident(ts: TokenStream, word: &str) -> bool {
     ts.into_iter().any(|tt| match tt {
         TokenTree::Ident(i) => i == word,
@@ -65,7 +56,7 @@ pub(crate) fn contains_ident(ts: TokenStream, word: &str) -> bool {
     })
 }
 
-/// The tokens split at the commas of the top level (an empty entry is dropped).
+/// Splits at the top-level commas; empty entries are dropped.
 pub(crate) fn split_commas(ts: TokenStream) -> Vec<Vec<TokenTree>> {
     let mut out = vec![Vec::new()];
     for t in ts {
@@ -93,7 +84,6 @@ mod tests {
     fn gensym_makes_a_fresh_identifier_with_the_prefix() {
         let (a, b) = (gensym("__x_"), gensym("__x_"));
         for id in [&a, &b] {
-            // The prefix and 16 hex digits.
             let text = id.to_string();
             assert!(text.starts_with("__x_"), "{}", text);
             assert!(text["__x_".len()..].chars().all(|c| c.is_ascii_hexdigit()));

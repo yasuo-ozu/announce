@@ -73,10 +73,8 @@ fn struct_payload_has_no_docs() {
         "{}",
         out
     );
-    // `doc(alias = ..)` on the item stays. `#[derive]` is not there: it is below
-    // `#[announce]` in the source, and the runner that makes the announcement is below
-    // it, so it has expanded (and rustc has taken it off the item) when the announcement
-    // is made.
+    // `doc(alias = ..)` on the item stays. `#[derive]` is gone: it is below `#[announce]`, so
+    // it has expanded, and rustc has taken it off the item, when the announcement is made.
     assert!(
         out.contains("{#[doc(alias=\"plain_alias\")]pubstructPlain"),
         "{}",
@@ -124,7 +122,6 @@ fn inline_mod_payload_has_no_docs_also_inner_ones() {
 
 #[test]
 fn owned_attributes_and_docs() {
-    // The payload keeps `#[rules(skip)]` and loses the docs.
     let out = norm(owned::OUT);
     assert!(has_no_docs(&out), "{}", out);
     assert!(
@@ -144,7 +141,6 @@ fn docs_true_keeps_the_docs() {
         "{}",
         out
     );
-    // Every kind of position: item, inner attribute, nested item.
     let out = norm(kept_mod::OUT);
     for text in [
         "#[doc=\"DocofKeptMod.\"]",

@@ -195,7 +195,6 @@ fn chains_up_to_the_documented_lengths_fit_the_default_limit() {
 mod dollar {
     use super::summary;
     use announce_tests::defs::{kinds, large};
-    // Two large `$` payloads.
     pub mod two {
         use super::*;
         large::big_mod! { [large::big_mod!, large::big_mod2!, reemit_two!] }

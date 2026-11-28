@@ -202,8 +202,7 @@ pub mod not_emitted_derive {
 }
 
 // A `mock` is not emitted, so a `#[derive]` on it would implement a trait for an item that does
-// not exist: that is an error at the derive, and it is the only one (rustc used to go on to
-// "cannot find type `M` in this scope", twice).
+// not exist: that is an error at the derive, and it is the only one.
 #[subcrate(
     ::announce,
     should_error = "announce: a `mock` is not emitted, so it cannot have `#[derive]`: the derive's impls would name an item that does not exist",

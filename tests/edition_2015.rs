@@ -4,8 +4,8 @@
 //! callback copies as written. The check names `::core::primitive::`, which rustc reads by the
 //! edition of the span of its tokens: a path from the crate root in 2015, where `core` is no
 //! crate. type-leak writes that path at the call site (the proc-macro crate is on 2021), so an
-//! item with a primitive type compiles. Without that, `pub a: u8` was E0433 "cannot find `core`
-//! in the crate root", and the crate needed an `extern crate core;` of its own.
+//! item with a primitive type compiles. Otherwise `pub a: u8` is E0433 "cannot find `core` in
+//! the crate root", and the crate needs an `extern crate core;` of its own.
 //!
 //! Not fixed by this: an absolute `::Pt` in a 2015 item means the crate's own `Pt`, and a callback
 //! in another crate copies it as written (use `crate::Pt`).

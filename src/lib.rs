@@ -63,18 +63,17 @@
 /// - `path` or `path(args)`, without `=`: a check. It runs at the definition, as
 ///   `path! { @announce_format "2" (args), ITEM }`, with `()` for a bare `path`. So its
 ///   `compile_error!` shows where the item is defined, not where it is used. A check is
-///   also listed in `META`. The bare names `mock`, `type_leak` and `attrs` are reserved, as
-///   for `meta`. See
+///   also listed in `META`. The names reserved for `meta` are reserved here too. See
 ///   [Checks and attributes of your own](#checks-and-attributes-of-your-own).
 /// - `mock = path`: the item stands in for the item at `path`. `announce-std` uses this
 ///   for std items. The item is not emitted. It is compiled in place, in an anonymous
 ///   `const _` block, so it is still type-checked, and its names resolve as written (`super::`,
 ///   private items, the local items of a function body), but nothing can name it. `META` gets
-///   `mock(path)`. With a `repeater`, a relative type that names `Self` is an error, because
-///   the item that its impl names is not emitted: write it with an absolute path (see
-///   [Relative types](#relative-types-repeater)). A mock cannot have `#[derive]`, as it is not
-///   emitted: below `#[announce]` it is an error at the derive (also in a `cfg_attr`), and above
-///   it announce does not see it, as rustc expands it first and reports the missing type.
+///   `mock(path)`. With a `repeater`, a relative type that names `Self` is an error (see
+///   [Errors at the definition](#errors-at-the-definition)). A mock cannot have `#[derive]`, as
+///   it is not emitted: below `#[announce]` it is an error at the derive (also in a `cfg_attr`),
+///   and above it announce does not see it, as rustc expands it first and reports the missing
+///   type.
 /// - `repeater = crate::__repeater`: lets the item use types that do not resolve in other
 ///   crates. It names a module that [`define_repeater!`] defines. See
 ///   [Type context](#type-context).
@@ -119,7 +118,7 @@
 ///   (E0433).
 /// - **`mock` and `emit_item = false`** drop the item at the end, after the macros below
 ///   `#[announce]` have expanded on it. A derive that implements a trait for it fails (for a
-///   `mock`, with an error at the derive: see `mock = path`).
+///   `mock`, see `mock = path`).
 /// - **A macro that drops the attributes of the item** drops the runner too. Then nothing
 ///   announces the item, so `#[announce]` also emits a *sentinel* that fails at the
 ///   definition if the runner never runs. For a struct, enum or union without generics,
@@ -166,7 +165,7 @@
 /// In a proc-macro crate, the trampoline of a `pub` item is `pub(crate)`. Rustc does not let a
 /// proc-macro crate export a `macro_rules!`. Such a crate exports only its `#[proc_macro*]`
 /// functions, so an item with `pub` is in a private module, and its trampoline is of use in
-/// that crate only. [`define_repeater!`] cannot be used in a proc-macro crate.
+/// that crate only.
 ///
 /// # Checks and attributes of your own
 ///
@@ -286,15 +285,13 @@
 /// For each relative type, `#[announce]` emits an impl of a trait of the repeater next to the
 /// item: type-leak writes the impl, with `#[allow(non_local_definitions)]` for an item in a
 /// function body, where the trait and `()` are not the body's. [`Referrer::repeater_impls`] says
-/// which type it is for. (A `mock` is not emitted, so a type that names `Self` is an error there:
-/// see [Errors at the definition](#errors-at-the-definition).) With a `repeater`, `META` always has
-/// one more element, `type_leak(..)`, with errors in it or without. Without a `repeater` it has
-/// none. A callback reads it with `announce::format::Entry::type_leak`. Its format is in
-/// [`announce::format::TypeLeak`]. `Entry::item_resolved` is the item as a callback emits it:
-/// without the owned attributes, and with each relative type rewritten to a call of the macro of
-/// the repeater, as [`Projection::of`] writes it. Its docs say what the call expands to and what
-/// `HOST` is, and those of [`SelfRequirement`] say when a callback writes the definer's type for
-/// `Self`.
+/// which type it is for. With a `repeater`, `META` always has one more element, `type_leak(..)`,
+/// with errors in it or without. Without a `repeater` it has none. A callback reads it with
+/// `announce::format::Entry::type_leak`. Its format is in [`announce::format::TypeLeak`].
+/// `Entry::item_resolved` is the item as a callback emits it: without the owned attributes, and
+/// with each relative type rewritten to a call of the macro of the repeater, as
+/// [`Projection::of`] writes it. Its docs say what the call expands to and what `HOST` is, and
+/// those of [`SelfRequirement`] say when a callback writes the definer's type for `Self`.
 ///
 /// The impl is `pub`, so each relative type that the item names must be `pub` too. A private or
 /// `pub(crate)` `Local` is rustc's error E0446 (private type in public interface), at the type in
@@ -303,9 +300,7 @@
 ///
 /// The repeater module is the one that [`type_leak::repeater_definition`] writes. Its docs say
 /// what the module holds, what its macro means for the names of the repeaters of one crate, and
-/// what a crate that calls the trampolines of its own items needs at its root. The module also
-/// has a few hidden items that the check of [`Entry::same_context_check`] names, so that the
-/// check needs no path to `announce`.
+/// what a crate that calls the trampolines of its own items needs at its root.
 ///
 /// ## What a repeater does not carry
 ///
@@ -346,9 +341,8 @@
 ///   words and at its own tokens. They are errors in an alias too.
 /// - With a `repeater`, none of type-leak's: they are in the table. A `repeater` on a type alias
 ///   or on an inline module is an error.
-/// - With a `repeater`, a relative type that is not `pub` is rustc's error E0446 at the type in
-///   the item, not announce's: the impl of the repeater is `pub`. Make the type `pub` (see
-///   [Relative types](#relative-types-repeater)).
+/// - With a `repeater`, a relative type that is not `pub` is rustc's error E0446, not
+///   announce's (see [Relative types](#relative-types-repeater)).
 /// - With `mock` and a `repeater`, a relative type that names `Self` (`Wrap<Self>`,
 ///   `Wrap<Self::Item>`) gets one error, at the type: the mock is not emitted, and the impl of
 ///   that type is for the item, or writes its type. Write the type with an absolute path
@@ -510,9 +504,8 @@ pub use announce_macros::signature_only;
 /// Marks an announced item.
 ///
 /// `#[announce]` implements it for structs, enums and unions, and for `dyn Trait`
-/// of simple dyn-compatible traits (see
-/// [The `Announce` impl](macro@crate::announce#the-announce-impl)). There is no
-/// impl with `emit_item = false` or `mock`.
+/// of simple dyn-compatible traits. See
+/// [The `Announce` impl](macro@crate::announce#the-announce-impl).
 ///
 /// A consumer can require `T: Announce` next to a trampoline call. That gives a
 /// clear error when the callee was not announced.
@@ -551,8 +544,6 @@ pub trait Announce {}
 #[cfg_attr(docsrs, doc(cfg(feature = "proc-macro-api")))]
 pub use type_leak;
 
-// The docs of the modules are those of `announce_core::check`, `announce_core::format` and
-// `announce_core::transform`, inlined here.
 #[cfg(feature = "proc-macro-api")]
 #[cfg_attr(docsrs, doc(cfg(feature = "proc-macro-api")))]
 #[doc(inline)]

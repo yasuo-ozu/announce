@@ -9,7 +9,6 @@ use announce_tests::derive::summary;
 
 type Rows = &'static [(&'static str, &'static str, &'static str)];
 
-/// What the mocks stand in for.
 const OPTION: &str = "::core::option::Option";
 const ITERATOR: &str = "::core::iter::Iterator";
 

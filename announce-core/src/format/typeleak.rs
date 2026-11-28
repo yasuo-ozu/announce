@@ -9,16 +9,6 @@
 //! rewriting: a callback uses type-leak's API on its fields, or
 //! [`Entry::item_resolved`](crate::format::Entry::item_resolved), which does it in one call.
 //!
-//! The errors of type-leak (the parts that no repeater can carry) are in the [`Referrer`] too, for
-//! a definition with a `repeater`. The definer does not report them: the consumer does.
-//! `Entry::item_resolved` visits the item, then reports the errors that the copy writes, all at
-//! once. A callback that accepts some first uses [`Referrer::assume`] on [`TypeLeak::referrer`],
-//! and ends with [`Referrer::finish`] after the visit. A callback that copies the parts of the
-//! errors as written requires the module of the definition: [`TypeLeak::resolve`] visits the item
-//! and returns the errors, and [`Entry::same_context_check`](crate::format::Entry::same_context_check)
-//! checks the module for them. A definition without a `repeater` has no `type_leak(..)`
-//! element: there, `#[announce]` reports these errors at the definition.
-//!
 //! The use-site arguments of a replacement come from [`Referrer::complete_args`], the
 //! definer's impls from [`Referrer::repeater_impls`].
 
@@ -290,10 +280,8 @@ fn check_format(referrer: ParseStream) -> Result<()> {
 }
 
 /// Reads the META element `name(key = value, ..)`. `value` reads the value of a key and tells
-/// whether it knows the key; a key it does not know, with or without a value, is skipped, so a
-/// later version can add keys. A value is skipped up to the next `,` that is outside groups and
-/// outside `<..>` (so `Map<K, V>` is one value). A `<` that is never closed, as in `a < b`, ends
-/// at the first `,` that starts the next element: `key =`.
+/// whether it knows the key; a key it does not know, with or without a value, is skipped
+/// ([`skip_to_comma`]), so a later version can add keys.
 fn read_element(
     input: ParseStream,
     name: &str,
@@ -310,7 +298,6 @@ fn read_element(
     Ok(ident)
 }
 
-/// Reads `key = value, ..` up to the end of `input`, as [`read_element`] does.
 fn read_keys(
     input: ParseStream,
     mut value: impl FnMut(&str, ParseStream) -> Result<bool>,
@@ -327,7 +314,6 @@ fn read_keys(
     Ok(())
 }
 
-/// The value of `key`, or the error for a missing one.
 fn need<T>(value: Option<T>, element: &Ident, key: &str) -> Result<T> {
     value.ok_or_else(|| {
         let missing = format!("missing `{}` in the `{}(..)` META", key, element);
@@ -373,7 +359,6 @@ mod tests {
             .collect()
     }
 
-    /// The rules that announce gives type-leak, with the default options.
     fn rules() -> impl Allow {
         crate::leak::rules(&crate::options::Options::default())
     }
@@ -382,8 +367,6 @@ mod tests {
         Projection::new(syn::parse_quote!(::my::__repeater), 7)
     }
 
-    /// The table of `item` as announce makes it, with the repeater `::my::__repeater` and the id
-    /// 7.
     fn table_of(item: &Item) -> TypeLeak {
         let mut leaker = Leaker::with_rule(rules());
         leaker.check_values = matches!(item, Item::Trait(_));
@@ -396,8 +379,6 @@ mod tests {
         TypeLeak::new(projection(), context, leaker.into_referrer())
     }
 
-    /// The call of the macro of the repeater module that stands for the entry `ix` of `tl` where
-    /// `Self` is `Self`, as type-leak writes it (`Projection::of`), without spaces.
     fn call_of(tl: &TypeLeak, ix: usize) -> String {
         let (entry, _, context) = tl
             .referrer
@@ -408,27 +389,23 @@ mod tests {
         s(tl.projection.of(&this, context, entry).unwrap())
     }
 
-    /// The table that a callback reads from the META of `tl`: its own `Referrer`, with no visit
-    /// recorded.
+    /// The table that a callback reads from the META of `tl`, with no visit recorded.
     fn read(tl: &TypeLeak) -> TypeLeak {
         syn::parse2(tl.meta()).unwrap()
     }
 
-    /// `item` resolved by `tl` (`Entry::item_resolved` is this, for an entry).
     fn resolved(tl: &TypeLeak, item: &Item) -> Item {
         let mut item = item.clone();
         read(tl).resolve_into(&mut item).unwrap();
         item
     }
 
-    /// The entries of `tl`.
     fn entries(tl: &TypeLeak) -> Vec<(EntryId, Type)> {
         (tl.referrer.iter())
             .map(|(entry, ty, _)| (entry, ty.clone()))
             .collect()
     }
 
-    /// The entry of `tl` whose type is `ty`.
     fn lookup(tl: &TypeLeak, ty: Type) -> Option<usize> {
         entries(tl)
             .into_iter()
@@ -446,8 +423,6 @@ mod tests {
         };
         let tl = table_of(&item);
         let back = read(&tl);
-        // The indices are the definer's: an impl and a projection agree. The whole `Referrer`
-        // reads back as written, with its errors.
         assert_eq!(back.referrer, tl.referrer);
         assert_eq!(back.context, tl.context);
         let projection = &back.projection;
@@ -455,7 +430,6 @@ mod tests {
         assert_eq!(projection.id, 7);
         assert!(entries(&back).len() >= 3);
         assert_eq!(entries(&back), entries(&tl));
-        // The META has the repeater and the id, then the context and the referrer.
         let meta = s(tl.meta());
         assert!(
             meta.starts_with(&format!(
@@ -492,8 +466,7 @@ mod tests {
         let unclosed = meta.replace("id = 7u64", "cmp = a < b, id = 7u64");
         assert!(syn::parse_str::<TypeLeak>(&unclosed).is_ok());
 
-        // The META of an announce before `generics` and `types` went, and the one that had the
-        // `LeakerResult` of type-leak 0.9 as `result`.
+        // Old metas: with `generics` and `types` keys, and with `result` in place of `referrer`.
         let old = "type_leak(repeater = ::my::R, id = 7u64, generics = [()], types = [Local])";
         let err = syn::parse_str::<TypeLeak>(old).unwrap_err();
         assert!(err.to_string().contains("older `announce`"), "{}", err);
@@ -511,7 +484,6 @@ mod tests {
             s(&tl.referrer)
         );
         let err = |src: &str| syn::parse_str::<TypeLeak>(src).unwrap_err().to_string();
-        // The error names the keys that are missing: one or both.
         let message = err(&meta.replace(&format!("context = {}, ", tl.context), ""));
         assert!(message.contains("has no `context`:"), "{}", message);
         assert!(message.contains("older `announce`"), "{}", message);
@@ -524,8 +496,8 @@ mod tests {
             message
         );
 
-        // The META of announce 0.2.0 has all the keys, with the table in format 14 of type-leak.
-        // Reading it is an error of announce, not the one of type-leak ("incompatible type-leak").
+        // announce 0.2 wrote all the keys, with the table in format 14. The error is announce's,
+        // not type-leak's "incompatible type-leak".
         let v02 = "type_leak(repeater = ::my::wire::Repeater, id = 42u64, context = 0, \
                    referrer = [\"type-leak-format-14\" (Meters)])";
         let message = err(v02);
@@ -546,7 +518,6 @@ mod tests {
         );
         assert!(message.contains("cannot read"), "{}", message);
         assert!(!message.contains("incompatible"), "{}", message);
-        // Another format, older or newer, is the output of another `announce`.
         let current = Referrer::FORMAT_VERSION;
         for other in [3, current - 1, current + 1] {
             let message = err(&v02.replace("format-14", &format!("format-{}", other)));
@@ -561,8 +532,7 @@ mod tests {
                 message
             );
         }
-        // The tag of this version is read as before, and so are the other errors of the tag: a
-        // missing tag and a tag that is none are the errors of type-leak.
+        // The tag of this version reads fine; a missing or unknown tag is type-leak's own error.
         assert!(syn::parse_str::<TypeLeak>(&meta).is_ok());
         let message = err(&v02.replace("\"type-leak-format-14\"", "\"other\""));
         assert!(message.contains("an unrecognized tag"), "{}", message);
@@ -593,10 +563,8 @@ mod tests {
         assert!(err(meta(r, "id = 18446744073709551616u64,", "")).contains("too large"));
         let msg = err(meta(r, i, "").replace("type_leak(", "other_element("));
         assert!(msg.contains("expected `type_leak(..)`, found `other_element`"));
-        // Without a context.
         let src = meta(r, i, "").replace(&format!("context = {},", context), "");
         assert!(err(src).contains("has no `context`: the definition was announced by an older"));
-        // The repeater is a module without arguments.
         let src = meta("repeater = ::my::__repeater<u8>,", i, "");
         assert!(err(src).contains("without arguments"));
         // The context is one of the referrer's: another is an error at reading, not a panic where
@@ -616,11 +584,9 @@ mod tests {
         assert_eq!(tl.referrer.errors().len(), 3);
         let mut it = item.clone();
         let err = read(&tl).resolve_into(&mut it).unwrap_err();
-        // The item is as it was.
         assert_eq!(s(&it), s(&item));
         let all: Vec<String> = err.into_iter().map(|e| e.to_string()).collect();
         assert_eq!(all.len(), 3, "{:?}", all);
-        // The messages are type-leak's own.
         let own: Vec<String> = tl
             .referrer
             .errors()
@@ -628,7 +594,6 @@ mod tests {
             .map(|e| Error::from(e.clone()).to_string())
             .collect();
         assert_eq!(all, own);
-        // Without a visit, `finish()` reports the same errors.
         assert_eq!(tl.referrer.finish().unwrap_err().len(), 3);
     }
 
@@ -647,11 +612,9 @@ mod tests {
             s(&copy),
             format!("structS<T:Base>{{a:{},t:T}}", call_of(&tl, ix))
         );
-        // `resolve_into`, for `Entry::item_resolved`, leaves the item as it was on an error.
         let mut unchanged = item.clone();
         assert!(read(&tl).resolve_into(&mut unchanged).is_err());
         assert_eq!(s(&unchanged), s(&item));
-        // Without errors both give the same item, and the result is `Ok`.
         let item: Item = syn::parse_quote! { struct S { a: Local } };
         let tl = table_of(&item);
         let mut copy = item.clone();
@@ -662,7 +625,6 @@ mod tests {
 
     #[test]
     fn a_table_with_no_entry_leaves_the_item_as_it_is() {
-        // Nothing to replace: the item is as written, with the projection.
         let item: Item = syn::parse_quote! { struct S { a: u8 } };
         let tl = table_of(&item);
         assert!(entries(&tl).is_empty());
@@ -682,16 +644,13 @@ mod tests {
         let out = entry(&tl, &item).item_resolved().unwrap();
         assert_eq!(s(&out), s(resolved(&tl, &item)));
         assert!(!s(&out).contains("a:Local"), "{}", s(&out));
-        // The errors that remain are all reported at once, as one error each.
         let item: Item = syn::parse_quote! { struct S<T: Base> { a: Local, b: Wrap<'_>, t: T } };
         let tl = table_of(&item);
         let err = entry(&tl, &item).item_resolved().unwrap_err();
         assert_eq!(err.into_iter().count(), 2);
-        // An empty table leaves the item as it is.
         let item: Item = syn::parse_quote! { struct S { a: u8 } };
         let tl = table_of(&item);
         assert_eq!(s(entry(&tl, &item).item_resolved().unwrap()), s(&item));
-        // Without a `type_leak(..)` element there is no table: the item as written.
         let input: Input = syn::parse_quote! { [cb!] a::S! => [] { #item } };
         assert!(input.entries[0].type_leak().unwrap().is_none());
         assert_eq!(s(input.entries[0].item_resolved().unwrap()), s(&item));
