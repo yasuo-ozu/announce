@@ -1,19 +1,25 @@
-//! Transformers: list elements that rewrite the newest entry and forward:
-//! `announce::transform`.
+//! Tools to write a *transformer*: a macro that rewrites a definition before the callback gets
+//! it. This module is for the authors of transformers.
 //!
-//! - [`transformer()`] runs a transformer: the body of a `#[proc_macro]` that rewrites the
-//!   newest [`Entry`].
-//! - [`signature_only()`] strips an item down to its signatures, for a transformer that does
-//!   what `announce::signature_only!` does.
-//!
-//! The caller places a transformer right after the definition it rewrites:
+//! `#[announce]` emits a *trampoline* next to an item. A call to a trampoline names a list of
+//! macros. Each trampoline in the list adds an *entry*: the item with its `META`, the list of
+//! extra data that the definer attached. The last macro of the list is the *callback*, which
+//! gets all the entries. The caller puts a transformer in the list right after the definition it
+//! rewrites:
 //!
 //! ```text
 //! Partly! { [Partly!, my_lib::public_fields!, cb!] REST }
 //! ```
 //!
-//! `public_fields!` rewrites the newest entry (item and/or META) and forwards
-//! to `cb!`. The definer writes a plain `#[announce]`.
+//! Here `public_fields!` is the transformer. It rewrites the newest [`Entry`], the one that
+//! `Partly!` just added: the item, the `META`, or both. Then it forwards the call to `cb!`.
+//! `REST` stands for the tokens that `cb!` gets unchanged. The definer writes a plain
+//! `#[announce]`: the caller chooses the transformer.
+//!
+//! - [`transformer()`] runs a transformer. It is the body of a `#[proc_macro]` that rewrites the
+//!   newest [`Entry`].
+//! - [`signature_only()`] strips an item down to its signatures. Use it in a transformer that
+//!   does what `announce::signature_only!` does.
 
 use crate::format::{Entry, Input};
 use crate::tokens::contains_ident;

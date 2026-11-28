@@ -1,115 +1,85 @@
-//! The wire format: the tokens of every call that announce makes, and the prefix
-//! `@announce_format "2"` that starts them.
+//! The tokens that announce passes from one macro to the next, and the types and functions that
+//! read and write them.
 //!
-//! The module also has the types and functions that read and write these tokens, for proc
-//! macros that receive definitions or start chains:
+//! You use this module to write a callback macro, or a proc macro that receives definitions or
+//! starts a call. As `announce::format`, it needs the feature `proc-macro-api` of `announce`. This
+//! feature is on by default. `default-features = false` leaves it out, for `no_std` definitions.
 //!
-//! - Receive definitions: [`callback()`] runs a callback that parses its [`Input`].
-//!   [`Input::gather`] asks for more definitions ([`Gather`]). [`Input::forward`] continues the
-//!   chain. The docs of [`Input`] show a [real example](Input#a-real-example) of what a chain
-//!   sends.
-//! - Start a chain: [`ContList::invoke`] calls a trampoline from a proc macro. [`Cont`] is an
-//!   element of the list.
-//! - Redirect: [`redirect()`] forwards a derive or attribute to a renamed trampoline.
-//! - Read META: [`Entry::find_meta`] finds an element. [`Meta::parse_args_with`] parses its args.
-//!   [`Entry::owned_attrs`] and [`Entry::item_without_owned_attrs`] read owned
-//!   attributes: [`OwnedAttrs`] is the set of names that checks own, and finds and removes the
-//!   attributes in an item.
-//! - Resolve relative types:
-//!   [`Entry::type_leak`] reads the [`TypeLeak`] table of a definition announced with
-//!   `repeater = ..`, which carries the errors of type-leak too (without a `repeater` the
-//!   definition has none: `#[announce]` reports them there). [`Entry::item_resolved`] gives the
-//!   item as a callback emits it: without the owned attributes, its types resolve in any crate,
-//!   and it reports the errors that the copy writes. To accept some first, use type-leak's API on
-//!   the table's [`referrer`](TypeLeak::referrer).
-//! - Require the module of the definition: [`TypeLeak::resolve`] visits an item and returns the
-//!   errors of its `type_leak(..)`, whose parts stay as written. [`Entry::same_context_check`]
-//!   makes the check that compiles only where the call is in the module of the definition.
-//! - Detect announce: every call that announce makes starts with the prefix
-//!   `@announce_format "2"` ([`format_prefix()`], [`ANNOUNCE_FORMAT`], [`Input::format`]).
-//! - Transform and check: running a transformer and running a check are in their own modules,
-//!   [`announce::transform`](crate::transform) and [`announce::check`](crate::check).
-//!   [`check_type`](crate::check::check_type) and [`check_trait`](crate::check::check_trait)
-//!   there write the `announce::Announce` bound for a consumer.
+//! # Terms
 //!
-//! As `announce::format`, this module needs the feature `proc-macro-api` of
-//! `announce`, which is on by default (`default-features = false` leaves it out, for
-//! `no_std` definitions).
+//! - **Trampoline**: the `macro_rules!` macro that `#[announce]` emits next to an item. It has the
+//!   name of the item. A call to it sends the definition on to the next macro.
+//! - **Chain**: the series of calls that one call to a trampoline starts. Each macro in the chain
+//!   makes the call to the next one.
+//! - **Callback**: the last macro of a chain. It runs once, and receives every definition that the
+//!   chain collected.
+//! - **Transformer**: a macro in the middle of a chain that rewrites a definition.
+//! - **Check**: a macro that runs where an item is defined, and can reject the item.
 //!
 //! # The wire format
 //!
-//! A callback receives these tokens:
+//! The *wire format* is the shape of the tokens in a chain. A callback receives these tokens, and
+//! [`Input`] parses them:
 //!
 //! ```text
 //! @announce_format "2" (OPTIONS)? [LIST] ENTRY* REST
 //! ```
 //!
-//! - `@announce_format "2"`: the *format prefix*. Every call that announce makes to
-//!   the next element of a chain starts with it, whatever the element is: a
-//!   trampoline, a transformer, a callback, a check. `"2"` is the version of the wire
-//!   format ([`ANNOUNCE_FORMAT`]); it changes when this format changes in a way an old
-//!   reader cannot read. A call written by hand does not need the prefix, and every
-//!   parser of announce reads a call with or without it ([`Input::format`] is the
-//!   version found). A call with another version is one compile error that names both
-//!   versions, because the item and the macro that reads it were built with
-//!   incompatible versions of announce. [How a macro of your own detects the
-//!   prefix](#detecting-a-call-from-announce).
-//!   The sentinel call of the runner has it too: `NAME! { @announce_format "2"
-//!   @__announce_exists }`.
-//!   (The *runner* is the hidden attribute that `#[announce]` puts on an item that has other
-//!   attributes. Its arguments have their own marker, `__announce_format_version = "2"`: it
-//!   versions the encoding of the arguments of an attribute, which the runners of two
-//!   versions of announce compare when they meet on one item. The runner is not a call of a
-//!   chain, and has no `@announce_format`; the calls of a chain are not attributes, and have
-//!   no `__announce_format_version`.)
-//! - `OPTIONS`: global options, forwarded unchanged by every hop. Only a leading
-//!   `expr` has a meaning: it puts the chain in expression position, where derive
-//!   and attribute elements are refused ([`is_expression_position`]). The rest is
-//!   free for helpers ([`Input::has_option`]).
-//! - `LIST`: the *continuation list*, the calls still to make, head first. The head
-//!   is the macro that is called. An element ([`Cont`]) is `path!`,
-//!   `#[derive(path)] Name` or `#[attr] Name`. The last two are the derive and
-//!   attribute route: `Name` is a dummy enum that carries the tokens, and a derive or
-//!   attribute macro hands them on with [`redirect`].
-//! - `ENTRY`: `KEY => [META] { ITEM }`, one per definition ([`Entry`]). `KEY` is the
-//!   list element that produced the entry, as written.
-//! - `REST`: tokens that the protocol never touches. A parser reads entries greedily,
-//!   so wrap a `REST` that starts like an entry.
+//! Here `?` means "at most once" and `*` means "any number of times". The parentheses and the
+//! brackets are tokens of the call. These are the parts:
 //!
-//! How a chain runs:
+//! - `@announce_format "2"`: the *format prefix*. It marks a call that announce made, and gives
+//!   the version of the format. See [The format prefix](#the-format-prefix).
+//! - `OPTIONS`: global options. Every macro of the chain forwards them unchanged. Only a leading
+//!   `expr` has a meaning: it puts the chain in expression position, where derive and attribute
+//!   elements are refused ([`is_expression_position`]). The rest is free for helpers
+//!   ([`Input::has_option`]).
+//! - `LIST`: the *continuation list*. It holds the calls still to make, head first. The head is
+//!   the macro that is called. An element ([`Cont`]) has one of these forms:
+//!   - `path!`
+//!   - `#[derive(path)] Name`
+//!   - `#[attr] Name`
 //!
-//! - Each macro drops its own element (the head) from the list, adds an entry, and
-//!   calls the next element with the rest of the list. The last element is the
-//!   callback: it runs once, with one entry per trampoline.
-//! - New entries go in front, so they are newest first.
-//!   [`Input::entries_in_order`] gives oldest first.
-//! - `[META]` is always written, even when empty (`[]`).
-//! - A trampoline can get the prefixes `@__announce_self { PATH }` and
-//!   `@__announce_dollar { $ }` after the format prefix, before the rest of this input:
-//!   `@announce_format "2" @__announce_self { PATH } @__announce_dollar { $ } ..`. Only
-//!   trampolines and [`redirect`] use them. Parsing an [`Input`] skips them.
-//! - The calls that announce makes to a check have the prefix too: the query
-//!   `@announce_format "2" @__announce_attrs [..] { STATE }` and the check itself,
-//!   `@announce_format "2" (ARGS), ITEM` ([`check`](crate::check)).
+//!   The last two are the derive and attribute route. `Name` is a dummy enum that carries the
+//!   tokens. A derive or attribute macro hands them on with [`redirect`].
+//! - `ENTRY`: `KEY => [META] { ITEM }`, one for each definition ([`Entry`]). `ITEM` is the
+//!   definition. `KEY` is the list element that produced the entry, as written. `META` is what
+//!   the definer attached to the definition (see [META](#meta)).
+//! - `REST`: tokens that the protocol never touches. A parser reads entries greedily, so wrap a
+//!   `REST` that starts like an entry in a group.
 //!
-//! `META` holds these elements, as the definer wrote them:
+//! ## How a chain runs
 //!
-//! - `path` or `path(args)`: a check (`#[announce(path(args))]`);
-//! - `path(args)`: a `meta = path(args)` entry, never called ([`Entry::find_meta`]);
-//! - `mock(path)`: the item stands in for the item at `path` ([`Entry::mock`]);
+//! - Each macro drops its own element (the head) from the list, and calls the next element with
+//!   the rest of the list. A trampoline also adds its entry.
+//! - The last element is the callback. It runs once, with one entry per trampoline.
+//! - New entries go in front, so entries are newest first. [`Input::entries_in_order`] gives them
+//!   oldest first.
+//!
+//! ## META
+//!
+//! `META` is always written, even when empty (`[]`). It can hold these elements:
+//!
+//! - `path` or `path(args)`: a check, as the definer wrote it (`#[announce(path(args))]`).
+//! - `path(args)`: a `meta = path(args)` entry, as the definer wrote it. Announce never calls it
+//!   ([`Entry::find_meta`]).
+//! - `mock(path)`: the item stands in for the item at `path` ([`Entry::mock`]).
 //! - `attrs(a, b)`: the attribute names that checks own ([`OwnedAttrs`], read by
-//!   [`Entry::owned_attrs`]);
+//!   [`Entry::owned_attrs`]).
 //! - `type_leak(repeater = .., id = .., context = .., referrer = [..])`: the type table of a
-//!   `repeater`, with the errors of type-leak that no repeater can carry ([`Entry::type_leak`]).
-//!   It is there for every definition with a `repeater`, and for no other: without a `repeater`
-//!   nothing is carried, and an error of type-leak is an error at the definition.
+//!   *repeater* ([`Entry::type_leak`]). A repeater is a module of the defining crate that carries
+//!   the types that do not resolve in other crates (the option `repeater = ..` of `#[announce]`).
+//!   The table also holds the errors of [type-leak](https://docs.rs/type-leak) that no repeater
+//!   can carry. It is there for every definition with a `repeater`, and for no other. Without a
+//!   `repeater` nothing is carried, and an error of type-leak is an error at the definition.
 //!
 //! The bare names `mock`, `type_leak` and `attrs` (one segment, no leading `::`) belong to
-//! announce. A check or `meta` entry of the definer cannot have them: `#[announce]` refuses
-//! them at the definition, and a path such as `my_lib::mock` is fine. So a reader that finds
-//! one of these names knows that announce wrote it.
+//! announce. `#[announce]` refuses them in a check or a `meta` entry at the definition. A path
+//! such as `my_lib::mock` is fine. So when a reader finds one of these names, announce wrote it.
 //!
 //! Ignore elements you do not know.
+//!
+//! ## Example
 //!
 //! ```
 //! # use announce_core as announce;
@@ -137,12 +107,83 @@
 //! assert!(err.to_string().contains("expected `@announce_format \"2\"`"));
 //! ```
 //!
+//! # Types and functions
+//!
+//! - **Receive definitions.** [`callback()`] runs a callback that parses its [`Input`].
+//!   [`Input::gather`] asks for more definitions ([`Gather`]). [`Input::forward`] continues the
+//!   chain. The docs of [`Input`] show a [real example](Input#a-real-example) of what a chain
+//!   sends.
+//! - **Start a chain.** [`ContList::invoke`] calls a trampoline from a proc macro. [`Cont`] is an
+//!   element of the list.
+//! - **Redirect.** [`redirect()`] forwards a derive or attribute to a renamed trampoline. The
+//!   option `macro_name` of `#[announce]` renames a trampoline, when a derive or attribute macro
+//!   owns the name of the item.
+//! - **Read META.** [`Entry::find_meta`] finds an element. [`Meta::parse_args_with`] parses its
+//!   args. A check can *own* attribute names: then the item can have attributes of your own, such
+//!   as `#[my_lib(skip)]`. [`OwnedAttrs`] is the set of these names. It finds and removes the
+//!   attributes in an item. [`Entry::owned_attrs`] and [`Entry::item_without_owned_attrs`] read
+//!   the owned attributes.
+//! - **Resolve relative types.** A *relative* type depends on where it is written, so it can mean
+//!   something else in another crate.
+//!   - [`Entry::type_leak`] reads the [`TypeLeak`] table of a definition announced with
+//!     `repeater = ..`. The table also carries the errors of type-leak. A definition without a
+//!     `repeater` has no table: `#[announce]` reports these errors at the definition.
+//!   - [`Entry::item_resolved`] gives the item as a callback emits it. It has no owned
+//!     attributes, and its types resolve in any crate. It also reports the errors that the copy
+//!     writes. To accept some of the errors first, use the API of type-leak on the
+//!     [`referrer`](TypeLeak::referrer) of the table.
+//! - **Require the module of the definition.** [`TypeLeak::resolve`] visits an item and returns
+//!   the errors of its `type_leak(..)` element. The parts of the item that these errors name stay
+//!   as written. [`Entry::same_context_check`] makes a check that compiles only where the call is
+//!   in the module of the definition.
+//! - **Detect announce.** Every call that announce makes starts with the prefix
+//!   `@announce_format "2"`. [`format_prefix()`] gives its tokens, [`ANNOUNCE_FORMAT`] is the
+//!   version, and [`Input::format`] is the version that a call has.
+//! - **Transform and check.** Running a transformer and running a check are in their own modules,
+//!   [`announce::transform`](crate::transform) and [`announce::check`](crate::check).
+//!   [`check_type`](crate::check::check_type) and [`check_trait`](crate::check::check_trait)
+//!   there write the `announce::Announce` bound for a consumer.
+//!
+//! # The format prefix
+//!
+//! `@announce_format "2"` starts every call that announce makes to the next element of a chain.
+//! It does so whatever the element is: a trampoline, a transformer, a callback or a check.
+//!
+//! - `"2"` is the version of the wire format ([`ANNOUNCE_FORMAT`]). It changes when the format
+//!   changes in a way that an old reader cannot read.
+//! - A call written by hand does not need the prefix. Every parser of announce reads a call with
+//!   or without it. [`Input::format`] is the version found.
+//! - A call with another version is one compile error that names both versions: the version
+//!   found and the version read. It means that the item and the macro that reads it were built
+//!   with incompatible versions of announce.
+//! - To detect the prefix in a macro of your own, see
+//!   [how a macro of your own detects the prefix](#detecting-a-call-from-announce).
+//! - A trampoline can get two more prefixes after the format prefix, before the rest of the
+//!   input: `@announce_format "2" @__announce_self { PATH } @__announce_dollar { $ } ..`. Only
+//!   trampolines and [`redirect`] use them. Parsing an [`Input`] skips them.
+//! - The calls that announce makes to a check have the prefix too: the query
+//!   `@announce_format "2" @__announce_attrs [..] { STATE }` and the check itself,
+//!   `@announce_format "2" (ARGS), ITEM` ([`check`](crate::check)).
+//!
+//! The *runner* is a hidden attribute that `#[announce]` puts on an item that has other
+//! attributes. It is not a call of a chain, so it has no `@announce_format`. Its arguments have
+//! their own marker, `__announce_format_version = "2"`. This marker versions the encoding of the
+//! arguments of an attribute. The runners of two versions of announce compare it when they meet
+//! on one item. The calls of a chain are not attributes, so they have no
+//! `__announce_format_version`.
+//!
+//! `#[announce]` also emits a *sentinel* next to an item that has a runner. It fails at the
+//! definition if the runner never runs. For some items the sentinel is a call to the trampoline,
+//! `NAME! { @announce_format "2" @__announce_exists }`. It has the prefix too.
+//!
 //! # Detecting a call from announce
 //!
-//! A macro of your own, a `macro_rules!` callback, check or transformer, can match
-//! the prefix to know that announce called it, and which version of the wire format
-//! the call has. Put the arm for the prefix first. The arm for the call by hand
-//! (without it) stays, if you want one:
+//! A macro of your own can tell that announce called it, and which version of the wire format
+//! the call has. This works for a `macro_rules!` callback, check or transformer. Match the
+//! prefix in the macro:
+//!
+//! - Put the arm for the prefix first.
+//! - Keep an arm for a call by hand (without the prefix), if you want one.
 //!
 //! ```
 //! macro_rules! who_calls {
@@ -160,12 +201,14 @@
 //! assert_eq!(CALLER, "announce");
 //! ```
 //!
-//! A macro that forwards the call to the next element starts the forwarded call with
-//! the prefix again; [`Input::forward`] does it, and [`format_prefix`] gives the
-//! tokens to a proc macro that builds the call itself. A `macro_rules!` callback
-//! that is written for one version only says so in its pattern, as above: a call
-//! with another version matches no arm, and rustc reports the call.
+//! A macro that forwards the call to the next element starts the forwarded call with the
+//! prefix again:
 //!
+//! - [`Input::forward`] does it.
+//! - [`format_prefix`] gives the tokens to a proc macro that builds the call itself.
+//!
+//! A `macro_rules!` callback that is written for one version only says so in its pattern, as
+//! above. A call with another version matches no arm, and rustc reports the call.
 
 mod callback;
 mod cont;
