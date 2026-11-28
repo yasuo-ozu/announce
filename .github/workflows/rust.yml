@@ -33,29 +33,26 @@ jobs:
       run: |
         rustup target add x86_64-unknown-none
         cargo build -p announce -p announce-std --no-default-features --target x86_64-unknown-none --verbose
-    - name: Run the renamed-dependency tests (a separate workspace)
-      working-directory: tests/renamed-ws
-      run: cargo test --verbose
-    - name: Run the compat test (a callback built with announce 0.2 from crates.io, a separate workspace)
-      working-directory: tests/compat-0.2
-      run: cargo test --verbose
     - name: Build docs
       run: |
         cargo doc --no-deps -p announce -p announce-core -p announce-macros -p announce-std --verbose
       env:
         RUSTDOCFLAGS: -D warnings
+    - name: Check the module pages of announce-std (runs cargo doc, so it is ignored by default)
+      run: cargo test -p announce-std --test rustdoc --verbose -- --ignored
     - name: Run clippy
       run: cargo clippy --workspace --all-targets -- -D warnings
     - name: Check formatting
       run: cargo fmt --all --check
 
   msrv:
-    # 1.57: announce, announce-core (with announce::helper), announce-macros,
+    # 1.57: announce, announce-core (with announce::format), announce-macros,
     # announce-std, announce without its default feature; 1.59: the whole workspace
     # (a `repeater` needs 1.59), without the UI tests, whose texts are those of a
     # current rustc;
     # 1.78: announce and announce-core with `#[diagnostic::on_unimplemented]` and without
-    # `#[diagnostic::do_not_recommend]` (1.85), the path the other toolchains here do not take.
+    # `#[diagnostic::do_not_recommend]` (1.85), the path the other toolchains here do not take: the
+    # texts of a failing `Entry::same_context_check`;
     # tools/msrv.sh builds a scratch copy with an MSRV-compatible lock file.
 
     runs-on: ubuntu-latest

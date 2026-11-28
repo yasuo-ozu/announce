@@ -9,7 +9,7 @@
 
 use subcrate::subcrate;
 
-#[subcrate(::announce)]
+#[subcrate(::announce, announce_test_derive = derive)]
 pub mod definer {
     #![no_std]
 
@@ -73,33 +73,28 @@ pub mod definer {
     /// The `repeater` option works as well: the generated code needs only the
     /// hidden `announce::__private` and `announce::Announce` here.
     pub mod leaky {
-        announce::define_repeater!(pub Repeater);
+        announce::define_repeater!(crate::leaky::__repeater);
 
         pub mod inner {
             pub struct Local(pub u8);
         }
         use inner::Local;
 
-        #[announce::announce(repeater = crate::leaky::Repeater)]
+        #[announce::announce(repeater = crate::leaky::__repeater)]
         pub struct Leaky {
             pub a: Local,
             pub c: u8,
         }
-    }
 
-    /// A relative type, announced with `strict = false`: recorded, and the check passes in the module.
-    pub mod recorded {
-        pub mod inner {
-            pub struct Local(pub u8);
-        }
-        use inner::Local;
+        pub trait Base {}
 
-        #[announce::announce(strict = false)]
-        pub struct Holder {
-            pub a: Local,
-        }
+        /// A relative trait path is an error of type-leak in the table: the item gets a marker,
+        /// and the check of `Entry::same_context_check` (the callback `context_check!`) passes in
+        /// the module. Neither needs `std`, nor a path to `announce`.
+        #[announce::announce(repeater = crate::leaky::__repeater)]
+        pub struct WithBound<T: Base>(pub T);
 
-        Holder! { [Holder!, announce::same_context!] }
+        WithBound! { [WithBound!, announce_test_derive::context_check!] }
     }
 
     /// The `Announce` trait is there without the feature.
@@ -113,7 +108,7 @@ pub mod definer {
 }
 
 macro_rules! capture {
-    (@announce_format "1" [$($l:tt)*] $($t:tt)*) => {
+    (@announce_format "2" [$($l:tt)*] $($t:tt)*) => {
         pub const OUT: &str = stringify!([$($l)*] $($t)*);
     };
 }
@@ -138,7 +133,7 @@ fn a_struct_is_passed_to_the_callback() {
 }
 
 macro_rules! kind {
-    (@announce_format "1" [$($l:tt)*] $($p:ident)::+ ! => [$($m:tt)*] { $($item:tt)* } $($rest:tt)*) => {
+    (@announce_format "2" [$($l:tt)*] $($p:ident)::+ ! => [$($m:tt)*] { $($item:tt)* } $($rest:tt)*) => {
         pub const KIND: &str = stringify!($($item)*);
     };
 }
@@ -207,22 +202,7 @@ mod leaky {
 fn the_repeater_option_works() {
     let out = norm(leaky::OUT);
     assert!(
-        out.contains("type_leak(repeater=$crate::leaky::Repeater"),
-        "{}",
-        out
-    );
-}
-
-mod recorded {
-    definer::recorded::Holder! { [definer::recorded::Holder!, capture!] }
-}
-
-#[test]
-fn a_relative_type_without_a_repeater_is_recorded() {
-    let out = norm(recorded::OUT);
-    assert!(!out.contains("type_leak("), "{}", out);
-    assert!(
-        out.contains("type_leak_error(id=") && out.contains("errors=[(Local)"),
+        out.contains("type_leak(repeater=$crate::leaky::__repeater"),
         "{}",
         out
     );

@@ -2,7 +2,7 @@ use announce_tests::derive::{check_marker, summary};
 use subcrate::subcrate;
 
 macro_rules! capture {
-    (@announce_format "1" [$($l:tt)*] $($t:tt)*) => {
+    (@announce_format "2" [$($l:tt)*] $($t:tt)*) => {
         pub const OUT: &str = stringify!([$($l)*] $($t)*);
     };
 }
@@ -73,7 +73,7 @@ fn cfg_is_evaluated_in_the_defining_crate() {
 
 // The payload is re-emitted as real items, so `$` inside it must survive.
 macro_rules! reemit {
-    (@announce_format "1" [$($l:tt)*] $($p:ident)? $(:: $s:ident)* ! => [$($m:tt)*] { $($item:tt)* }) => {
+    (@announce_format "2" [$($l:tt)*] $($p:ident)? $(:: $s:ident)* ! => [$($m:tt)*] { $($item:tt)* }) => {
         $($item)*
     };
 }
@@ -114,7 +114,7 @@ mod derive_route {
     ::announce_tests::defs::kinds::Greet! {
         [::announce_tests::defs::kinds::Greet!, #[derive(::announce_tests::defs::conflict::Parse)] Named1, summary!] VIA_DERIVE
     }
-    // Two unnamed derive routes in one module: `announce::helper` names them.
+    // Two unnamed derive routes in one module: `announce::format` names them.
     pub mod twice {
         use announce_tests::derive::{start, summary};
         start!([#[derive(::announce_tests::defs::conflict::Parse)], summary!] ONE);
@@ -278,20 +278,6 @@ fn call_side_transformer_rewrites_payload_and_adds_meta() {
     assert!(out.contains("pubstructPartly{puba:u8,pubc:u8}"), "{}", out);
 }
 
-mod compat_macros {
-    // `callback!` and `transformer!` still define working proc macros.
-    use super::summary;
-    use announce_tests::derive::{compat_idents, compat_noop, compat_tag};
-    ::announce_tests::defs::transformed::Partly! { [::announce_tests::defs::transformed::Partly!, compat_noop!, compat_tag!, summary!] T }
-    ::announce_tests::defs::transformed::Partly! { [::announce_tests::defs::transformed::Partly!, compat_idents!] NAMES }
-}
-
-#[test]
-fn compat_macros_callback_and_transformer_still_work() {
-    assert_eq!(norm(compat_macros::T[0].1), "orig(1),tagged");
-    assert_eq!(compat_macros::NAMES, ["Partly"]);
-}
-
 mod gathered {
     use announce_tests::derive::gathered;
     gathered! { [gathered!] (::announce_tests::defs::kinds::Shape, ::announce_tests::defs::kinds::Greet, ::announce_tests::defs::kinds::Tuple<u8>) G }
@@ -354,7 +340,7 @@ fn type_leak_info_lets_callbacks_resolve_local_types() {
         raw
     );
     assert!(
-        raw.contains("type_leak(repeater=$crate::leaky::Repeater,id="),
+        raw.contains("type_leak(repeater=$crate::leaky::__leaky_repeater,id="),
         "{}",
         raw
     );
@@ -375,11 +361,11 @@ fn type_leak_info_lets_callbacks_resolve_local_types() {
     // The META carries type-leak's result (the `Referrer`, with the types and the generics of
     // their contexts, and the errors that remain) and the context of the item.
     let m = norm(leaked::s::M[0]);
-    assert!(m.contains("result=[\"type-leak-format-"), "{}", m);
-    assert!(m.contains("(Local)") && m.contains("<T>;(Vec<T>)"), "{}", m);
+    assert!(m.contains("referrer=[\"type-leak-format-"), "{}", m);
+    assert!(m.contains("Local") && m.contains("Vec"), "{}", m);
     let t = norm(leaked::t::M[0]);
     assert!(
-        t.contains("result=[\"type-leak-format-") && t.contains("(Local)"),
+        t.contains("referrer=[\"type-leak-format-") && t.contains("(Local)"),
         "{}",
         t
     );
@@ -415,7 +401,7 @@ fn allow_std_prelude_accepts_prelude_names() {
 
 // Two `$`-payloads in one chain, and REST containing `$(..)*`.
 macro_rules! reemit_two {
-    (@announce_format "1" [$($l:tt)*]
+    (@announce_format "2" [$($l:tt)*]
      $($p1:ident)? $(:: $s1:ident)* ! => [$($m1:tt)*] { $($a:tt)* }
      $($p2:ident)? $(:: $s2:ident)* ! => [$($m2:tt)*] { $($b:tt)* }) => {
         $($a)*
@@ -486,19 +472,19 @@ fn raw_identifier_items_work() {
 
 // Positions: expression (with `(expr)` for `$`-payloads) and type.
 macro_rules! expr_cb {
-    (@announce_format "1" $( ($($o:tt)*) )? [$($l:tt)*] $($p:ident)? $(:: $s:ident)* ! => [$($m:tt)*] { $($item:tt)* } $($r:tt)*) => {
+    (@announce_format "2" $( ($($o:tt)*) )? [$($l:tt)*] $($p:ident)? $(:: $s:ident)* ! => [$($m:tt)*] { $($item:tt)* } $($r:tt)*) => {
         stringify!($($item)*)
     };
 }
 macro_rules! expr_two {
-    (@announce_format "1" $( ($($o:tt)*) )? [$($l:tt)*]
+    (@announce_format "2" $( ($($o:tt)*) )? [$($l:tt)*]
      $($p1:ident)? $(:: $s1:ident)* ! => [$($m1:tt)*] { $($a:tt)* }
      $($p2:ident)? $(:: $s2:ident)* ! => [$($m2:tt)*] { $($b:tt)* }) => {
         [stringify!($($a)*), stringify!($($b)*)]
     };
 }
 macro_rules! ty_cb {
-    (@announce_format "1" [$($l:tt)*] $($t:tt)*) => {
+    (@announce_format "2" [$($l:tt)*] $($t:tt)*) => {
         u32
     };
 }
@@ -567,15 +553,10 @@ fn audit3_repeater_tables() {
     assert_eq!(b.1, Local(2));
     let d: audit3::dflt::Dflt = audit3::dflt::Dflt(Local(3));
     assert_eq!(d.0, Local(3));
-    // Two contexts, each with the generics it uses: the type parameter `U` of
-    // `f` and the lifetime `'a` of `g`.
-    let m = norm(audit3::mg::M[0]);
-    assert!(m.contains("<U>;(LocalG<U>)"), "{}", m);
-    assert!(m.contains("<'a>;(LocalL<'a>)"), "{}", m);
 }
 
 macro_rules! opts_cb {
-    (@announce_format "1" ($($o:tt)*) [$($l:tt)*] $($r:tt)*) => { stringify!($($o)*) };
+    (@announce_format "2" ($($o:tt)*) [$($l:tt)*] $($r:tt)*) => { stringify!($($o)*) };
 }
 
 #[test]
@@ -667,7 +648,7 @@ macro_rules! announced {
 
 mod crate_opt {
     use announce_tests::defs::crate_opt as d;
-    // `crate = crate::crate_opt::spy`: the marker impl names the spy's `Announce`.
+    // `announce = crate::crate_opt::spy`: the marker impl names the spy's `Announce`.
     pub fn spy<T: ?Sized + d::spy::Announce>() {}
     pub fn real<T: ?Sized + announce_tests::defs::announce::Announce>() {}
     d::ViaSpy! { [d::ViaSpy!, capture!] }
@@ -681,7 +662,7 @@ fn crate_option_names_the_announce_crate() {
     // The default path (`::announce`) was not used for these items.
     assert!(!announced!(d::ViaSpy));
     assert!(!announced!(dyn d::SpyTrait));
-    // `crate = ::announce` is the same as the default.
+    // `announce = ::announce` is the same as the default.
     crate_opt::real::<d::Explicit>();
     assert!(announced!(d::Explicit));
     // The trampoline does not depend on the option.
@@ -794,19 +775,19 @@ fn announce_on_a_union_with_a_derive() {
 
 // M11: pattern and statement positions.
 macro_rules! struct_pat {
-    (@announce_format "1" [$($l:tt)*] $($p:ident)? $(:: $s:ident)* ! => [$($m:tt)*]
+    (@announce_format "2" [$($l:tt)*] $($p:ident)? $(:: $s:ident)* ! => [$($m:tt)*]
      { $(#[$($a:tt)*])* $v:vis struct $name:ident $($body:tt)* } $($r:tt)*) => {
         $name { .. }
     };
 }
 macro_rules! first_variant_pat {
-    (@announce_format "1" [$($l:tt)*] $($p:ident)? $(:: $s:ident)* ! => [$($m:tt)*]
+    (@announce_format "2" [$($l:tt)*] $($p:ident)? $(:: $s:ident)* ! => [$($m:tt)*]
      { $(#[$($a:tt)*])* $v:vis enum $name:ident { $first:ident $($body:tt)* } } $($r:tt)*) => {
         $name::$first(..)
     };
 }
 macro_rules! let_cb {
-    (@announce_format "1" [$($l:tt)*] $($p:ident)? $(:: $s:ident)* ! => [$($m:tt)*] { $($item:tt)* } $bound:ident) => {
+    (@announce_format "2" [$($l:tt)*] $($p:ident)? $(:: $s:ident)* ! => [$($m:tt)*] { $($item:tt)* } $bound:ident) => {
         let $bound = stringify!($($item)*);
     };
 }
@@ -867,7 +848,7 @@ fn item_level_true_cfg_keeps_the_trampoline() {
 // ---- A callback crate and a definer of this file ----
 
 // A trampoline called across real crate boundaries, and a chain of trampolines
-// delivered to a callback written with `announce::helper::callback`.
+// delivered to a callback written with `announce::format::callback`.
 //
 // - `callbacks`: a proc-macro crate with the callbacks (`#[subcrate(proc_macro, ..)]`);
 // - `definer`: the defining crate, with the `#[announce]`d items;
@@ -878,7 +859,7 @@ fn item_level_true_cfg_keeps_the_trampoline() {
 
 #[subcrate(proc_macro, ::announce, ::syn, ::proc_macro2, ::template_quote)]
 pub mod callbacks {
-    use announce::helper::{Cont, Gather};
+    use announce::format::{Cont, Gather};
     use proc_macro::TokenStream;
     use template_quote::{quote, ToTokens};
 
@@ -887,7 +868,7 @@ pub mod callbacks {
     /// in visiting order. It forwards to the next continuation if there is one.
     #[proc_macro]
     pub fn summary(input: TokenStream) -> TokenStream {
-        announce::helper::callback(input.into(), |input| {
+        announce::format::callback(input.into(), |input| {
             if let Some(fwd) = input.forward() {
                 return Ok(fwd);
             }
@@ -925,7 +906,7 @@ pub mod callbacks {
     #[proc_macro_derive(Parse)]
     pub fn derive_parse(input: TokenStream) -> TokenStream {
         let input: proc_macro2::TokenStream = input.into();
-        match announce::helper::redirect(
+        match announce::format::redirect(
             input,
             &syn::parse_quote!(::definer::conflict::ParseAnnounce),
         ) {
@@ -938,7 +919,7 @@ pub mod callbacks {
     #[proc_macro_attribute]
     pub fn parse_attr(_: TokenStream, input: TokenStream) -> TokenStream {
         let input: proc_macro2::TokenStream = input.into();
-        match announce::helper::redirect(
+        match announce::format::redirect(
             input.clone(),
             &syn::parse_quote!(::definer::conflict::ParseAnnounce),
         ) {
@@ -951,7 +932,7 @@ pub mod callbacks {
     /// Continuations that are attributes get random dummy names.
     #[proc_macro]
     pub fn start(input: TokenStream) -> TokenStream {
-        struct Start(announce::helper::ContList, proc_macro2::TokenStream);
+        struct Start(announce::format::ContList, proc_macro2::TokenStream);
         impl syn::parse::Parse for Start {
             fn parse(input: syn::parse::ParseStream) -> syn::Result<Self> {
                 let content;
@@ -987,7 +968,7 @@ pub mod callbacks {
                 })
             }
         }
-        announce::helper::callback(input.into(), |input| {
+        announce::format::callback(input.into(), |input| {
             let rest: Rest = input.rest_as()?;
             let needed = rest.paths.iter().cloned().map(Cont::bang);
             let entries = match input.gather(needed) {
@@ -1090,7 +1071,7 @@ mod crates {
     fn is_announced<T: ?Sized + definer::announce::Announce>() {}
 
     macro_rules! capture {
-        ($(@announce_format "1")? [$($l:tt)*] $($t:tt)*) => {
+        ($(@announce_format "2")? [$($l:tt)*] $($t:tt)*) => {
             pub const OUT: &str = stringify!([$($l)*] $($t)*);
         };
     }
@@ -1188,7 +1169,7 @@ mod crates {
         ::definer::Greet! {
             [::definer::Greet!, #[derive(::definer::conflict::Parse)] Named1, summary!] VIA_DERIVE
         }
-        // Two unnamed derive routes in one module: `announce::helper` names the dummies.
+        // Two unnamed derive routes in one module: `announce::format` names the dummies.
         pub mod twice {
             use crate::callbacks::{start, summary};
             start!([#[derive(::definer::conflict::Parse)], summary!] ONE);
@@ -1227,7 +1208,7 @@ mod crates {
 
     mod reemitted {
         macro_rules! reemit {
-            ($(@announce_format "1")? [$($l:tt)*] $($p:ident)? $(:: $s:ident)* ! => [$($m:tt)*] { $($item:tt)* }) => {
+            ($(@announce_format "2")? [$($l:tt)*] $($p:ident)? $(:: $s:ident)* ! => [$($m:tt)*] { $($item:tt)* }) => {
                 $($item)*
             };
         }

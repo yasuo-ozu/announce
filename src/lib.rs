@@ -2,6 +2,7 @@
 #![doc(html_logo_url = "https://raw.githubusercontent.com/yasuo-ozu/announce/main/logo.png")]
 #![doc(html_favicon_url = "https://raw.githubusercontent.com/yasuo-ozu/announce/main/logo.png")]
 #![no_std]
+#![cfg_attr(docsrs, feature(doc_cfg))]
 
 /// Makes an item readable by macros in any crate.
 ///
@@ -25,60 +26,69 @@
 ///
 /// ```text
 /// my_callback! {
-///     @announce_format "1"
+///     @announce_format "2"
 ///     [my_callback!]
 ///     path::to::Greet! => [META] { pub trait Greet { fn hi(&self) -> &'static str; } }
 ///     REST
 /// }
 /// ```
 ///
-/// `@announce_format "1"` is the version of the [wire format]. Announce starts every call it
+/// `@announce_format "2"` is the version of the [wire format]. Announce starts every call it
 /// makes with it. A call by hand needs none.
 ///
 /// `META` lists what the definer attached, such as checks and `meta` entries. In the item,
 /// `#[cfg]` is already evaluated in the defining crate, `crate::` reads `$crate::`, and doc
 /// attributes are gone (see [Docs](#docs)).
 ///
-/// Write callbacks with [`announce::helper`]. To announce items that your own proc macro
+/// Write callbacks with [`announce::format`]. To announce items that your own proc macro
 /// builds, use [`announce::machinery`].
 ///
 /// # Options
 ///
 /// Options go in the attribute, separated by commas:
-/// `#[announce(macro_name = Name, my_lib::check)]`.
+/// `#[announce(macro_name = Name, my_lib::check)]`. An option is given at most once in an
+/// attribute (a second one is an error); `meta` and the checks may repeat.
 ///
 /// - `macro_name = Ident`: the name of the trampoline. Default: the item's name. Set it
 ///   when a derive or attribute macro owns that name. The derive can then call the
-///   trampoline with `announce::helper::redirect`.
-/// - `crate = path`: the path to the `announce` crate in generated code. Default: read
-///   from the `Cargo.toml` of the crate being compiled, so a renamed dependency works.
-///   A proc-macro library whose users do not depend on `announce` must set it.
+///   trampoline with `announce::format::redirect`.
+/// - `announce = path`: the path to the `announce` crate in generated code. Default:
+///   `::announce`. A crate that renames the dependency (`ann = { package = "announce" }`
+///   in `Cargo.toml`, so `announce = ::ann`) must set it, and so must a proc-macro library
+///   that re-exports `announce` and whose users do not depend on it (`announce =
+///   ::my_lib::announce`). `Cargo.toml` is not read.
 /// - `meta = path(args)`: adds `path(args)` to `META`. It is never called. You can repeat
-///   it.
+///   it. The bare names `mock`, `type_leak` and `attrs` are reserved: they are the elements
+///   that announce writes in `META`. Write a path, such as `my_lib::mock`.
 /// - `path` or `path(args)`, without `=`: a check. It runs at the definition, as
-///   `path! { @announce_format "1" (args), ITEM }`, with `()` for a bare `path`. So its
+///   `path! { @announce_format "2" (args), ITEM }`, with `()` for a bare `path`. So its
 ///   `compile_error!` shows where the item is defined, not where it is used. A check is
-///   also listed in `META`. See
+///   also listed in `META`. The bare names `mock`, `type_leak` and `attrs` are reserved, as
+///   for `meta`. See
 ///   [Checks and attributes of your own](#checks-and-attributes-of-your-own).
 /// - `mock = path`: the item stands in for the item at `path`. `announce-std` uses this
-///   for std items. The item is kept in a hidden module, so it is still type-checked.
-///   `META` gets `mock(path)`.
-/// - `repeater = crate::Repeater`: lets the item use types that do not resolve in other
-///   crates. See [Type context](#type-context).
-/// - `allow_primitive = bool`: primitive types (`u8`, `bool`, `str`, ..) need no
-///   repeater. Default: `true`.
-/// - `allow_std_prelude = bool`: bare std prelude names (`String`, `Vec<u8>`,
-///   `Option<T>`, `Clone`, ..) need no repeater. Default: `false`.
+///   for std items. The item is not emitted. It is compiled in place, in an anonymous
+///   `const _` block, so it is still type-checked, and its names resolve as written (`super::`,
+///   private items, the local items of a function body), but nothing can name it. `META` gets
+///   `mock(path)`. With a `repeater`, a relative type that names `Self` is an error, because
+///   the item that its impl names is not emitted: write it with an absolute path (see
+///   [Relative types](#relative-types-repeater)). A mock cannot have `#[derive]`, as it is not
+///   emitted: below `#[announce]` it is an error at the derive (also in a `cfg_attr`), and above
+///   it announce does not see it, as rustc expands it first and reports the missing type.
+/// - `repeater = crate::__repeater`: lets the item use types that do not resolve in other
+///   crates. It names a module that [`define_repeater!`] defines. See
+///   [Type context](#type-context).
+/// - `allow_primitive = bool`: primitive types need no repeater
+///   (`Rules::primitive` of type-leak). Default: `true`. The type of a
+///   const parameter (`const N: u8`) is copied as written either way.
+/// - `allow_std_prelude = bool`: bare names of the std prelude need no repeater
+///   (`Rules::prelude` of type-leak). Default: `false`.
 /// - `emit_item = bool`: with `false`, emit only the trampoline, not the item.
 ///   Default: `true`. See [Inline modules](#inline-modules).
 /// - `layout = auto | single | direct` (advanced): how the trampoline holds the item.
 ///   Default: `auto`. See [Size and recursion](#size-and-recursion).
 /// - `docs = bool`: with `true`, the item that callbacks and checks receive keeps its doc
 ///   attributes. Default: `false`. See [Docs](#docs).
-/// - `strict = bool`: with `false`, a type or path that cannot be named outside its module
-///   is recorded for the calls to check. It is not an error at the definition.
-///   Default: `true`. See
-///   [Items that resolve in their module only](#items-that-resolve-in-their-module-only).
 ///
 /// # Several announcements on one item
 ///
@@ -99,16 +109,17 @@
 ///   options into the runner.
 /// - **Merging.** Announce adds up the checks and `meta` entries, without duplicates.
 ///   `allow_primitive`, `allow_std_prelude` and `docs` are on if any announcement turns
-///   them on. `strict` is off if any announcement says `strict = false`. `crate` is the
-///   first announcement's, else the other's. `mock`, `repeater`, `layout` and `emit_item`
-///   take the value that is set. Two different values are an error. So are two different
-///   names of the trampoline: one item has one trampoline.
-/// - **`crate = ..`** goes on the first announcement, the topmost `#[announce]`, because it
+///   them on. `emit_item` is off if any announcement turns it off. `announce` is the first
+///   announcement's, else the other's. `mock`, `repeater` and `layout` take the value that
+///   is set. Two different values are an error. So are two different names of the
+///   trampoline: one item has one trampoline.
+/// - **`announce = ..`** goes on the first announcement, the topmost `#[announce]`, because it
 ///   writes the runner. A crate that reaches `announce` only through a re-export needs it
 ///   there, or on every announcement. On a later one alone, the path does not resolve
 ///   (E0433).
 /// - **`mock` and `emit_item = false`** drop the item at the end, after the macros below
-///   `#[announce]` have expanded on it. A derive that implements a trait for it fails.
+///   `#[announce]` have expanded on it. A derive that implements a trait for it fails (for a
+///   `mock`, with an error at the derive: see `mock = path`).
 /// - **A macro that drops the attributes of the item** drops the runner too. Then nothing
 ///   announces the item, so `#[announce]` also emits a *sentinel* that fails at the
 ///   definition if the runner never runs. For a struct, enum or union without generics,
@@ -123,7 +134,7 @@
 ///
 /// ```text
 /// path::Item! { [path::Item!, other::Def!, cb!] REST }
-/// // cb! { @announce_format "1" [cb!] other::Def! => [META] { DEF } path::Item! => [META] { ITEM } REST }
+/// // cb! { @announce_format "2" [cb!] other::Def! => [META] { DEF } path::Item! => [META] { ITEM } REST }
 /// ```
 ///
 /// The bracketed list names the trampolines to call, then the callback. Each trampoline
@@ -132,15 +143,30 @@
 ///
 /// - A list element is `path!`, `#[derive(path)] Name` or `#[attr] Name`. The last two
 ///   reach a trampoline through a derive or attribute macro that owns the name (see
-///   `macro_name`). They work in item position only.
+///   `macro_name`). They work in item position only. `Name` names the item that carries
+///   the entry to the macro. Without it, the trampoline `Tr!` uses one name of its own,
+///   so two derive steps of `Tr!` without a name in one module collide: "the name
+///   `name_the_attribute_step_of_Tr_..` is defined multiple times". Give each a name. A
+///   list that [`announce::format`] builds names its steps itself.
 /// - A leading `(..)` group of global options is passed on unchanged.
 /// - A *transformer* is a list element right after the definition. It rewrites the entry,
 ///   as in `[Item!, ::announce::signature_only!, cb!]`. See
 ///   [`signature_only!`](macro@signature_only), or write your own with
-///   `announce::helper::transformer`. The caller chooses transformers, never the
+///   `announce::transform::transformer`. The caller chooses transformers, never the
 ///   definition.
 /// - The call works in every position: item, statement, expression, type and pattern. A
 ///   long chain can reach `recursion_limit` (see [Size and recursion](#size-and-recursion)).
+///
+/// # Visibility of the trampoline
+///
+/// The trampoline has the visibility of the item. The trampoline of a `pub` item is exported
+/// from the crate, and callers in other crates name it by the path of the item:
+/// `path::to::Item!`.
+///
+/// In a proc-macro crate, the trampoline of a `pub` item is `pub(crate)`. Rustc does not let a
+/// proc-macro crate export a `macro_rules!`. Such a crate exports only its `#[proc_macro*]`
+/// functions, so an item with `pub` is in a private module, and its trampoline is of use in
+/// that crate only. [`define_repeater!`] cannot be used in a proc-macro crate.
 ///
 /// # Checks and attributes of your own
 ///
@@ -155,8 +181,9 @@
 /// - `#[announce]` **removes** the owned attributes from the item it emits, so rustc never
 ///   sees them.
 /// - The item that callbacks receive **keeps** them. `META` lists the names as
-///   `attrs(my_lib, other)`. A callback that emits the item itself must remove them
-///   first, with `announce::helper::Entry::item_without_owned_attrs`.
+///   `attrs(my_lib, other)`. A callback reads them with `announce::format::Entry::owned_attrs`
+///   (`OwnedAttrs::find` on `Entry::item`). A callback that emits the item itself must remove
+///   them first: `announce::format::Entry::item_resolved` and `item_without_owned_attrs` do.
 /// - The check gets the item **with** them. It can validate them, and its `compile_error!`
 ///   points at the attribute.
 ///
@@ -169,9 +196,9 @@
 /// other macros on the item see the owned attributes, and must leave them alone.
 ///
 /// With checks, `#[announce]` first asks each check which attribute names it owns.
-/// **Every check must answer**, even one that owns none. `announce::helper::check` answers
+/// **Every check must answer**, even one that owns none. `announce::check::check` answers
 /// for a proc-macro check. A `macro_rules!` check needs one more arm. The exact rules and
-/// the protocol are in [`announce::helper::attrs`].
+/// the protocol are in [`announce::check`].
 ///
 /// # Docs
 ///
@@ -194,11 +221,12 @@
 /// the same tokens either way.
 ///
 /// - `direct`: the item is copied into each of the three arms. A call is one macro
-///   expansion.
+///   expansion, or two if the item or its `META` contains `$`: the first only adds a `$` for
+///   the arms to bind. The derive and attribute route adds it, so it has no first expansion.
 /// - `single`: the item is held once, so the metadata is about a third of `direct`.
 ///   A call takes three nested expansions, or two through the derive and attribute route.
-/// - `auto` (the default): `single` for an item of more than 300 tokens with its `META`
-///   (`announce::machinery::SINGLE_COPY_THRESHOLD`), else `direct`.
+/// - `auto` (the default): `single` for an item of more than 300 tokens with its `META`, else
+///   `direct`.
 ///
 /// Rustc's `recursion_limit` is 128 by default. It counts nested expansions, and a chain
 /// nests all of its macros. A chain fits the default limit with up to 127 small
@@ -208,119 +236,135 @@
 /// # Type context
 ///
 /// Callbacks use the item's tokens in another crate. So every path in them must mean the
-/// same thing there. `#[announce]` checks this at the definition and reports an error at a
-/// path that would not resolve. Most items need nothing.
+/// same thing there. [type-leak](https://docs.rs/type-leak) does the analysis. Without a
+/// `repeater`, every path must resolve everywhere, and `#[announce]` reports at the definition
+/// each one that does not, in type-leak's words. With a `repeater`, the relative types are
+/// carried, and the parts that no repeater can carry go to the callback, which decides. Most
+/// items need nothing.
 ///
 /// ## What resolves everywhere
 ///
-/// - Primitive types (`u8`, `bool`, `str`, ..), unless `allow_primitive = false`. They are
-///   copied as written, so the module of the definition must not shadow them: a
-///   `struct u8;` there is an error at the definition.
-/// - `crate::..`, `$crate::..` and absolute `::..` paths, such as `::std::vec::Vec<u8>`.
-/// - The generic parameters of the item, its methods and its generic associated types.
-/// - `Self`, and associated types such as `Self::Out` and `T::Output`.
-/// - Std prelude names (`String`, `Vec<u8>`, `Option<T>`, `Clone`, ..), only with
-///   `allow_std_prelude = true`. It is off by default, because the caller's prelude may
-///   differ.
+/// announce gives type-leak these [`Rules`], which say what a callback may write as written:
 ///
-/// A type built only from these is fine too, such as `(u8, bool)` or `&'static str`.
-/// Everything else is *relative*: a `Local` imported by a `use`, `super::X`, and
-/// `std::vec::Vec<u8>` without the leading `::`. A bare `Vec<u8>` is relative unless
-/// `allow_std_prelude = true`.
+/// - `crate::..`, `$crate::..` and absolute `::..` paths, such as `::std::vec::Vec<u8>`
+///   ([`crate_paths`], [`external_crates`]).
+/// - Primitive types, unless `allow_primitive = false` ([`primitive`]). They are copied as
+///   written, so the module of the definition must not shadow them: a `struct u8;` there is
+///   an error at the definition.
+/// - The std prelude, only with `allow_std_prelude = true` ([`prelude`] has the names). It is
+///   off by default, because the caller's prelude may differ.
+///
+/// And two promises, for what type-leak cannot see in the syntax. A name alone in generic
+/// arguments (`Item` in `T: ::core::convert::AsRef<Item>`) is a type, not a const
+/// ([`bare_types`]): where type-leak cannot leak the type that holds it, it leaks the name, and
+/// rustc checks it at the impl in the defining crate (E0573 for a const). And a path that a
+/// callback writes as written hides no lifetime in the output of a signature where the host for
+/// `Self` adds one ([`NoLifetimes`]): E0106 at the callback's copy if it does.
+///
+/// Any other type that depends on where it is written is *relative*, for example a `Local`
+/// imported by a `use`. The docs of type-leak's [`Leaker`] say which types depend on it.
 ///
 /// ## Relative types: `repeater`
 ///
-/// A relative type is an error ("`Local` cannot be named outside its module") unless you
-/// give a `repeater`. A *repeater* is a trait of the defining crate that carries the types
-/// to the callback. Create it with [`define_repeater!`], and name it as
-/// `crate::path::to::Repeater` in the option. It works on a struct, enum, union and trait.
+/// An item with relative types needs a `repeater`, or its types written with absolute paths.
+/// A *repeater* is a module of the defining crate that carries the types to the callback.
+/// Create it with [`define_repeater!`], and name it as `crate::path::to::__repeater` in the
+/// option. It works on a struct, enum, union and trait.
 ///
 /// ```ignore
 /// # fn main() {}
 /// mod inner { pub struct Local(pub u8); }
 /// use inner::Local;
 ///
-/// announce::define_repeater!(pub Repeater);
+/// announce::define_repeater!(crate::__repeater);
 ///
 /// // `Local` and `Vec<T>` are relative here.
-/// #[announce::announce(repeater = crate::Repeater)]
+/// #[announce::announce(repeater = crate::__repeater)]
 /// pub struct Holder<T> { pub a: Local, pub b: Vec<T>, pub c: u8 }
 /// ```
 ///
-/// For each relative type, `#[announce]` emits an impl of the repeater for `()` next to
-/// the item. With a `repeater`, `META` always has one more element, `type_leak(..)`. A
-/// callback reads it with `announce::helper::Entry::type_leak`. Its format is in
-/// [`announce::helper::TypeLeak`]. `Entry::item_resolved` rewrites each relative type in the
-/// item to `<() as $crate::Repeater<ARGS, KEY>>::Type`. That resolves in any crate, because
-/// `$crate` is the defining crate.
+/// For each relative type, `#[announce]` emits an impl of a trait of the repeater next to the
+/// item: type-leak writes the impl, with `#[allow(non_local_definitions)]` for an item in a
+/// function body, where the trait and `()` are not the body's. [`Referrer::repeater_impls`] says
+/// which type it is for. (A `mock` is not emitted, so a type that names `Self` is an error there:
+/// see [Errors at the definition](#errors-at-the-definition).) With a `repeater`, `META` always has
+/// one more element, `type_leak(..)`, with errors in it or without. Without a `repeater` it has
+/// none. A callback reads it with `announce::format::Entry::type_leak`. Its format is in
+/// [`announce::format::TypeLeak`]. `Entry::item_resolved` is the item as a callback emits it:
+/// without the owned attributes, and with each relative type rewritten to a call of the macro of
+/// the repeater, as [`Projection::of`] writes it. Its docs say what the call expands to and what
+/// `HOST` is, and those of [`SelfRequirement`] say when a callback writes the definer's type for
+/// `Self`.
+///
+/// The impl is `pub`, so each relative type that the item names must be `pub` too. A private or
+/// `pub(crate)` `Local` is rustc's error E0446 (private type in public interface), at the type in
+/// the item. It is so also where the item itself is private. Make the type `pub`: a
+/// `pub struct Local` in a private module is enough.
+///
+/// The repeater module is the one that [`type_leak::repeater_definition`] writes. Its docs say
+/// what the module holds, what its macro means for the names of the repeaters of one crate, and
+/// what a crate that calls the trampolines of its own items needs at its root. The module also
+/// has a few hidden items that the check of [`Entry::same_context_check`] names, so that the
+/// check needs no path to `announce`.
 ///
 /// ## What a repeater does not carry
 ///
-/// A repeater carries types only. type-leak finds the parts that no repeater can carry, and
-/// copies them as written. `#[announce]` does not report them. They are in the `result` of
-/// the `type_leak(..)` element, and the callback decides. `Entry::item_resolved` reports
-/// all of them as errors, in type-leak's own words. A callback can allow some first, with
-/// `allow`, `ignore` or `ignore_if` of type-leak's `LeakerResult`. It must know that the
-/// part compiles as written where it copies it. An item with such errors but no relative
-/// type has the `type_leak(..)` element too, without `repeater` and `id`.
+/// A repeater carries types only. type-leak finds the parts that no repeater can carry, such
+/// as a relative trait path in a bound. Its [`Reason`] lists the causes, each with what to
+/// write instead. With a `repeater`, `#[announce]` does not report them. They are in the
+/// `referrer` of the `type_leak(..)` element, and the callback decides.
+/// `Entry::item_resolved` visits the item, and then reports the errors that the copy writes, all
+/// of them, as errors in type-leak's own words. A callback can accept some first, with
+/// [`Referrer::assume`] on the `referrer` of the table, and end with [`Referrer::finish`] after
+/// its visit. It must know that the part compiles as written where it copies it. The element is
+/// there with no errors in it if there is nothing to report.
 ///
-/// The common causes are:
+/// Without a `repeater` nothing is carried, and callbacks copy the item as written. So
+/// `#[announce]` reports at the definition the errors that `Entry::item_resolved` would, with the
+/// same words, at the same tokens (see [Errors at the definition](#errors-at-the-definition)).
+/// One that only a type written for `Self` makes is not among them.
 ///
-/// - A relative trait path in a supertrait, a bound or a `where` clause. Write
-///   `crate::Base` or `::core::fmt::Display`. `Sized` and `?Sized` may be bare. With
-///   `allow_std_prelude = true`, so may the other prelude traits (`Clone`, `Send`, ..).
-/// - A relative value path in an enum discriminant, a const default or a const argument of
-///   a bound. Write `crate::N`.
-/// - `Self` in a type alias, `Local<'_>`, a macro call in an array length (`[u8; two!()]`),
-///   a relative type as the type of a const parameter, and a method lifetime that only a
-///   relative type keeps (E0195).
+/// An item meant for its own module can have its consumers require the call to be there. The
+/// callback visits the item with [`TypeLeak::resolve`]: the entries go through the repeater, and
+/// the parts of the errors stay as written. It takes the errors that `resolve` returns, and puts
+/// the check of [`Entry::same_context_check`] in front of the copy. In the module of the item the
+/// check compiles, and those parts resolve. Anywhere else it is a compile error at each of them,
+/// instead of the callback's. A definition with errors in its table has a private marker next to
+/// it, for that. The docs of `Entry::same_context_check` say what counts as the module.
 ///
-/// type-leak lists all of them in its
-/// [`Reason`](https://docs.rs/type-leak/latest/type_leak/enum.Reason.html), each with what
-/// to write instead. A relative type that you write with an absolute path (`crate::..`,
-/// `::other_crate::..`) needs no carrying.
+/// A const generic of a type that is not a primitive (`const N: Size`) is such an error too
+/// ([`Reason::ConstWithoutSlot`]): the repeater carries a const by its primitive type only.
 ///
 /// ## Errors at the definition
 ///
-/// `#[announce]` itself reports these. Each one points at its tokens in the item, and all
-/// are reported at once.
+/// `#[announce]` reports these, all at once.
 ///
-/// - A relative type without a `repeater`. Add the option, or write the path absolutely.
-/// - A relative type in a type alias, which takes no `repeater`. Write
-///   `::core::option::Option<crate::Local>`, not `Option<Local>`.
-/// - A relative type that names `Self`, as `Local<Self>` does. The impls of the repeater
-///   are for `()`, which has no `Self`. `::std::boxed::Box<Self::Out>` and a bare
-///   `Self::Out` are fine.
-/// - A relative type that mentions a const parameter of a non-primitive type. The
-///   parameter needs the type of a repeater's slot (`bool`, `char`, any integer).
-///
-/// ## Items that resolve in their module only
-///
-/// An item meant for its own module only is announced with `strict = false`. Then a
-/// relative type without a `repeater`, or a type that cannot be carried, is no error at the
-/// definition. Instead, `META` has a record, `type_leak_error(..)` ([wire format]), in place
-/// of `type_leak(..)`. The item also gets a private marker. Only the module of the item can
-/// see it: its function bodies and the submodules that `use super::*`. The caller or the
-/// callback decides what the record means:
-///
-/// - `Entry::type_leak()` returns it as an error, with one line for each cause.
-///   `Entry::leak_failure()` returns the record itself.
-/// - `Entry::item_resolved(krate)` gives the item to emit and a check. With a record, the
-///   item is as written, and the check (`LeakFailure::assume_success`) fails to compile
-///   unless the call is in the item's module.
-/// - [`announce::same_context!`] in the chain emits only that check. It works in item,
-///   statement and `(expr)` position, not in type or pattern position. It does not report
-///   the errors of type-leak.
-///
-/// A call is in the module where it expands, also for a call in the body of a
-/// `macro_rules!` macro. A module that imports the trampoline with `use` is outside.
+/// - Without a `repeater`, an item with relative types gets one error, at its name, that lists
+///   them. Add the option, or write the paths absolutely. A type alias takes no `repeater`:
+///   write `::core::option::Option<crate::Local>`, not `Option<Local>`.
+/// - Without a `repeater`, every error that type-leak finds in the item as written, in its own
+///   words and at its own tokens. They are errors in an alias too.
+/// - With a `repeater`, none of type-leak's: they are in the table. A `repeater` on a type alias
+///   or on an inline module is an error.
+/// - With a `repeater`, a relative type that is not `pub` is rustc's error E0446 at the type in
+///   the item, not announce's: the impl of the repeater is `pub`. Make the type `pub` (see
+///   [Relative types](#relative-types-repeater)).
+/// - With `mock` and a `repeater`, a relative type that names `Self` (`Wrap<Self>`,
+///   `Wrap<Self::Item>`) gets one error, at the type: the mock is not emitted, and the impl of
+///   that type is for the item, or writes its type. Write the type with an absolute path
+///   (`crate::Wrap<Self>`, which is no entry). The types that need no `Self` are carried as for
+///   any item.
 ///
 /// ## What is not checked
 ///
 /// - Bodies of provided trait methods. `fn g(&self) -> u8 { helper() }` passes, but a
 ///   callback that re-emits the body needs `helper` to resolve.
 ///   [`signature_only!`](macro@signature_only) replaces such bodies.
-/// - Attribute arguments, such as `#[serde(with = "m")]`.
+/// - Attributes, except for the value of `#[name = value]`. The arguments of `#[name(..)]`, such
+///   as `#[serde(with = "m")]`, the path of an attribute, the paths in `#[derive(..)]` and the
+///   arguments of `#[cfg_attr(..)]` are not read. The value of `#[name = value]` is read as an
+///   expression, so a relative path in it (`#[name = Local]`) is an error of type-leak: at the
+///   definition, or in the table with a `repeater`.
 ///
 /// ## Inline modules
 ///
@@ -346,49 +390,68 @@
 /// `&mut self` methods, and at most `Send` and `Sync` as supertraits. With
 /// `emit_item = false` or `mock` there is no impl.
 ///
-/// [`announce::same_context!`]: macro@crate::same_context
-/// [wire format]: helper::Input#the-wire-format
-/// [`announce::helper::attrs`]: helper::attrs
-/// [`announce::helper::TypeLeak`]: helper::TypeLeak
-/// [`announce::helper`]: helper
+/// [`TypeLeak::resolve`]: format::TypeLeak::resolve
+/// [`Entry::same_context_check`]: format::Entry::same_context_check
+/// [wire format]: mod@format
+/// [`announce::check`]: check
+/// [`announce::format::TypeLeak`]: format::TypeLeak
+/// [`announce::format`]: mod@format
 /// [`announce::machinery`]: machinery
+/// [`Rules`]: type_leak::Rules
+/// [`crate_paths`]: type_leak::Rules::crate_paths
+/// [`external_crates`]: type_leak::Rules::external_crates
+/// [`primitive`]: type_leak::Rules::primitive
+/// [`prelude`]: type_leak::Rules::prelude
+/// [`bare_types`]: type_leak::Rules::bare_types
+/// [`NoLifetimes`]: type_leak::Assumption::NoLifetimes
+/// [`Leaker`]: type_leak::Leaker
+/// [`Reason`]: type_leak::Reason
+/// [`Referrer::assume`]: type_leak::Referrer::assume
+/// [`Referrer::finish`]: type_leak::Referrer::finish
+/// [`Reason::ConstWithoutSlot`]: type_leak::Reason::ConstWithoutSlot
+/// [`Referrer::repeater_impls`]: type_leak::Referrer::repeater_impls
+/// [`Projection::of`]: type_leak::Projection::of
+/// [`SelfRequirement`]: type_leak::SelfRequirement
+/// [`type_leak::repeater_definition`]: type_leak::repeater_definition
 pub use announce_macros::announce;
 
-/// Defines the repeater trait that `#[announce(repeater = ..)]` needs.
+/// Defines the repeater module that `#[announce(repeater = ..)]` needs.
 ///
 /// ```ignore
 /// # fn main() {}
 /// # mod inner { pub struct Local(pub u8); }
 /// # use inner::Local;
 /// // In the defining crate, at a path that callers can reach (here the crate root).
-/// announce::define_repeater!(pub Repeater);
+/// announce::define_repeater!(crate::__repeater);
 ///
-/// #[announce::announce(repeater = crate::Repeater)]
+/// #[announce::announce(repeater = crate::__repeater)]
 /// pub struct Holder { pub a: Local }
 /// ```
 ///
-/// The input is a visibility and a name (`pub Repeater`, `pub(crate) Rep`, `Rep`).
-/// The output is the trait that [`type_leak::repeater_definition()`] returns: a trait
-/// with a type parameter for the generics, one `u128` const parameter, `KEY` (the id of the
-/// announcement in its high half and the number of the entry in its low half,
-/// [`type_leak::Projection::key`]), defaulted const parameters for the const generics of the
-/// other primitive types, and the associated type `Type`. Do not write or implement it:
-/// `#[announce]` writes the impls, and callbacks in other crates write the paths through it.
+/// The input is the path of the module in the crate that expands the macro: `crate::__repeater`,
+/// or `crate::detail::__repeater` where the macro is in `pub mod detail`. A `$crate::..` path is
+/// accepted too, for a `macro_rules!` that calls this macro. The old form `define_repeater!(pub
+/// Repeater)`, which defined a trait, is an error. The output is the module that
+/// [`type_leak::repeater_definition()`] returns, always `pub`: its docs say what it holds, where
+/// it can be, and what it needs from the crate. Do not write or implement its items:
+/// `#[announce]` writes the impls, and callbacks in other crates call the macro.
 ///
-/// The trait must be:
+/// The path must be the module where the macro is called. A wrong path would fail in a callback
+/// in another crate, far from the cause, so the module has a check where it is called: a path to
+/// nothing is an error at the path (E0433), and the path of another repeater module is a mismatch
+/// of types (E0308). type-leak writes the check, a hidden `const _` inside the module. A path
+/// that cannot name a module of the crate is its error at the path.
 ///
-/// - `pub` and reachable from the crate root, so that callers name it as
-///   `$crate::path::to::Repeater`;
-/// - a trait of the defining crate, because announce implements it for `()`.
+/// This macro cannot be used in a proc-macro crate: rustc does not let such a crate export a
+/// `macro_rules!`, and `NAME_proj!` is exported. A repeater is of no use there.
 ///
-/// The crate that expands this macro needs Rust 1.59 (const parameters with
-/// defaults) and the 2018 edition or later. `announce` itself needs 1.57, and so does
-/// a crate that only uses a repeater of another crate.
+/// The crate that expands this macro needs the 2018 edition or later, and the Rust version of
+/// [`type_leak::repeater_definition()`]. A crate that only uses a repeater of another crate does
+/// not expand it.
 ///
 /// See [Type context](macro@crate::announce#type-context) for what a `repeater` does.
 ///
 /// [`type_leak::repeater_definition()`]: crate::type_leak::repeater_definition
-/// [`type_leak::Projection::key`]: crate::type_leak::Projection::key
 pub use announce_macros::define_repeater;
 
 /// Transformer that strips the newest entry's item down to signatures.
@@ -437,11 +500,11 @@ pub use announce_macros::define_repeater;
 ///   placeholder would not compile there if the callback emits the item.
 /// - Structs, enums, unions and type aliases are unchanged.
 ///
-/// To write your own transformer, use [`announce::helper::transformer`]. The function
-/// [`announce::helper::signature_only`] does this rewrite on a `syn::Item`.
+/// To write your own transformer, use [`announce::transform::transformer`]. The function
+/// [`announce::transform::signature_only`] does this rewrite on a `syn::Item`.
 ///
-/// [`announce::helper::transformer`]: fn@helper::transformer
-/// [`announce::helper::signature_only`]: fn@helper::signature_only
+/// [`announce::transform::transformer`]: fn@transform::transformer
+/// [`announce::transform::signature_only`]: fn@transform::signature_only
 pub use announce_macros::signature_only;
 
 /// Marks an announced item.
@@ -453,7 +516,14 @@ pub use announce_macros::signature_only;
 ///
 /// A consumer can require `T: Announce` next to a trampoline call. That gives a
 /// clear error when the callee was not announced.
-/// [`helper::check_type`] and [`helper::check_trait`] write that bound.
+#[cfg_attr(
+    feature = "proc-macro-api",
+    doc = "[`check::check_type`] and [`check::check_trait`] write that bound."
+)]
+#[cfg_attr(
+    not(feature = "proc-macro-api"),
+    doc = "`announce::check::check_type` and `announce::check::check_trait` write that bound. They need the feature `proc-macro-api`."
+)]
 #[cfg_attr(
     announce_diagnostic,
     diagnostic::on_unimplemented(
@@ -465,11 +535,11 @@ pub use announce_macros::signature_only;
 pub trait Announce {}
 
 /// Re-export of [`type-leak`](https://docs.rs/type-leak), the library that the
-/// `repeater` option and [`helper::TypeLeak`] are built on.
+/// `repeater` option and [`format::TypeLeak`] are built on.
 ///
-/// It is the version that `announce-macros` and `announce::helper` use. A macro
-/// crate that works with the types announce leaks (for example with
-/// [`helper::leak::StableReferrer`]) can name it through `announce`, and so
+/// It is the version that `announce-macros` and `announce::format` use. A macro
+/// crate that works with the types announce leaks (for example through
+/// [`format::TypeLeak`]) can name it through `announce`, and so
 /// cannot end up with a second, incompatible copy.
 ///
 /// Needs the feature `proc-macro-api`, which is on by default.
@@ -478,146 +548,56 @@ pub trait Announce {}
 /// let _leaker = announce::type_leak::Leaker::new();
 /// ```
 #[cfg(feature = "proc-macro-api")]
+#[cfg_attr(docsrs, doc(cfg(feature = "proc-macro-api")))]
 pub use type_leak;
 
-// The docs of the module are those of `announce_core::helper`, inlined here.
+// The docs of the modules are those of `announce_core::check`, `announce_core::format` and
+// `announce_core::transform`, inlined here.
 #[cfg(feature = "proc-macro-api")]
+#[cfg_attr(docsrs, doc(cfg(feature = "proc-macro-api")))]
 #[doc(inline)]
-pub use announce_core::helper;
+pub use announce_core::{check, format, transform};
 
 #[cfg(feature = "proc-macro-api")]
+#[cfg_attr(docsrs, doc(cfg(feature = "proc-macro-api")))]
 pub mod machinery;
+
+/// The attributes of an item are replaced by new ones, and the item is kept as it is: what the
+/// runner of `#[announce]` emits where a fragment of a `macro_rules!` is in the item. Not part of
+/// the API, never written by hand.
+///
+/// `#[announce]` puts its runner among the attributes of the item, so it takes the attributes
+/// out of the item and puts new ones in. A proc macro that reads the tokens of an item and emits
+/// them again turns a group without delimiters that a fragment made (`$t:ty` with
+/// `dyn A + B`: `&'static $t`) into one that the parser skips, and `&'static dyn A + B` is an
+/// error. A `macro_rules!` that gets the item as `tt`s and emits them again keeps the group, so
+/// the runner emits `__announce_splice! { [NEW ATTRIBUTES] ITEM }`: the first rules drop the
+/// attributes of the item (`#` and a bracketed group), eight at a time and then one at a time
+/// (an item can have many: a `///` is one each, and a call that makes one more level of
+/// expansion for each would reach the recursion limit), and the last one puts the new ones in
+/// front of the rest. The path to itself is `$crate::`, so it needs no name in scope and no
+/// prelude.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __announce_splice {
+    (
+        [$($new:tt)*]
+        # [$($o1:tt)*] # [$($o2:tt)*] # [$($o3:tt)*] # [$($o4:tt)*]
+        # [$($o5:tt)*] # [$($o6:tt)*] # [$($o7:tt)*] # [$($o8:tt)*]
+        $($rest:tt)*
+    ) => {
+        $crate::__announce_splice! { [$($new)*] $($rest)* }
+    };
+    ([$($new:tt)*] # [$($old:tt)*] $($rest:tt)*) => {
+        $crate::__announce_splice! { [$($new)*] $($rest)* }
+    };
+    ([$($new:tt)*] $($rest:tt)*) => {
+        $($new)* $($rest)*
+    };
+}
 
 #[doc(hidden)]
 pub mod __private {
-    pub use announce_macros::{__announce_runner, finish, remove, same_context_impl, Capture};
-
-    // The parts of the check of `same_context!` and `LeakFailure::assume_success`. It calls
-    // `__announce_ctx` on a `Probe<R>`: inside the item's module the definition's private trait
-    // answers `ThisCallInTheModule`; elsewhere only `ContextFallback` is found, after an autoref,
-    // and answers `ThisCall`.
-    pub struct Probe<const R: u64>;
-    pub struct ThisCallInTheModule;
-    pub struct ThisCall;
-
-    pub trait ContextFallback {
-        fn __announce_ctx(self) -> ThisCall;
-    }
-
-    impl<const R: u64> ContextFallback for &Probe<R> {
-        fn __announce_ctx(self) -> ThisCall {
-            ThisCall
-        }
-    }
-}
-
-/// A callback for the chain of a trampoline call: the call must be in the type context of the
-/// items it passes, or it does not compile.
-///
-/// An item announced with `strict = false`, whose types do not resolve outside its module (see
-/// [Items that resolve in their module only](macro@crate::announce#items-that-resolve-in-their-module-only)),
-/// can be used as written only there: in its module, its function bodies and its submodules that
-/// `use super::*`. A caller that wants a clear error elsewhere puts `same_context!` in the chain,
-/// in front of the macro that uses the items. It emits a check for each item whose definition
-/// recorded a failure and calls the next element with its input unchanged:
-///
-/// ```
-/// mod m {
-///     pub struct Local(pub u8);
-///
-///     #[announce::announce(strict = false)]
-///     pub struct Item {
-///         pub a: Local,
-///     }
-///
-///     // In the module of `Item`: passes. (`same_context!` is the whole chain here.)
-///     Item! { [Item!, announce::same_context!] }
-/// }
-/// ```
-///
-/// ```compile_fail,E0277
-/// mod m {
-///     pub struct Local(pub u8);
-///
-///     #[announce::announce(strict = false)]
-///     pub struct Item {
-///         pub a: Local,
-///     }
-/// }
-///
-/// // Outside the module: `Local` is not in scope here.
-/// m::Item! { [m::Item!, announce::same_context!] }
-/// ```
-///
-/// What decides is the module where the call expands, not how the name of the trampoline got
-/// there. For a call in the body of a `macro_rules!` macro that is the module of the invocation,
-/// not the module that defines the macro. A module that imports `Item` with `use` is still
-/// outside, even when `Local` is in scope in it:
-///
-/// ```compile_fail,E0277
-/// mod m {
-///     pub struct Local(pub u8);
-///
-///     #[announce::announce(strict = false)]
-///     pub struct Item {
-///         pub a: Local,
-///     }
-/// }
-///
-/// mod other {
-///     use super::m::*;
-///
-///     Item! { [Item!, announce::same_context!] }
-/// }
-/// # fn main() {}
-/// ```
-///
-/// There is one error for each cause, at the type in the definition (all of it underlined),
-/// worded like the errors of type-leak, with the call in rustc's note about the bound. The texts
-/// need Rust 1.78 (`#[diagnostic::on_unimplemented]`); 1.85 shortens the error:
-///
-/// ```text
-/// error[E0277]: use absolute path: 'Local'
-///   --> src/main.rs:6:16
-///    |
-///  6 |         pub a: Local,
-///    |                ^^^^^ relative type, not in scope where `m::Item!` is called
-///    |
-///    = help: the trait `InModuleOf_Item` is not implemented for `announce::__private::ThisCall`
-///    = note: `m::Item` is used outside its module `m`
-///    = note: write `Local` with an absolute path (e.g. `crate::Local`), or add `repeater = ..` to the `#[announce]` of `Item`
-/// note: required by a bound in `announce_check::Check::used_outside_its_module`
-///   --> src/main.rs:11:16
-///    |
-/// 11 | m::Item! { [m::Item!, announce::same_context!] }
-///    |                ^^^^ required by this bound in `Check::used_outside_its_module`
-/// ```
-///
-/// On Rust 1.78 and later the check does not compile in a `#[no_implicit_prelude]` module, which
-/// has no `diagnostic` attributes in scope, so leave `same_context!` out of calls there.
-///
-/// The check is a `const _` item, so `same_context!` works in item and statement position, and in
-/// expression position when the call starts with the `(expr)` option
-/// (`Item! { (expr) [Item!, announce::same_context!, cb!] }`): the checks go in a block with the
-/// value. It does not work in type or pattern position, where other trampoline calls do, not even
-/// in the module of the item: rustc rejects the `const _` ("expected a trait, found type" for a
-/// type) and says nothing about the context.
-///
-/// For the same reason the check never goes inside an `impl` or a `trait` block. Put it at
-/// module level beside the impl (its answer depends only on the module where the call expands),
-/// and call the callback in the impl without it:
-///
-/// ```text
-/// Item! { [Item!, announce::same_context!] }          // module level: the check
-/// impl S { Item! { [Item!, my::method_callback!] } }  // the real call, no check
-/// ```
-///
-/// The check sees the items that have arrived at its place in the chain, not ones that a later
-/// callback fetches (`Input::gather`), so list the trampolines in front of it. A callback of your
-/// own that wants the same check uses `announce::helper::Entry::item_resolved`.
-#[macro_export]
-macro_rules! same_context {
-    ($($input:tt)*) => {
-        $crate::__private::same_context_impl! { $crate, $($input)* }
-    };
+    pub use crate::__announce_splice;
+    pub use announce_macros::{__announce_runner, finish, remove, Capture};
 }

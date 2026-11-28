@@ -106,11 +106,11 @@ pub fn definer(p: Point, announced: bool) -> String {
     out
 }
 
-/// The callback: consumes the whole payload (parsed as `announce::helper::Input`)
+/// The callback: consumes the whole payload (parsed as `announce::format::Input`)
 /// and emits a trivial item, so the user crate's size is the protocol's cost
-/// plus a constant. `HELPER` is the path of the helper module: `announce::helper`,
-/// or `announce_helper` for a checkout from before the crate was merged into
-/// `announce-core`.
+/// plus a constant. `HELPER` is the path of the module of `Input`: `announce::format`,
+/// `announce::helper` for a checkout from before `Input` moved to `announce::format`, or
+/// `announce_helper` for one from before the crate was merged into `announce-core`.
 pub const CALLBACK_LIB: &str = r#"//! Benchmark callback: consumes what it receives, emits a trivial item.
 use proc_macro::TokenStream;
 

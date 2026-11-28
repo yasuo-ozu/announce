@@ -29,19 +29,11 @@ pub fn __announce_runner(attr: TokenStream, item: TokenStream) -> TokenStream {
 
 /// The end of the attribute query of `#[announce(check, ..)]`: the last element of the
 /// list that the checks forward. Not part of the API, never written by hand
-/// (`announce::helper::attrs` describes the query).
+/// (`announce::check` describes the query).
 #[doc(hidden)]
 #[proc_macro]
 pub fn finish(input: TokenStream) -> TokenStream {
     announce_core::finish(input.into()).into()
-}
-
-/// The body of `announce::same_context!`, a callback that a caller puts in the chain. Not part
-/// of the API: the `macro_rules!` of `announce` calls it with its `$crate`.
-#[doc(hidden)]
-#[proc_macro]
-pub fn same_context_impl(input: TokenStream) -> TokenStream {
-    announce_core::helper::same_context(input.into()).into()
 }
 
 #[doc(hidden)]
@@ -52,13 +44,7 @@ pub fn remove(_attr: TokenStream, _item: TokenStream) -> TokenStream {
 
 #[proc_macro]
 pub fn signature_only(input: TokenStream) -> TokenStream {
-    announce_core::helper::transformer(input.into(), |mut entry| {
-        let mut item: syn::Item = syn::parse2(entry.item.clone())?;
-        announce_core::helper::signature_only(&mut item);
-        entry.item = template_quote::ToTokens::to_token_stream(&item);
-        Ok(entry)
-    })
-    .into()
+    announce_core::signature_only_macro(input.into()).into()
 }
 
 #[doc(hidden)]

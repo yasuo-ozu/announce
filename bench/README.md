@@ -72,7 +72,7 @@ ran. The size table has a row for every crate that was built.
 | `use_calls_*` | K separate calls `Di! { [Di!, ::bench_cb::count!] ci }` |
 
 `bench_cb::count!` is a proc macro callback. It parses its whole input with
-`announce::helper::Input` (so it consumes every entry) and emits one constant,
+`announce::format::Input` (so it consumes every entry) and emits one constant,
 `ENTRIES`; each user crate `const`-asserts `ENTRIES == K`. Each user crate also
 has a tiny executable that prints `ENTRIES` and the size of the first
 definition (`size_of::<Di>()`, or of a `&dyn Di`), so that the user crate and

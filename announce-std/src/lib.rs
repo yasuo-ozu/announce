@@ -4,10 +4,13 @@
 //! a copy of `Iterator` to `cb!`. META holds `mock(::core::iter::Iterator)`:
 //! implement that real trait, not the copy. In the type namespace,
 //! `announce_std::iter::Iterator` is the real trait, so it works in bounds too.
+//! Each module lists the trampolines as macros and the real traits as re-exports.
+//! `#[derive(announce_std::fmt::Debug)]` does not work (the macro of that path is the
+//! trampoline): write `#[derive(Debug)]`.
 //!
 //! ```
 //! macro_rules! show {
-//!     (@announce_format "1" [$($l:tt)*] $($p:ident)? $(:: $s:ident)* ! => [mock($($m:tt)*)] { $($item:tt)* }) => {
+//!     (@announce_format "2" [$($l:tt)*] $($p:ident)? $(:: $s:ident)* ! => [mock($($m:tt)*)] { $($item:tt)* }) => {
 //!         const MOCKED: &str = stringify!($($m)*);
 //!     };
 //! }
@@ -45,6 +48,7 @@
 //! rustc has, and writes the mocks to `OUT_DIR`, where this file includes them.
 
 #![cfg_attr(not(feature = "std"), no_std)]
+#![cfg_attr(docsrs, feature(doc_cfg))]
 #![allow(clippy::all)]
 
 include!(concat!(env!("OUT_DIR"), "/mocks.rs"));

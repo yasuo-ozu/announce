@@ -33,6 +33,13 @@ mod rows_b {
     }
 }
 
+mod rows_emit {
+    use super::{merge, summary};
+    merge::TrueThenFalse! {
+        [merge::TrueThenFalse!, merge::FalseThenTrue!, merge::ThreeWay!, summary!] ALL
+    }
+}
+
 /// The META of the trampoline called `key`, without spaces.
 fn meta(rows: Rows, key: &str) -> String {
     let mut found = rows.iter().filter(|r| r.0 == key);
@@ -216,4 +223,33 @@ fn items_that_are_not_pub() {
     assert_eq!(meta(rows[1], "Crate"), "merge::a,merge::b");
     assert_eq!(meta(rows[2], "Super"), "merge::a,merge::b");
     assert_eq!(meta(rows[3], "InPath"), "merge::a,merge::b");
+}
+
+#[test]
+fn emit_item_is_false_if_any_announcement_says_so() {
+    // The trampolines are there, with the entries of every announcement. The items are not
+    // emitted, in any order: `merge::TrueThenFalse` and the others are the items written by
+    // hand next to them, which would clash with the announced ones (E0428) in `defs`.
+    let rows = rows_emit::ALL;
+    assert_eq!(rows.len(), 3);
+    assert_eq!(meta(rows, "TrueThenFalse"), "merge::a,merge::b");
+    assert_eq!(meta(rows, "FalseThenTrue"), "merge::a,merge::b");
+    assert_eq!(meta(rows, "ThreeWay"), "merge::a,merge::b");
+    struct Impl;
+    impl merge::TrueThenFalse for Impl {
+        fn g(&self) -> u8 {
+            1
+        }
+    }
+    impl merge::ThreeWay for Impl {
+        fn g(&self) -> u8 {
+            2
+        }
+    }
+    assert_eq!(
+        merge::TrueThenFalse::g(&Impl) + merge::ThreeWay::g(&Impl),
+        3
+    );
+    let by_hand = merge::FalseThenTrue(1, 2);
+    assert_eq!(by_hand.0 + by_hand.1, 3);
 }

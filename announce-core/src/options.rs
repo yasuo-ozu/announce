@@ -1,30 +1,16 @@
-use proc_macro2::{Ident, TokenStream};
+use crate::format::{Meta, META_NAME};
+use proc_macro2::{Ident, Span, TokenStream};
 use syn::parse::{Parse, ParseStream};
 use syn::{Error, LitBool, Path, Result, Token};
 use template_quote::{quote, ToTokens};
 
-/// One check or `meta` entry of the attribute: `path` or `path(args)`.
+/// One check or `meta` entry of the attribute: `path` or `path(args)`. It is
+/// [`format::Meta`](crate::format::Meta), the element that a trampoline lists in its `META`.
 ///
 /// As a check (`#[announce(my_lib::check(args))]`) it runs at the definition, as
-/// `path! { @announce_format "1" (args), ITEM }`. As a `meta` entry it is only listed in
+/// `path! { @announce_format "2" (args), ITEM }`. As a `meta` entry it is only listed in
 /// `META`.
-#[derive(Clone)]
-pub struct Check {
-    /// The macro path.
-    pub path: Path,
-    /// The tokens inside the parentheses, if there were any.
-    pub args: Option<TokenStream>,
-}
-
-impl ToTokens for Check {
-    fn to_tokens(&self, tokens: &mut TokenStream) {
-        let p = &self.path;
-        match &self.args {
-            Some(a) => tokens.extend(quote! { #p(#a) }),
-            None => tokens.extend(quote! { #p }),
-        }
-    }
-}
+pub type Check = Meta;
 
 /// How the generated trampoline holds the item (`layout = ..`, advanced).
 ///
@@ -33,8 +19,7 @@ impl ToTokens for Check {
 #[non_exhaustive]
 pub enum Layout {
     /// [`Layout::Direct`] for a small item, [`Layout::Single`] for a large one
-    /// (more than [`SINGLE_COPY_THRESHOLD`](crate::SINGLE_COPY_THRESHOLD)
-    /// tokens with its `META`).
+    /// (more than 300 tokens with its `META`).
     Auto,
     /// The item is held once, so the macro's metadata is about the size of one
     /// item, and one call takes three expansions (two through the derive route)
@@ -54,10 +39,14 @@ pub enum Layout {
 /// [`ToTokens`] (`opts.to_token_stream()`), for example to hand it to
 /// [`announce()`](crate::announce).
 ///
-/// The most useful field for a library is `krate`: the path to the `announce`
-/// crate that the generated code uses (see [`Options::krate()`]). Without it the
-/// path is read from the `Cargo.toml` of the crate being compiled, which only
-/// works when that crate depends on `announce` itself.
+/// An option is given at most once in an attribute: a second `macro_name = ..` is an
+/// error. `meta` and the checks may repeat.
+///
+/// The most useful field for a library is `announce`: the path to the `announce`
+/// crate that the generated code uses (see [`Options::announce()`]). Without it the
+/// path is `::announce`, which works when the crate being compiled depends on
+/// `announce` under that name; a crate that renames the dependency, or a macro crate
+/// that re-exports `announce`, sets it.
 #[derive(Clone)]
 #[non_exhaustive]
 pub struct Options {
@@ -67,17 +56,18 @@ pub struct Options {
     pub macro_name: Option<Ident>,
     /// `mock = path`: the item is a stand-in for the item at `path`.
     pub mock: Option<Path>,
-    /// `repeater = path`: emit the type-leak table against this repeater trait.
+    /// `repeater = path`: emit the type-leak table against this repeater module.
     pub repeater: Option<Path>,
     /// type-leak: primitives resolve everywhere (default `true`).
     pub allow_primitive: bool,
     /// type-leak: std prelude names resolve everywhere (default `false`).
     pub allow_std_prelude: bool,
-    /// `crate = path`: path to the `announce` crate in generated code. When it
-    /// is `None`, [`Options::krate()`] looks the crate up in `Cargo.toml`.
-    pub krate: Option<Path>,
+    /// `announce = path`: path to the `announce` crate in generated code. When it
+    /// is `None`, [`Options::announce()`] is `::announce`.
+    pub announce: Option<Path>,
     /// `emit_item = false`: do not re-emit the item (it is emitted by someone else).
-    /// Default `true`.
+    /// Default `true`. Announcements of one item merge: it is not emitted if any of them says
+    /// `false`.
     pub emit_item: bool,
     /// `layout = auto | single | direct`: how the trampoline holds the item.
     /// Default `auto`: by the size of the item (advanced).
@@ -87,16 +77,12 @@ pub struct Options {
     /// `false`: they are removed there, which makes the trampoline smaller.
     /// The item that is compiled keeps its docs either way.
     pub docs: bool,
-    /// `strict = false` records a type that cannot be named outside its module (a relative type
-    /// without a `repeater`, or one that cannot be carried) in the `META` for the call to check,
-    /// instead of failing at the definition. The errors of type-leak are no such cause: they are
-    /// in the `type_leak(..)` table for the consumer. Default `true`.
-    pub strict: bool,
-    /// The option keys that were written (a value that is set is told from a default).
-    pub(crate) given: Vec<String>,
-    /// Checks: bare `path` / `path(args)` entries. They run at the definition.
+    /// Checks: bare `path` / `path(args)` entries. They run at the definition. The bare names
+    /// `mock`, `type_leak` and `attrs` are reserved (see `metas`).
     pub checks: Vec<Check>,
-    /// `meta = path(args)`: listed in META like a check, but never invoked.
+    /// `meta = path(args)`: listed in META like a check, but never invoked. The bare names
+    /// `mock`, `type_leak` and `attrs` are the elements that announce writes in META, so they
+    /// are an error here and in `checks`: write a path, such as `my_lib::mock`.
     pub metas: Vec<Check>,
 }
 
@@ -108,29 +94,61 @@ impl Default for Options {
             repeater: None,
             allow_primitive: true,
             allow_std_prelude: false,
-            krate: None,
+            announce: None,
             emit_item: true,
             layout: Layout::Auto,
             docs: false,
-            strict: true,
-            given: Vec::new(),
             checks: Vec::new(),
             metas: Vec::new(),
         }
     }
 }
 
+/// The bare names of the elements that announce writes in `META` itself: `mock(..)`,
+/// `type_leak(..)` and `attrs(..)`. The readers of `META` (`Entry::mock`, `Entry::type_leak`
+/// and `OwnedAttrs`) take an element with one of these names, with no path, for announce's own,
+/// so a check or `meta` entry of the definer cannot have them.
+const RESERVED_META: [&str; 3] = ["mock", "type_leak", META_NAME];
+
 impl Options {
     /// The path to the `announce` crate that the generated code uses.
     ///
-    /// `crate = ..` (the `krate` field) wins. Otherwise it is
-    /// the name that the `Cargo.toml` of the crate being compiled
-    /// (`CARGO_MANIFEST_DIR`) gives to its `announce` dependency, renames
-    /// included, else `::announce`.
-    pub fn krate(&self) -> Path {
-        self.krate
+    /// `announce = ..` (the `announce` field) if it is given, else `::announce`. The
+    /// `Cargo.toml` of the crate being compiled is not read: a crate that renames the
+    /// dependency writes the path.
+    pub fn announce(&self) -> Path {
+        self.announce
             .clone()
-            .unwrap_or_else(crate::cratepath::default_crate_path)
+            .unwrap_or_else(|| syn::parse_quote!(::announce))
+    }
+
+    /// Refuses a check or `meta` entry whose path is one of the bare names that announce
+    /// writes in `META` ([`RESERVED_META`]): an error at each such path. A path with more than
+    /// one segment, or with a leading `::`, is the definer's own and is fine.
+    ///
+    /// [`Options::parse`] calls it, and so does `generate::emit`, for the `Options` that are
+    /// built by hand (the fields are public), as `leak::table` does with the `repeater`.
+    pub(crate) fn check_reserved(&self) -> Result<()> {
+        let mut errors: Option<Error> = None;
+        for c in self.checks.iter().chain(&self.metas) {
+            let name = match RESERVED_META.iter().find(|n| c.path.is_ident(n)) {
+                Some(name) => name,
+                None => continue,
+            };
+            let e = Error::new_spanned(
+                &c.path,
+                format!(
+                    "announce: `{}` is the name of an element that announce writes in META; \
+                     use a path, such as `my_lib::{}`",
+                    name, name
+                ),
+            );
+            match &mut errors {
+                Some(all) => all.combine(e),
+                None => errors = Some(e),
+            }
+        }
+        errors.map_or(Ok(()), Err)
     }
 }
 
@@ -140,16 +158,16 @@ impl Options {
 pub(crate) struct MergeConflict {
     /// The name of the option, as written in the attribute. For `macro_name` the
     /// values are the effective trampoline names: the item's name where it is not set.
-    pub option: &'static str,
+    pub(crate) option: &'static str,
     /// Its value in the announcement that is merged into.
-    pub target: String,
+    pub(crate) target: String,
     /// Its value in the announcement that is merged.
-    pub folder: String,
+    pub(crate) folder: String,
 }
 
 impl MergeConflict {
     /// The message of the error, for the attribute that folds (`here`).
-    pub fn message(&self) -> String {
+    pub(crate) fn message(&self) -> String {
         if self.option == "macro_name" {
             return format!(
                 "announce: this item is announced twice with different trampoline names (`{}` \
@@ -202,18 +220,6 @@ fn union(target: &[Check], folder: &[Check]) -> Vec<Check> {
 }
 
 impl Options {
-    /// Whether the key was written (or, for options built in code, has a value
-    /// other than the default).
-    fn is_given(&self, key: &str, not_default: bool) -> bool {
-        not_default || self.given.iter().any(|g| g == key)
-    }
-
-    /// `emit_item` if it is set: written, or `false`.
-    fn explicit_emit_item(&self) -> Option<bool> {
-        self.is_given("emit_item", !self.emit_item)
-            .then(|| self.emit_item)
-    }
-
     /// The name of the trampoline: `macro_name`, else the name of the item (`item`).
     /// A raw identifier names the same macro as the plain one.
     fn trampoline_name(&self, item: &Ident) -> String {
@@ -232,15 +238,14 @@ impl Options {
     /// |---|---|
     /// | checks, `meta` | the target's, then the folder's that are not in it yet (exact duplicates dropped) |
     /// | `allow_primitive`, `allow_std_prelude`, `docs` | the OR of the two effective values (the default of `allow_primitive` is `true`, so it is `false` only when both say so) |
-    /// | `strict` | the AND of the two effective values (`strict = false` in any announcement wins) |
-    /// | `crate` | the target's if set, else the folder's: two paths that both name `announce` do not conflict |
+    /// | `announce` | the target's if set, else the folder's: two paths that both name `announce` do not conflict |
     /// | `macro_name` | the effective names must be equal (`macro_name`, else `item`): an explicit one is kept; different names are a conflict, as one item has one trampoline |
     /// | `mock`, `repeater` | the one that is set; both set and different is a conflict |
     /// | `layout` | the one that is not `auto`; both and different is a conflict |
-    /// | `emit_item` | the one that is set (written, or `false`); both and different is a conflict |
+    /// | `emit_item` | the AND of the two effective values (the default is `true`): `false` if either says `false`, in either order; never a conflict |
     ///
-    /// The written keys (`given`) are united. The attributes that checks own are not an option: they
-    /// come from the checks' answers to the query (the runner carries them).
+    /// The attributes that checks own are not an option: they come from the checks' answers to the
+    /// query (the runner carries them).
     pub(crate) fn merge(
         &self,
         folder: &Options,
@@ -269,31 +274,18 @@ impl Options {
                 folder: format!("{:?}", folder.layout).to_lowercase(),
             });
         }
-        out.emit_item = match (self.explicit_emit_item(), folder.explicit_emit_item()) {
-            (Some(a), Some(b)) if a != b => {
-                return Err(MergeConflict {
-                    option: "emit_item",
-                    target: a.to_string(),
-                    folder: b.to_string(),
-                })
-            }
-            (Some(a), _) | (None, Some(a)) => a,
-            (None, None) => true,
-        };
-        if out.krate.is_none() {
-            out.krate = folder.krate.clone();
+        // Not a value that is set, but a switch that any announcement can turn off: written
+        // `true` is the default, so it cannot be told from not written once the options are
+        // printed again (`ToTokens` writes `emit_item = false` only).
+        out.emit_item = self.emit_item && folder.emit_item;
+        if out.announce.is_none() {
+            out.announce = folder.announce.clone();
         }
         out.allow_primitive = self.allow_primitive || folder.allow_primitive;
         out.allow_std_prelude = self.allow_std_prelude || folder.allow_std_prelude;
         out.docs = self.docs || folder.docs;
-        out.strict = self.strict && folder.strict;
         out.checks = union(&self.checks, &folder.checks);
         out.metas = union(&self.metas, &folder.metas);
-        for key in &folder.given {
-            if !out.given.contains(key) {
-                out.given.push(key.clone());
-            }
-        }
         Ok(out)
     }
 }
@@ -301,8 +293,8 @@ impl Options {
 impl ToTokens for Options {
     fn to_tokens(&self, tokens: &mut TokenStream) {
         let mut parts: Vec<TokenStream> = Vec::new();
-        if let Some(k) = &self.krate {
-            parts.push(quote! { crate = #k });
+        if let Some(a) = &self.announce {
+            parts.push(quote! { announce = #a });
         }
         if let Some(n) = &self.macro_name {
             parts.push(quote! { macro_name = #n });
@@ -330,9 +322,6 @@ impl ToTokens for Options {
         if self.docs {
             parts.push(quote! { docs = true });
         }
-        if !self.strict {
-            parts.push(quote! { strict = false });
-        }
         for m in &self.metas {
             parts.push(quote! { meta = #m });
         }
@@ -343,47 +332,58 @@ impl ToTokens for Options {
     }
 }
 
+/// The options that stand once in an attribute. `meta` is a list, and the checks are no
+/// keys.
+const ONCE: [&str; 9] = [
+    "announce",
+    "macro_name",
+    "mock",
+    "repeater",
+    "emit_item",
+    "layout",
+    "docs",
+    "allow_primitive",
+    "allow_std_prelude",
+];
+
+/// An error at `span` if `name` is in `given`, else `name` is added to it.
+fn given_once(given: &mut Vec<String>, name: &str, span: Span) -> Result<()> {
+    if given.iter().any(|g| g == name) {
+        return Err(Error::new(
+            span,
+            format!("announce: `{}` is given twice", name),
+        ));
+    }
+    given.push(name.to_string());
+    Ok(())
+}
+
 impl Parse for Options {
     fn parse(input: ParseStream) -> Result<Self> {
         let mut opts = Options::default();
+        // The keys that are given so far, but `meta`: a second one is an error at its key.
+        let mut given: Vec<String> = Vec::new();
         while !input.is_empty() {
             if input.peek(Token![crate]) && input.peek2(Token![=]) {
-                input.parse::<Token![crate]>()?;
-                input.parse::<Token![=]>()?;
-                opts.krate = Some(Path::parse_mod_style(input)?);
+                return Err(Error::new(
+                    input.parse::<Token![crate]>()?.span,
+                    "announce: `crate = ..` is renamed: write `announce = ..`",
+                ));
             } else if input.peek(syn::Ident) && input.peek2(Token![=]) && !input.peek2(Token![==]) {
                 let key: Ident = input.parse()?;
+                let name = key.to_string();
+                if ONCE.contains(&name.as_str()) {
+                    given_once(&mut given, &name, key.span())?;
+                }
                 input.parse::<Token![=]>()?;
-                opts.given.push(key.to_string());
-                match key.to_string().as_str() {
+                match name.as_str() {
+                    "announce" => opts.announce = Some(Path::parse_mod_style(input)?),
                     "macro_name" => opts.macro_name = Some(input.parse()?),
-                    "export_name" | "marker" => {
-                        return Err(Error::new(
-                            key.span(),
-                            if key == "export_name" {
-                                "`export_name` was removed: the hidden macro name is generated; \
-                                 use `macro_name = ..` to choose the public name"
-                            } else {
-                                "`marker` was removed: the `Announce` impl follows the item \
-                                 (none with `emit_item = false` or `mock`)"
-                            },
-                        ))
-                    }
                     "mock" => opts.mock = Some(Path::parse_mod_style(input)?),
                     "repeater" => {
                         let p = Path::parse_mod_style(input)?;
                         crate::leak::check_repeater(&p)?;
                         opts.repeater = Some(p);
-                    }
-                    "signature_only" | "transform" => {
-                        return Err(Error::new(
-                            key.span(),
-                            format!(
-                                "`{}` is not a definition-side option: transformers are chosen by the caller, \
-                                 e.g. `F! {{ [F!, ::announce::signature_only!, callback!] .. }}`",
-                                key
-                            ),
-                        ))
                     }
                     "emit_item" => opts.emit_item = input.parse::<LitBool>()?.value,
                     "layout" => {
@@ -401,95 +401,34 @@ impl Parse for Options {
                         };
                     }
                     "docs" => opts.docs = input.parse::<LitBool>()?.value,
-                    "strict" => opts.strict = input.parse::<LitBool>()?.value,
                     "allow_primitive" => opts.allow_primitive = input.parse::<LitBool>()?.value,
                     "allow_std_prelude" => opts.allow_std_prelude = input.parse::<LitBool>()?.value,
-                    "meta" => {
-                        let path = Path::parse_mod_style(input)?;
-                        let args = if input.peek(syn::token::Paren) {
-                            let content;
-                            syn::parenthesized!(content in input);
-                            Some(content.parse::<TokenStream>()?)
-                        } else {
-                            None
-                        };
-                        opts.metas.push(Check { path, args });
-                    }
+                    "meta" => opts.metas.push(input.parse()?),
                     _ => {
                         return Err(Error::new(
                             key.span(),
                             "unknown announce option; expected one of `macro_name`, \
-                             `mock`, `repeater`, `allow_primitive`, `allow_std_prelude`, `crate`, `emit_item`, `layout`, `docs`, `strict`, `meta` (a bare path is a check)",
+                             `mock`, `repeater`, `allow_primitive`, `allow_std_prelude`, `announce`, `emit_item`, `layout`, `docs`, `meta` (a bare path is a check)",
                         ))
                     }
                 }
             } else {
-                let path = Path::parse_mod_style(input)?;
-                let args = if input.peek(syn::token::Paren) {
-                    let content;
-                    syn::parenthesized!(content in input);
-                    Some(content.parse::<TokenStream>()?)
-                } else {
-                    None
-                };
-                opts.checks.push(Check { path, args });
+                opts.checks.push(input.parse()?);
             }
             if input.is_empty() {
                 break;
             }
             input.parse::<Token![,]>()?;
         }
+        opts.check_reserved()?;
         Ok(opts)
-    }
-}
-
-/// Arguments of the hidden `#[__announce(RANDOM; [OWNED;] OPTIONS)]` helper
-/// attribute that `#[announce]` puts on the capture dummy. `OWNED` is a bracketed,
-/// comma-separated list of the attribute names that the checks own; it is left
-/// out when there are none.
-pub struct CaptureArgs {
-    pub random: u64,
-    /// The sentinel of the announcement, if it emitted one (see `runner::Sentinel`).
-    pub sentinel: Option<crate::runner::Sentinel>,
-    pub owned: crate::helper::OwnedAttrs,
-    pub opts: Options,
-}
-
-impl Parse for CaptureArgs {
-    fn parse(input: ParseStream) -> Result<Self> {
-        let lit: syn::LitInt = input.parse()?;
-        input.parse::<Token![;]>()?;
-        let mut sentinel = None;
-        if input.peek(syn::Ident) && input.peek2(Token![;]) {
-            let word: Ident = input.parse()?;
-            sentinel = Some(
-                crate::runner::Sentinel::from_capture_word(&word.to_string())
-                    .ok_or_else(|| Error::new(word.span(), "announce: malformed capture dummy"))?,
-            );
-            input.parse::<Token![;]>()?;
-        }
-        let owned = if input.peek(syn::token::Bracket) {
-            let content;
-            syn::bracketed!(content in input);
-            let names: syn::punctuated::Punctuated<Ident, Token![,]> =
-                syn::punctuated::Punctuated::parse_terminated(&content)?;
-            input.parse::<Token![;]>()?;
-            crate::helper::OwnedAttrs::from_idents(names)
-        } else {
-            crate::helper::OwnedAttrs::new()
-        };
-        Ok(CaptureArgs {
-            random: lit.base10_parse()?,
-            sentinel,
-            owned,
-            opts: input.parse()?,
-        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_util::{norm, ts};
 
     fn opts(src: &str) -> Options {
         syn::parse2(src.parse().unwrap()).unwrap_or_else(|e| panic!("{}: {}", src, e))
@@ -579,38 +518,19 @@ mod tests {
     }
 
     #[test]
-    fn strict_is_true_unless_an_announcement_says_false() {
-        assert!(opts("").strict && opts("strict = true").strict && !opts("strict = false").strict);
-        assert_eq!(opts("a::c, strict = false").given, ["strict"]);
-        let e = syn::parse_str::<Options>("stict = false").err().unwrap();
-        assert!(e.to_string().contains("`docs`, `strict`, `meta`"), "{}", e);
-        assert_eq!(text(&opts("strict = true")), "");
+    fn announce_is_the_targets_else_the_folders() {
         assert_eq!(
-            text(&opts("docs = true, strict = false, meta = m::x, a::c")),
-            "docs=true,strict=false,meta=m::x,a::c"
+            merged("announce = ::a::announce", "announce = ::b::announce"),
+            "announce=::a::announce"
         );
-        // Merged, it is false if any of them says so.
-        for (a, b) in [
-            ("strict = false", ""),
-            ("", "strict = false"),
-            ("strict = false", "strict = true"),
-            ("strict = true", "strict = false"),
-        ] {
-            assert_eq!(merged(a, b), "strict=false");
-        }
-        assert_eq!(merged("strict = true", ""), "");
-        let m = opts("a::c").merge(&opts("strict = false"), &ident("S"));
-        assert_eq!(m.unwrap().given, ["strict"]);
-    }
-
-    #[test]
-    fn crate_is_the_targets_else_the_folders() {
         assert_eq!(
-            merged("crate = ::a::announce", "crate = ::b::announce"),
-            "crate=::a::announce"
+            merged("", "announce = ::b::announce"),
+            "announce=::b::announce"
         );
-        assert_eq!(merged("", "crate = ::b::announce"), "crate=::b::announce");
-        assert_eq!(merged("crate = ::a::announce", ""), "crate=::a::announce");
+        assert_eq!(
+            merged("announce = ::a::announce", ""),
+            "announce=::a::announce"
+        );
     }
 
     #[test]
@@ -619,7 +539,6 @@ mod tests {
             ("mock", "x::A", "x::B"),
             ("repeater", "crate::A", "crate::B"),
             ("layout", "single", "direct"),
-            ("emit_item", "false", "true"),
         ] {
             let (ta, tb) = (format!("{} = {}", opt, a), format!("{} = {}", opt, b));
             let c = conflict(&ta, &tb);
@@ -693,16 +612,37 @@ mod tests {
     }
 
     #[test]
-    fn emit_item_true_is_a_value_only_when_written() {
-        // Not written: the other one decides.
-        assert_eq!(merged("", "emit_item = false"), "emit_item=false");
-        assert_eq!(merged("emit_item = false", ""), "emit_item=false");
-        // Written as the default, and `false` from the other: a disagreement.
+    fn emit_item_is_false_if_any_announcement_says_so() {
+        // The default is `true`: not written, and written `true`, are the same, and never a
+        // conflict. `false` wins in either order.
+        for (target, folder, want) in [
+            ("", "", ""),
+            ("", "emit_item = false", "emit_item=false"),
+            ("emit_item = false", "", "emit_item=false"),
+            ("emit_item = true", "", ""),
+            ("", "emit_item = true", ""),
+            ("emit_item = true", "emit_item = true", ""),
+            ("emit_item = false", "emit_item = false", "emit_item=false"),
+            ("emit_item = true", "emit_item = false", "emit_item=false"),
+            ("emit_item = false", "emit_item = true", "emit_item=false"),
+        ] {
+            assert_eq!(merged(target, folder), want, "{} + {}", target, folder);
+        }
+        // Merged again, as the runner does with each further announcement: the printed options
+        // of the first merge have lost a written `true`, and the result is the same.
+        let once = opts("emit_item = true")
+            .merge(&opts("meta = m::x"), &ident("S"))
+            .unwrap();
+        let reread: Options = syn::parse2(once.to_token_stream()).unwrap();
         assert_eq!(
-            conflict("emit_item = true", "emit_item = false").option,
-            "emit_item"
+            text(
+                &reread
+                    .merge(&opts("emit_item = false"), &ident("S"))
+                    .unwrap()
+            ),
+            "emit_item=false,meta=m::x"
         );
-        // An option built in code has no written keys: `false` counts as set.
+        // An option built in code is the same: `false` is `false`.
         let built = Options {
             emit_item: false,
             ..Options::default()
@@ -716,7 +656,14 @@ mod tests {
             text(&built.merge(&opts(""), &s).unwrap()),
             "emit_item=false"
         );
-        assert!(built.merge(&opts("emit_item = true"), &s).is_err());
+        assert_eq!(
+            text(&built.merge(&opts("emit_item = true"), &s).unwrap()),
+            "emit_item=false"
+        );
+        assert_eq!(
+            text(&opts("emit_item = true").merge(&built, &s).unwrap()),
+            "emit_item=false"
+        );
     }
 
     #[test]
@@ -728,20 +675,12 @@ mod tests {
     }
 
     #[test]
-    fn the_written_keys_are_united() {
-        let m = opts("macro_name = N")
-            .merge(&opts("docs = true, macro_name = N"), &ident("S"))
-            .unwrap();
-        assert_eq!(m.given, ["macro_name", "docs"]);
-    }
-
-    #[test]
     fn the_merge_prints_back_as_options_the_target_can_parse() {
         let m = opts(
-            "crate = ::a::announce, macro_name = N, allow_std_prelude = true, meta = m::x(1), a::c",
+            "announce = ::a::announce, macro_name = N, allow_std_prelude = true, meta = m::x(1), a::c",
         )
         .merge(
-            &opts("docs = true, layout = single, strict = false, meta = m::y, b::c(2), a::c"),
+            &opts("docs = true, layout = single, meta = m::y, b::c(2), a::c"),
             // The folder has no `macro_name`: the item is named `N` as well.
             &ident("N"),
         )
@@ -751,8 +690,8 @@ mod tests {
         assert_eq!(text(&again), text(&m));
         assert_eq!(
             text(&m),
-            "crate=::a::announce,macro_name=N,allow_std_prelude=true,layout=single,docs=true,\
-             strict=false,meta=m::x(1),meta=m::y,a::c,b::c(2)"
+            "announce=::a::announce,macro_name=N,allow_std_prelude=true,layout=single,docs=true,\
+             meta=m::x(1),meta=m::y,a::c,b::c(2)"
         );
     }
 
@@ -762,5 +701,276 @@ mod tests {
         let _ = a.merge(&b, &ident("S")).unwrap();
         assert_eq!(text(&a), "meta=a::x");
         assert_eq!(text(&b), "meta=b::x");
+    }
+
+    #[test]
+    fn options_round_trip() {
+        let src = "announce = ::l::announce, macro_name = N, mock = a::B, repeater = crate::R, \
+                   allow_primitive = false, allow_std_prelude = true, emit_item = false, \
+                   layout = single, docs = true, meta = m::info(1, 2), meta = m::bare, \
+                   c::check(x), c::bare";
+        let opts: Options = syn::parse2(ts(src)).unwrap();
+        let printed = opts.to_token_stream();
+        let again: Options = syn::parse2(printed.clone()).unwrap();
+        assert_eq!(norm(&printed), norm(&again.to_token_stream()));
+        assert_eq!(
+            norm(&printed),
+            "announce=::l::announce,macro_name=N,mock=a::B,repeater=crate::R,\
+             allow_primitive=false,allow_std_prelude=true,emit_item=false,layout=single,docs=true,\
+             meta=m::info(1,2),meta=m::bare,c::check(x),c::bare"
+        );
+        for (src, want) in [("layout = auto", ""), ("layout = direct", "layout=direct")] {
+            let o: Options = syn::parse2(ts(src)).unwrap();
+            assert_eq!(norm(&o.to_token_stream()), want);
+        }
+        let e = syn::parse2::<Options>(ts("layout = fast")).err().unwrap();
+        assert!(
+            e.to_string().contains("`auto`, `single` or `direct`"),
+            "{}",
+            e
+        );
+    }
+
+    /// The error of `src`, as text.
+    fn parse_error(src: &str) -> String {
+        syn::parse2::<Options>(src.parse().unwrap())
+            .err()
+            .unwrap_or_else(|| panic!("{}: parsed", src))
+            .to_string()
+    }
+
+    #[test]
+    fn a_key_given_twice_in_one_attribute_is_an_error() {
+        // Also with the same value, and with other options between them. (The span of the
+        // error is the second key: `tests/ui_options.rs` checks it, as the span of a
+        // `proc_macro2` token has no position here.)
+        for (src, key) in [
+            ("macro_name = A, macro_name = B", "macro_name"),
+            ("macro_name = A, macro_name = A", "macro_name"),
+            ("macro_name = A, docs = true, macro_name = B", "macro_name"),
+            ("mock = a::A, mock = a::B", "mock"),
+            ("repeater = crate::R, repeater = crate::S", "repeater"),
+            ("emit_item = false, emit_item = true", "emit_item"),
+            ("emit_item = true, emit_item = false", "emit_item"),
+            ("layout = single, layout = direct", "layout"),
+            ("docs = true, docs = false", "docs"),
+            (
+                "allow_primitive = false, allow_primitive = true",
+                "allow_primitive",
+            ),
+            (
+                "allow_std_prelude = true, allow_std_prelude = false",
+                "allow_std_prelude",
+            ),
+            (
+                "announce = ::a::announce, announce = ::b::announce",
+                "announce",
+            ),
+            (
+                "announce = ::a::announce, meta = m::x, a::c, announce = ::a::announce",
+                "announce",
+            ),
+        ] {
+            assert_eq!(
+                parse_error(src),
+                format!("announce: `{}` is given twice", key),
+                "{}",
+                src
+            );
+        }
+        // The first error stops the parse: a bad value of the second key is not reported.
+        assert_eq!(
+            parse_error("layout = single, layout = fast"),
+            "announce: `layout` is given twice"
+        );
+    }
+
+    #[test]
+    fn crate_is_the_old_name_of_announce() {
+        // An error at the key, whatever else is written; a `crate::` path is no key.
+        for src in [
+            "crate = ::a::announce",
+            "macro_name = N, crate = ::a::announce, docs = true",
+            "crate = crate::spy",
+        ] {
+            assert_eq!(
+                refused(src),
+                ["announce: `crate = ..` is renamed: write `announce = ..`"],
+                "{}",
+                src
+            );
+        }
+        assert!(syn::parse2::<Options>(ts("repeater = crate::R, crate::check")).is_ok());
+    }
+
+    #[test]
+    fn the_path_to_announce_is_the_option_else_the_facade() {
+        // `Cargo.toml` is not read: the default is `::announce`.
+        assert_eq!(
+            norm(&Options::default().announce().to_token_stream()),
+            "::announce"
+        );
+        assert_eq!(
+            norm(&opts("docs = true").announce().to_token_stream()),
+            "::announce"
+        );
+        assert_eq!(
+            norm(&opts("announce = ::ann").announce().to_token_stream()),
+            "::ann"
+        );
+        let built = Options {
+            announce: Some(syn::parse_quote!(crate::spy)),
+            ..Options::default()
+        };
+        assert_eq!(norm(&built.announce().to_token_stream()), "crate::spy");
+    }
+
+    #[test]
+    fn meta_and_checks_may_repeat_in_one_attribute() {
+        assert_eq!(
+            text(&opts(
+                "meta = a::m, meta = b::m, meta = a::m, a::c, a::c(1), a::c"
+            )),
+            "meta=a::m,meta=b::m,meta=a::m,a::c,a::c(1),a::c"
+        );
+        // Every key once is fine.
+        let all = "announce = ::l::announce, macro_name = N, mock = a::B, repeater = crate::R, \
+                   allow_primitive = false, allow_std_prelude = true, emit_item = false, \
+                   layout = single, docs = true";
+        assert!(syn::parse2::<Options>(all.parse().unwrap()).is_ok());
+    }
+
+    #[test]
+    fn a_key_given_once_in_each_of_two_attributes_is_merged() {
+        // The same key in two announcements is the business of `merge`, not an error of the
+        // parse: equal values agree, `emit_item` is the AND, and other differing values are a
+        // conflict.
+        assert_eq!(merged("macro_name = S", "macro_name = S"), "macro_name=S");
+        assert_eq!(merged("mock = a::A", "mock = a::A"), "mock=a::A");
+        assert_eq!(
+            merged("layout = single", "layout = single"),
+            "layout=single"
+        );
+        assert_eq!(merged("docs = true", "docs = false"), "docs=true");
+        assert_eq!(
+            merged("emit_item = true", "emit_item = false"),
+            "emit_item=false"
+        );
+        assert_eq!(
+            merged("emit_item = false", "emit_item = true"),
+            "emit_item=false"
+        );
+        assert_eq!(conflict("mock = a::A", "mock = a::B").option, "mock");
+        assert_eq!(
+            conflict("layout = single", "layout = direct").option,
+            "layout"
+        );
+        assert_eq!(
+            conflict("macro_name = A", "macro_name = B").option,
+            "macro_name"
+        );
+    }
+
+    #[test]
+    fn default_options_print_nothing() {
+        assert!(Options::default().to_token_stream().is_empty());
+    }
+
+    /// The messages of the errors of parsing `src`, in the order they are reported.
+    fn refused(src: &str) -> Vec<String> {
+        let e = syn::parse2::<Options>(ts(src))
+            .err()
+            .unwrap_or_else(|| panic!("{}: parsed", src));
+        e.into_iter().map(|e| e.to_string()).collect()
+    }
+
+    fn reserved_message(name: &str) -> String {
+        format!(
+            "announce: `{0}` is the name of an element that announce writes in META; use a \
+             path, such as `my_lib::{0}`",
+            name
+        )
+    }
+
+    #[test]
+    fn the_names_of_the_elements_of_announce_are_no_check_and_no_meta_entry() {
+        for name in ["mock", "type_leak", "attrs"] {
+            // As a `meta` entry and as a check, with arguments and without.
+            for src in [
+                format!("meta = {}(x)", name),
+                format!("meta = {}", name),
+                format!("{}(x)", name),
+                name.to_string(),
+                // After other options, and last.
+                format!(
+                    "announce = ::l::announce, my_lib::check, meta = {}(x), docs = true",
+                    name
+                ),
+                format!("meta = my_lib::info, {}", name),
+            ] {
+                assert_eq!(refused(&src), [reserved_message(name)], "{}", src);
+            }
+        }
+    }
+
+    #[test]
+    fn every_reserved_name_is_reported_at_once() {
+        // The checks first, then the `meta` entries, each in the order they are written.
+        assert_eq!(
+            refused(
+                "meta = mock(my_lib::Thing), my_lib::ok, attrs, \
+                 meta = type_leak(v1), meta = my_lib::info"
+            ),
+            [
+                reserved_message("attrs"),
+                reserved_message("mock"),
+                reserved_message("type_leak"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_path_is_not_the_name_of_an_element_of_announce() {
+        for src in [
+            "meta = my_lib::mock(x), my_lib::type_leak(y), my_lib::attrs",
+            "meta = my_lib::attrs",
+            "meta = ::mock(x), ::type_leak, ::attrs(y)",
+            "meta = self::mock, crate::type_leak(1), super::attrs",
+            // Other names, and the options of the same names.
+            "meta = mocks, type_leak_, attr, Mock, r#mock(x)",
+            "mock = a::B, repeater = crate::__repeater",
+        ] {
+            let o = opts(src);
+            assert_eq!(norm(&o.to_token_stream()), src.replace(' ', ""), "{}", src);
+        }
+    }
+
+    #[test]
+    fn options_built_by_hand_are_checked_by_check_reserved() {
+        let built = |name: &str| Check {
+            path: syn::parse_str(name).unwrap(),
+            args: Some(ts("x")),
+        };
+        for name in ["mock", "type_leak", "attrs"] {
+            let as_meta = Options {
+                metas: vec![built(name)],
+                ..Options::default()
+            };
+            let as_check = Options {
+                checks: vec![built(name)],
+                ..Options::default()
+            };
+            for o in [as_meta, as_check] {
+                let e = o.check_reserved().unwrap_err();
+                assert_eq!(e.to_string(), reserved_message(name));
+            }
+            let path = Options {
+                metas: vec![built(&format!("my_lib::{}", name))],
+                checks: vec![built(&format!("my_lib::{}", name))],
+                ..Options::default()
+            };
+            assert!(path.check_reserved().is_ok(), "{}", name);
+        }
+        assert!(Options::default().check_reserved().is_ok());
     }
 }

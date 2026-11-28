@@ -6,7 +6,7 @@
 //! stderr:
 //!
 //! ```text
-//! announce-timing: capture trait Big: read=0.021 parse=2.310 strip=1.873 marker=0.402 analysis(fast)=0.912 payload=2.011 quote=0.455 | total=8.013 ms
+//! announce-timing: capture trait Big: read=0.021 parse=2.310 strip=1.873 marker=0.402 analysis=0.912 payload=2.011 quote=0.455 | total=8.013 ms
 //! ```
 //!
 //! The steps are durations in milliseconds, in the order they ran; `total` is the
@@ -44,19 +44,13 @@ struct Active {
     subject: String,
     start: Instant,
     last: Instant,
-    steps: Vec<(String, Duration)>,
+    steps: Vec<(&'static str, Duration)>,
 }
 
 /// Measures the steps of one expansion and prints them when dropped.
 pub(crate) struct Timer(Option<Box<Active>>);
 
 impl Timer {
-    /// A timer that records nothing.
-    #[cfg(test)]
-    pub(crate) fn off() -> Timer {
-        Timer(None)
-    }
-
     /// Starts the clock of `phase` (`attribute`, `capture`, `finish`).
     pub(crate) fn new(phase: &'static str) -> Timer {
         if !enabled() {
@@ -83,17 +77,7 @@ impl Timer {
     pub(crate) fn step(&mut self, name: &'static str) {
         if let Some(a) = &mut self.0 {
             let now = Instant::now();
-            a.steps.push((name.to_string(), now - a.last));
-            a.last = Instant::now();
-        }
-    }
-
-    /// Like [`Timer::step`], with a label that tells which way the step went
-    /// (`analysis(fast)`).
-    pub(crate) fn step_labelled(&mut self, name: &'static str, label: &'static str) {
-        if let Some(a) = &mut self.0 {
-            let now = Instant::now();
-            a.steps.push((format!("{}({})", name, label), now - a.last));
+            a.steps.push((name, now - a.last));
             a.last = Instant::now();
         }
     }
@@ -122,12 +106,18 @@ impl Drop for Timer {
 mod tests {
     use super::*;
 
+    impl Timer {
+        /// A timer that records nothing. The tests of `generate` use it too.
+        pub(crate) fn off() -> Timer {
+            Timer(None)
+        }
+    }
+
     #[test]
     fn a_timer_that_is_off_records_nothing() {
         let mut t = Timer::off();
         t.subject(|| panic!("the name is made only when timing"));
         t.step("a");
-        t.step_labelled("b", "fast");
         assert!(t.0.is_none());
     }
 
@@ -140,18 +130,18 @@ mod tests {
             start: now,
             last: now,
             steps: vec![
-                ("parse".to_string(), Duration::from_micros(2500)),
-                ("analysis(fast)".to_string(), Duration::from_micros(40)),
+                ("parse", Duration::from_micros(2500)),
+                ("analysis", Duration::from_micros(40)),
             ],
         };
         assert_eq!(
             line(&a, Duration::from_millis(3)),
-            "announce-timing: capture trait Big: parse=2.500 analysis(fast)=0.040 | total=3.000 ms"
+            "announce-timing: capture trait Big: parse=2.500 analysis=0.040 | total=3.000 ms"
         );
     }
 
     #[test]
-    fn an_active_timer_records_labelled_steps() {
+    fn an_active_timer_records_steps() {
         // Built by hand: the environment is read once per process.
         let now = Instant::now();
         let mut t = Timer(Some(Box::new(Active {
@@ -163,10 +153,10 @@ mod tests {
         })));
         t.subject(|| "struct S".to_string());
         t.step("parse");
-        t.step_labelled("analysis", "full");
+        t.step("analysis");
         let a = t.0.take().unwrap();
         assert_eq!(a.subject, "struct S");
-        let names: Vec<&str> = a.steps.iter().map(|(n, _)| n.as_str()).collect();
-        assert_eq!(names, ["parse", "analysis(full)"]);
+        let names: Vec<&str> = a.steps.iter().map(|(n, _)| *n).collect();
+        assert_eq!(names, ["parse", "analysis"]);
     }
 }

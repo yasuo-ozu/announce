@@ -6,7 +6,7 @@ use announce_tests::defs::owned as d;
 use announce_tests::derive::{owned_report, rest_probe, summary};
 
 macro_rules! capture {
-    (@announce_format "1" [$($l:tt)*] $($t:tt)*) => {
+    (@announce_format "2" [$($l:tt)*] $($t:tt)*) => {
         pub const OUT: &str = stringify!($($t)*);
     };
 }
@@ -298,7 +298,7 @@ fn an_item_in_a_function_body_goes_through_the_query() {
         pub x: u8,
     }
     macro_rules! here {
-        (@announce_format "1" [$($l:tt)*] $($t:tt)*) => {
+        (@announce_format "2" [$($l:tt)*] $($t:tt)*) => {
             const HERE: &str = stringify!($($t)*);
         };
     }
@@ -344,7 +344,7 @@ fn macro_rules_checks_skip_their_head_in_every_path_form() {
         pub b: u8,
     }
     macro_rules! here {
-        (@announce_format "1" [$($l:tt)*] $($t:tt)*) => {
+        (@announce_format "2" [$($l:tt)*] $($t:tt)*) => {
             const HERE: &str = stringify!($($t)*);
         };
     }
@@ -381,7 +381,7 @@ mod unprefixed {
 #[test]
 fn a_check_may_forward_the_query_without_the_format_prefix() {
     // `unprefixed_rules_check` forwards `@__announce_attrs [..] { .. }` to `finish!`
-    // without `@announce_format "1"`, as a check written by hand may do: `finish!`
+    // without `@announce_format "2"`, as a check written by hand may do: `finish!`
     // reads it with or without the prefix. The item exists without its `#[unprefixed]`
     // attribute only if the query ended at `finish!`.
     assert_eq!(d::Unprefixed { a: 1 }.a, 1);

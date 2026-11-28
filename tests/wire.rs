@@ -1,13 +1,13 @@
-//! The wire format example in the docs of `announce::helper::Input` (section "A real
+//! The wire format example in the docs of `announce::format::Input` (section "A real
 //! example"), checked both ways. The chain below gives exactly the documented block, and
 //! the block parses as `Input` and `Entry` read it, as the annotations of the docs say.
 //! The block is read from the source of the docs, so the docs, the chain and the parser
 //! cannot drift.
 //!
 //! The definitions are in `announce_tests::defs::wire`. When the output changes on
-//! purpose, update the ```text block in `announce-core/src/helper/mod.rs`.
+//! purpose, update the ```text block in `announce-core/src/format/input.rs`.
 
-use announce::helper::Input;
+use announce::format::Input;
 use announce_tests::defs::wire as defs;
 use template_quote::ToTokens;
 
@@ -24,7 +24,7 @@ const WIRE: &str = defs::Point! { (expr) [defs::Point!, defs::Length!, show!] so
 fn documented() -> String {
     const SRC: &str = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../announce-core/src/helper/mod.rs"
+        "/../announce-core/src/format/input.rs"
     ));
     let mut lines = SRC.lines().map(str::trim_start);
     lines
@@ -103,7 +103,7 @@ fn the_documented_wire_format_is_what_a_callback_gets() {
     assert_eq!(
         masked_chain(WIRE),
         documented,
-        "the docs of `announce::helper::Input` show another wire format than the chain gives"
+        "the docs of `announce::format::Input` show another wire format than the chain gives"
     );
 }
 
@@ -141,7 +141,7 @@ fn the_documented_example_parses_as_annotated() {
     assert_eq!(norm(&length.item), "pubstructLength(pubMeters);");
 
     // `Point`: a check, a `meta = ..` entry and the owned attribute names.
-    assert!(point.has_check("lib_check"));
+    assert!(point.find_meta("lib_check").is_some());
     assert_eq!(
         norm(point.find_meta("info").unwrap().to_token_stream()),
         "crate::info(1)"

@@ -29,12 +29,24 @@
 //
 // A line that starts with `#` is a comment. `glob-since 1.94` (once) is the first rustc
 // where the real derive-named traits can be glob re-exported.
+//
+// What a module holds for each record: the mock, `#[announce(mock = ..)]` on a trait
+// (announce hides it, and puts the trampoline under a hidden name,
+// `__announce_std_<Name>`); the documented name of the trampoline, `pub use
+// __announce_std_<Name> as <Name>` with `#[doc(inline)]`, which carries the docs and shows
+// as a macro; and the item of the type namespace: the real trait re-exported, or, for a
+// derive-named trait before `glob-since`, the fallback subtrait.
 
 use std::env;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
+
+// rustdoc shows "Available on crate feature `std` only" next to an item with it (docs.rs
+// builds with `--cfg docsrs`). It goes next to each `#[cfg(feature = "std")]` of an item
+// that the docs show.
+const DOC_CFG_STD: &str = "#[cfg_attr(docsrs, doc(cfg(feature = \"std\")))]\n";
 
 struct Item {
     since: u32,
@@ -202,6 +214,7 @@ pub fn generate(data: &str, minor: u32) -> String {
         );
         if std_only {
             out.push_str("#[cfg(feature = \"std\")]\n");
+            out.push_str(DOC_CFG_STD);
         }
         let _ = writeln!(out, "pub mod {} {{", module);
         out.push_str("    #[allow(unused_imports)]\n    use announce::announce;\n");
@@ -212,32 +225,18 @@ pub fn generate(data: &str, minor: u32) -> String {
             } else {
                 ""
             };
+            // The same, for the items that rustdoc shows.
+            let doc_cfg = if r.std && !std_only { DOC_CFG_STD } else { "" };
+            // The trampoline gets a hidden name; the public name is the plain `use` below,
+            // which carries the docs (the mock item itself is hidden by announce).
+            let tramp = format!("__announce_std_{}", r.name);
             out.push('\n');
             out.push_str(cfg);
             let _ = writeln!(
                 out,
-                "/// announce mock of [`{}`]: invoke `{}!` to receive its definition.",
-                r.path, r.name
+                "#[announce(mock = {}, macro_name = {})]",
+                r.path, tramp
             );
-            out.push_str("///\n");
-            if r.derive {
-                let _ = writeln!(
-                    out,
-                    "/// The real trait is available under the same path in the type namespace\n\
-                     /// (from rustc 1.{}, through a glob re-export, since the macro namespace holds this\n\
-                     /// trampoline).",
-                    glob_since
-                );
-            } else {
-                out.push_str("/// The real trait is re-exported under the same path.\n");
-                if !r.notes.is_empty() {
-                    out.push_str("///\n");
-                    for note in &r.notes {
-                        let _ = writeln!(out, "/// {}", note);
-                    }
-                }
-            }
-            let _ = writeln!(out, "#[announce(mock = {})]", r.path);
             let _ = writeln!(
                 out,
                 "pub {}trait {}{}{} {{",
@@ -254,8 +253,54 @@ pub fn generate(data: &str, minor: u32) -> String {
                 }
             }
             out.push_str("}\n");
+            out.push_str(cfg);
+            out.push_str(doc_cfg);
+            let _ = writeln!(
+                out,
+                "/// announce mock of [`{}`]: invoke `{}!` to receive its definition.",
+                r.path, r.name
+            );
+            out.push_str("///\n");
+            if !r.derive {
+                let _ = writeln!(
+                    out,
+                    "/// In the type namespace, `{}` is the real trait [`{}`], re-exported.",
+                    r.name, r.path
+                );
+            } else if minor >= glob_since {
+                let _ = writeln!(
+                    out,
+                    "/// In the type namespace, `{n}` is the real trait [`{p}`] (a glob re-export,\n\
+                     /// since this macro takes the name in the macro namespace).\n\
+                     /// `#[derive(announce_std::{m}::{n})]` does not work: write `#[derive({n})]`.",
+                    n = r.name,
+                    p = r.path,
+                    m = r.module
+                );
+            } else {
+                let _ = writeln!(
+                    out,
+                    "/// In the type namespace, `{n}` is a blanket subtrait of [`{p}`] (rustc < 1.{g}):\n\
+                     /// use it in bounds, and implement [`{p}`] itself.",
+                    n = r.name,
+                    p = r.path,
+                    g = glob_since
+                );
+            }
+            if !r.notes.is_empty() {
+                out.push_str("///\n");
+                for note in &r.notes {
+                    let _ = writeln!(out, "/// {}", note);
+                }
+            }
+            let _ = writeln!(
+                out,
+                "#[doc(inline)]\npub use self::{} as {};",
+                tramp, r.name
+            );
             if !r.derive {
                 out.push_str(cfg);
+                out.push_str(doc_cfg);
                 let _ = writeln!(out, "#[doc(no_inline)]\npub use {};", r.path);
             } else if minor < glob_since {
                 // The glob re-export of the real trait does not work yet: a blanket subtrait
@@ -266,6 +311,7 @@ pub fn generate(data: &str, minor: u32) -> String {
                 };
                 out.push('\n');
                 out.push_str(cfg);
+                out.push_str(doc_cfg);
                 let _ = writeln!(
                     out,
                     "/// Fallback for rustc < 1.{}: a blanket subtrait of [`{}`], usable in bounds.\n\
@@ -290,14 +336,23 @@ pub fn generate(data: &str, minor: u32) -> String {
                 "    // breaks the trampoline's resolution, so it is only emitted from 1.{} on.",
                 glob_since
             );
-            out.push_str("    #[doc(hidden)]\n    pub mod __real {\n");
+            out.push_str("    // `__real` is private, and its uses are `no_inline`, so that rustdoc lists the\n");
+            out.push_str("    // real traits as re-exports (it lists nothing for a glob of a hidden module, or\n");
+            out.push_str("    // for a `no_inline` glob).\n");
+            out.push_str("    mod __real {\n");
             for r in derived {
                 if r.std && !std_only {
                     out.push_str("        #[cfg(feature = \"std\")]\n");
+                    out.push_str("        ");
+                    out.push_str(DOC_CFG_STD);
                 }
-                let _ = writeln!(out, "        pub use {};", r.path);
+                let _ = writeln!(
+                    out,
+                    "        #[doc(no_inline)]\n        pub use {};",
+                    r.path
+                );
             }
-            out.push_str("    }\n    #[doc(no_inline)]\n    pub use self::__real::*;\n");
+            out.push_str("    }\n    pub use self::__real::*;\n");
         }
         out.push_str("}\n\n");
     }

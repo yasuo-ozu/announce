@@ -5,8 +5,8 @@ use subcrate::subcrate;
 
 #[subcrate(
     ::announce,
-    should_error = "`u8` cannot be named outside its module",
-    should_spanned = "u8",
+    should_error = "add `repeater = ..` to the `#[announce]`, or write these types with absolute paths: `u8`",
+    should_spanned = "NoPrim",
     should_error = "expected boolean literal",
     should_spanned = "yes",
     should_error = "aborting due to 2 previous errors\n"
@@ -85,7 +85,7 @@ pub mod item_syntax {
     }
 
     items! {
-        #[announce::announce(crate = ::announce)]
+        #[announce::announce(announce = ::announce)]
         pub trait T {
             fn f(&self) -> ;
         }
@@ -94,9 +94,9 @@ pub mod item_syntax {
 
 #[subcrate(
     ::announce,
-    should_error = "`export_name` was removed",
+    should_error = "unknown announce option",
     should_spanned = "export_name",
-    should_error = "`marker` was removed",
+    should_error = "unknown announce option",
     should_spanned = "marker",
     should_error = "aborting due to 2 previous errors\n"
 )]
@@ -108,6 +108,81 @@ pub mod removed_options {
     pub struct B;
 }
 
+// `crate = ..` is the old name of `announce = ..`: an error at the key that says so, not "unknown
+// announce option".
+#[subcrate(
+    ::announce,
+    should_error = "announce: `crate = ..` is renamed: write `announce = ..`",
+    should_spanned = "crate",
+    should_error = "aborting due to 1 previous error\n"
+)]
+pub mod crate_option_renamed {
+    #[announce::announce(crate = ::announce)]
+    pub struct S;
+}
+
+// The path to `announce` is `::announce` unless `announce = ..` says otherwise: `Cargo.toml` is not
+// read, so a crate that reaches `announce` under another name (a renamed dependency, here a library
+// that re-exports it) must write the path. Without it the generated code names a crate that is not
+// there. The cases that work, with the option, are those of `tests/renamed`.
+#[subcrate(
+    announce_test_machinery_lib = machinery_lib,
+    should_error = "cannot find `announce` in the list of imported crates",
+    should_spanned = "#[announce_test_machinery_lib::announce::announce]",
+    should_error = "aborting due to 2 previous errors\n"
+)]
+pub mod announce_under_another_name {
+    #[announce_test_machinery_lib::announce::announce]
+    pub struct S;
+}
+
+// An option given twice in one attribute is an error at the second key. The last value used to win
+// silently: `emit_item = false, emit_item = true` emitted the item.
+#[subcrate(
+    ::announce,
+    should_error = "announce: `macro_name` is given twice",
+    should_spanned = "macro_name",
+    should_error = "announce: `emit_item` is given twice",
+    should_spanned = "emit_item",
+    should_error = "aborting due to 2 previous errors\n"
+)]
+pub mod key_given_twice {
+    #[announce::announce(macro_name = A, macro_name = B)]
+    pub struct S;
+
+    #[announce::announce(emit_item = false, emit_item = true)]
+    pub struct T;
+}
+
+// A `meta` entry (or a check) with the bare name of an element that announce writes in META
+// (`mock`, `type_leak`, `attrs`) is an error at the name: the readers of META would take it for
+// announce's own. A path (`my_lib::mock`) is the definer's own and is fine.
+#[subcrate(
+    ::announce,
+    should_error = "announce: `mock` is the name of an element that announce writes in META; use a path, such as `my_lib::mock`",
+    should_spanned = "mock",
+    should_error = "announce: `type_leak` is the name of an element that announce writes in META; use a path, such as `my_lib::type_leak`",
+    should_spanned = "type_leak",
+    should_error = "announce: `attrs` is the name of an element that announce writes in META; use a path, such as `my_lib::attrs`",
+    should_spanned = "attrs",
+    should_error = "aborting due to 3 previous errors\n"
+)]
+pub mod reserved_meta_names {
+    #[announce::announce(meta = mock(my_lib::Thing))]
+    pub struct A;
+
+    #[announce::announce(meta = type_leak(v1))]
+    pub struct B;
+
+    #[announce::announce(meta = attrs(must_use))]
+    #[must_use]
+    pub struct C;
+
+    // A path is fine.
+    #[announce::announce(meta = my_lib::mock(x), meta = my_lib::attrs)]
+    pub struct D;
+}
+
 // Errors of `announce::machinery` come back as `compile_error!` tokens.
 #[subcrate(
     announce_test_machinery_lib = machinery_lib,
@@ -115,7 +190,14 @@ pub mod removed_options {
     should_spanned = "macro_nam",
     should_error = "expected `struct`",
     should_spanned = "fn",
-    should_error = "aborting due to 2 previous errors\n"
+    // The errors of type-leak and the relative types are errors at the definition through the
+    // machinery too: in type-leak's own words at the user's tokens, and in announce's, at the
+    // name of the user's item.
+    should_error = "use absolute path: 'Base'",
+    should_spanned = "Base",
+    should_error = "add `repeater = ..` to the `#[announce]`, or write these types with absolute paths: `Local`",
+    should_spanned = "Bounded",
+    should_error = "aborting due to 4 previous errors\n"
 )]
 pub mod machinery_errors {
     use announce_test_machinery_lib::tracked;
@@ -127,40 +209,94 @@ pub mod machinery_errors {
 
     #[tracked]
     fn not_an_item() {}
+
+    pub trait Base {}
+    pub struct Local;
+
+    #[tracked(announce = ::announce_test_machinery_lib::announce)]
+    pub struct Bounded<T: Base> {
+        pub t: T,
+        pub l: Local,
+    }
 }
 
-// `define_repeater!` takes a visibility and a name.
+// `define_repeater!` takes the path of a module of the crate.
 #[subcrate(
     ::announce,
-    should_error = "expected `define_repeater!(<visibility> <Name>)`",
+    should_error = "expected `define_repeater!(<path>)`",
+    should_error = "the old form `define_repeater!(pub Repeater)` is gone",
+    should_error = "the path of the Repeater module starts with `crate` or `$crate`: `Repeater`",
+    should_error = "the path of the Repeater module ends with the name of the module: `crate`",
     should_spanned = "::announce::define_repeater!()",
-    should_spanned = "::announce::define_repeater!(pub)",
+    should_spanned = "pub",
     should_spanned = "extra",
-    should_spanned = "1",
-    should_error = "aborting due to 4 previous errors\n"
+    should_spanned = "Repeater",
+    should_spanned = "crate",
+    should_spanned = "<",
+    should_error = "aborting due to 6 previous errors\n"
 )]
 pub mod define_repeater_misuse {
+    // Nothing, and the form of before the repeater was a module: a visibility and a name.
     ::announce::define_repeater!();
-    ::announce::define_repeater!(pub);
-    ::announce::define_repeater!(pub Repeater extra);
-    ::announce::define_repeater!(pub 1);
+    ::announce::define_repeater!(pub Repeater);
+    // A path and more; a name that is no path of this crate and no module name (type-leak's
+    // errors at the path); arguments.
+    ::announce::define_repeater!(crate::__repeater extra);
+    ::announce::define_repeater!(Repeater);
+    ::announce::define_repeater!(crate);
+    ::announce::define_repeater!(crate::__repeater<u8>);
+}
+
+// The path is the module where the macro is called: the macro `NAME_proj!` of the module reaches
+// the traits by that path, and a copy in another crate calls it. A path to nothing is an error at
+// the path (the first name that is missing), and not in a copy, far from here.
+#[subcrate(
+    ::announce,
+    should_error = "E0433",
+    should_spanned = "detail",
+    should_error = "aborting due to 1 previous error\n"
+)]
+pub mod define_repeater_path_to_nothing {
+    // The module is `crate::other::__repeater`, and `crate::detail` is not there.
+    pub mod other {
+        ::announce::define_repeater!(crate::detail::__repeater);
+    }
+}
+
+// The path of another repeater module is a mismatch of types, at the last name of the path. (The
+// second module has the macro of the first as well, so rustc says that, too.)
+#[subcrate(
+    ::announce,
+    should_error = "mismatched types",
+    should_error = "`__repeater_proj` is defined multiple times",
+    should_spanned = "__repeater",
+    should_error = "aborting due to 2 previous errors\n"
+)]
+pub mod define_repeater_path_of_another {
+    pub mod first {
+        ::announce::define_repeater!(crate::first::__repeater);
+    }
+
+    pub mod second {
+        ::announce::define_repeater!(crate::first::__repeater);
+    }
 }
 
 #[subcrate(
     ::announce,
     should_error = "`repeater` is not supported on type aliases",
     should_error = "`repeater` is supported on struct, enum, union and trait items",
-    should_spanned = "crate::Repeater",
+    should_spanned = "crate::__repeater",
     should_error = "aborting due to 2 previous errors\n"
 )]
 pub mod repeater_unsupported {
-    ::announce::define_repeater!(pub Repeater);
+    ::announce::define_repeater!(crate::__repeater);
 
     // `repeater` works on a struct, enum, union and trait only.
-    #[announce::announce(repeater = crate::Repeater)]
+    #[announce::announce(repeater = crate::__repeater)]
     pub type Alias = ::core::option::Option<u8>;
 
-    #[announce::announce(repeater = crate::Repeater)]
+    #[announce::announce(repeater = crate::__repeater)]
     pub mod m {
         pub struct S;
     }
@@ -168,15 +304,15 @@ pub mod repeater_unsupported {
 
 #[subcrate(
     ::announce,
-    should_error = "`repeater` must be a trait of this crate",
-    should_spanned = "Repeater",
+    should_error = "`repeater` must be a module of this crate defined by define_repeater!",
+    should_spanned = "__repeater",
     should_error = "aborting due to 1 previous error\n"
 )]
 pub mod type_leak_misuse {
-    ::announce::define_repeater!(pub Repeater);
+    ::announce::define_repeater!(crate::__repeater);
 
     // Relative repeater paths would resolve at the caller.
-    #[announce::announce(repeater = Repeater)]
+    #[announce::announce(repeater = __repeater)]
     pub struct S;
 }
 

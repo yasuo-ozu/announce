@@ -1,160 +1,163 @@
-//! UI tests of items announced with `strict = false`: `same_context!` and callbacks that
-//! use such an item outside its module.
+//! UI tests of `Entry::same_context_check`: an item with a `repeater` whose table has errors of
+//! type-leak (a relative trait path in a bound, a relative value path in a discriminant) is
+//! visited by a callback with `TypeLeak::resolve` (the entries through the repeater, the parts of
+//! the errors as written), and the call must be in the module of the item. The callbacks are
+//! `context_check!` and `context_copy!` of `announce_test_derive`.
 
 use subcrate::subcrate;
 
-// `announce::same_context!` in a call requires that the call is in the module of the item. Each
-// cause of an item announced with `strict = false` is an error at its tokens in the definition,
-// with the call in the note; an item without a record passes anywhere.
+// The check in a call requires that the call is in the module of the item. Each error of
+// type-leak in the table of the item is an error at its tokens in the definition, with the call
+// in the note; an item without errors passes anywhere. The calls in the module (also through a
+// macro written there, and in a function body) compile, and the callback copies the item as
+// written. A submodule is outside, also one with `use super::*`.
 #[subcrate(
     ::announce,
     announce_test_derive = derive,
     announce_test_ui_lib = ui_lib,
     should_error = "`const` items in this context need a name",
-    should_error = "use absolute path: 'UiLocal'",
+    should_error = "use absolute path: 'UiBase'",
+    should_error = "relative path: resolves only in the module of `Item`",
+    // A submodule with `use super::*`: with a trait of its own in the place of `UiBase`, and
+    // without; and in a function body of it.
+    should_error = "the trait `with_the_names::_::announce_check::InModuleOf_Item` is not implemented",
+    should_error = "`Item` is used outside its module",
+    should_error = "the trait `with_the_names_only::_::announce_check::InModuleOf_Item` is not implemented",
+    should_error = "the trait `with_the_names_only::in_fn::_::announce_check::InModuleOf_Item` is not implemented",
+    // A submodule without the names.
     should_error = "the trait `without_the_names::_::announce_check::InModuleOf_Item` is not implemented",
     should_error = "`super::Item` is used outside its module `super`",
     should_error = "the trait `without_the_names::in_fn::_::announce_check::InModuleOf_Item` is not implemented",
+    // The parent module, with an error for the discriminant too.
     should_error = "`m::Item` is used outside its module `m`",
-    should_error = "use absolute path: 'UiOther'",
-    should_error = "`m::Second` is used outside its module `m`",
+    should_error = "use absolute path: 'ONE'",
+    should_error = "`m::Choice` is used outside its module `m`",
+    // A sibling module, and a function body of another module.
     should_error = "the trait `sibling::_::announce_check::InModuleOf_Item` is not implemented",
     should_error = "`super::m::Item` is used outside its module `super::m`",
-    should_error = "`crate::m::Item` is used outside its module `crate::m`",
-    should_error = "`merged::A` is used outside its module `merged`",
-    should_error = "`merged::F` is used outside its module `merged`",
-    should_error = "`merged::G` is used outside its module `merged`",
+    should_error = "the trait `elsewhere::in_fn::_::announce_check::InModuleOf_Item` is not implemented",
+    // Another crate.
     should_error = "`announce_test_ui_lib::m::Holder` is used outside its module `announce_test_ui_lib::m`",
     should_error = "the trait `sibling_fn::in_fn::_::announce_check::InModuleOf_Item` is not implemented",
-    should_error = "`announce_test_ui_lib::m::Pair` is used outside its module `announce_test_ui_lib::m`",
     should_error = "the trait `in_expr::_::announce_check::InModuleOf_Item` is not implemented",
     should_error = "`shadowed::Item` is used outside its module `shadowed`",
-    // `check_holder!` calls `$crate::m::Holder!`: a subcrate is built without `CARGO_CRATE_NAME`,
-    // so the texts name the path without the crate.
+    // `check_holder!` calls `$crate::m::Holder!`: a proc macro cannot tell which crate `$crate`
+    // is, so the texts name the path without it.
     should_error = "`m::Holder` is used outside its module `m`",
-    should_spanned = "Item",
-    should_spanned = "UiLocal",
-    should_spanned = "UiOther",
-    should_spanned = "Second",
-    should_spanned = "through_the_check!()",
-    should_spanned = "A",
-    should_spanned = "F",
-    should_spanned = "G",
-    should_spanned = "Holder",
+    should_spanned = "UiBase",
+    should_spanned = "ONE",
     should_spanned = "announce_test_ui_lib::check_holder!()",
-    should_spanned = "Pair",
-    should_error = "aborting due to 19 previous errors\n",
+    should_error = "aborting due to 18 previous errors\n",
 )]
 pub mod same_context {
+    // The copies of `context_copy!` reach the macro of the repeater by an absolute path.
+    #![allow(macro_expanded_macro_exports_accessed_by_absolute_paths)]
+
+    ::announce::define_repeater!(crate::__repeater);
+
     #[macro_use]
     mod m {
         pub struct UiLocal;
-        pub struct UiOther;
+        pub trait UiBase {}
 
-        #[announce::announce(strict = false)]
-        pub struct Item {
+        const ONE: isize = 1;
+
+        #[announce::announce(repeater = crate::__repeater)]
+        pub struct Item<T: UiBase> {
+            pub t: T,
             pub a: UiLocal,
         }
 
-        #[announce::announce(strict = false)]
-        pub struct Second {
-            pub a: UiOther,
+        #[announce::announce(repeater = crate::__repeater)]
+        pub enum Choice {
+            A = ONE,
         }
 
-        #[announce::announce(strict = false)]
-        pub struct Plain(pub u8);
+        // Nothing to check: it passes anywhere.
+        #[announce::announce(repeater = crate::__repeater)]
+        pub struct Plain(pub UiLocal);
 
         macro_rules! through_the_check {
             () => {
-                crate::m::Item! { [crate::m::Item!, announce::same_context!] }
+                crate::m::Item! { [crate::m::Item!, announce_test_derive::context_check!] }
             };
         }
 
-        // Fine: the module (also through a macro written here), a function body, and a submodule that
-        // brings the names in scope.
-        Item! { [Item!, announce::same_context!] }
+        // Fine: the module (also through a macro written here) and a function body. The callback
+        // copies the item as written.
+        Item! { [Item!, announce_test_derive::context_copy!] InModule }
         through_the_check!();
         pub fn in_fn() {
-            Second! { [Second!, announce::same_context!] }
+            Item! { [Item!, announce_test_derive::context_copy!] InFn }
         }
+
+        // A submodule that has the names with `use super::*` is outside. This one has a trait of
+        // its own with the name that the bound of the item uses: the copy would bind it, and
+        // the check is what tells.
         pub mod with_the_names {
             use super::*;
 
-            Item! { [Item!, announce::same_context!] }
+            pub trait UiBase {}
+
+            Item! { [Item!, announce_test_derive::context_copy!] InChild }
+        }
+
+        // And one that only has the names, in an item and in a function body.
+        pub mod with_the_names_only {
+            use super::*;
+
+            Item! { [Item!, announce_test_derive::context_check!] }
 
             pub fn in_fn() {
-                Item! { [Item!, announce::same_context!] }
+                Item! { [Item!, announce_test_derive::context_check!] }
             }
         }
 
-        // A submodule that does not: in an item and in a function body.
+        // A submodule that does not have the names: in an item and in a function body.
         mod without_the_names {
-            super::Item! { [super::Item!, announce::same_context!] }
+            super::Item! { [super::Item!, announce_test_derive::context_check!] }
 
             pub fn in_fn() {
-                super::Item! { [super::Item!, announce::same_context!] }
+                super::Item! { [super::Item!, announce_test_derive::context_check!] }
             }
         }
 
-        // The check is an item, which cannot stand among the associated items of an `impl` or a trait
-        // (the check goes beside the impl, `defs::recorded` in src/lib.rs).
+        // The check is an item, which cannot stand among the associated items of an `impl` or a
+        // trait (the check goes beside the impl, `defs::same_context` in tests/src/lib.rs).
         pub struct S;
 
         impl S {
-            Item! { [Item!, announce::same_context!] }
+            Item! { [Item!, announce_test_derive::context_check!] }
         }
 
         pub trait T {
-            Item! { [Item!, announce::same_context!] }
+            Item! { [Item!, announce_test_derive::context_check!] }
         }
     }
 
-    // From the parent module, in the middle of a chain: an error for each item with a record, none
-    // for `Plain`.
-    m::Item! { [m::Item!, m::Second!, m::Plain!, announce::same_context!, announce_test_derive::leak_failures!] ROWS }
+    // From the parent module, in the middle of a chain: an error for each item with errors in
+    // its table, none for `Plain`.
+    m::Item! { [m::Item!, m::Choice!, m::Plain!, announce_test_derive::context_check!] }
 
     // From a sibling module, also through the macro of `m`.
     mod sibling {
-        super::m::Item! { [super::m::Item!, announce::same_context!] }
+        super::m::Item! { [super::m::Item!, announce_test_derive::context_check!] }
 
         through_the_check!();
     }
 
-    // The announcements of one item are merged, and `strict = false` in any of them makes a record, in
-    // either order, with a derive between them and next to `strict = true`.
-    mod merged {
-        #[derive(Clone)]
-        pub struct UiLocal;
-
-        #[announce::announce(strict = false)]
-        #[announce::announce]
-        pub struct A {
-            pub a: UiLocal,
-        }
-
-        #[announce::announce(strict = false)]
-        #[derive(Clone)]
-        #[announce::announce(strict = true)]
-        pub struct F {
-            pub a: UiLocal,
-        }
-
-        #[announce::announce]
-        #[derive(Clone)]
-        #[announce::announce(strict = false)]
-        pub struct G {
-            pub a: UiLocal,
+    // A function body of another module: the module of the body is that module.
+    mod elsewhere {
+        pub fn in_fn() {
+            super::m::Item! { [super::m::Item!, announce_test_derive::context_check!] }
         }
     }
 
-    merged::A! { [merged::A!, merged::F!, merged::G!, announce::same_context!] }
-
-    // An item of another crate (`ui_lib`), also through its `$crate` macro: the error is at the type
-    // in the source of that crate (a note here: a subcrate has no source file to show), and the
-    // texts name the crate as the caller wrote it; through `$crate`, without it. `Plain` has no
-    // record.
-    announce_test_ui_lib::m::Holder! { [announce_test_ui_lib::m::Holder!, announce::same_context!] }
-    announce_test_ui_lib::m::Plain! { [announce_test_ui_lib::m::Plain!, announce::same_context!] }
+    // An item of another crate (`ui_lib`), also through its `$crate` macro: the error is at the
+    // bound in the source of that crate (a note here: a subcrate has no source file to show).
+    // `Plain` has no error.
+    announce_test_ui_lib::m::Holder! { [announce_test_ui_lib::m::Holder!, announce_test_derive::context_check!] }
+    announce_test_ui_lib::m::Plain! { [announce_test_ui_lib::m::Plain!, announce_test_derive::context_check!] }
     announce_test_ui_lib::check_holder!();
 
     // The forwarding macro of `m` in a function body outside the module, and from the parent module.
@@ -166,228 +169,75 @@ pub mod same_context {
 
     through_the_check!();
 
-    // An item of another crate with two causes and a callback after the check, and one with a relative
-    // trait path, which is an error of type-leak, not a cause: the check passes.
-    announce_test_ui_lib::m::Pair! { [announce_test_ui_lib::m::Pair!, announce::same_context!, announce_test_derive::leak_failures!] PAIR_ROWS }
-    announce_test_ui_lib::m::Sub! { [announce_test_ui_lib::m::Sub!, announce::same_context!] }
-
-    // In expression position (`(expr)`) the check is a block in front of the callback's value, and
-    // fails at the cause as well; the passing case is `defs::recorded` in src/lib.rs.
-    macro_rules! expr_cb {
-        ($($t:tt)*) => {
-            0
-        };
+    // In expression position (`(expr)`) the check is a block in front of the callback's value,
+    // and fails at the cause as well; the passing case is `defs::same_context` in tests/src/lib.rs.
+    fn in_expr() -> &'static str {
+        m::Item! { (expr) [m::Item!, announce_test_derive::context_text!] }
     }
 
-    fn in_expr() -> u8 {
-        m::Item! { (expr) [m::Item!, announce::same_context!, expr_cb!] }
-    }
-
-    // A module with an item named `diagnostic`: the attributes of the check do not see it. The call in
-    // the module passes, also from a submodule that imports it, and the one outside fails like any
-    // other.
+    // A module with an item named `diagnostic`: the attributes of the check do not see it. The
+    // call in the module passes, and the one outside fails like any other.
     mod shadowed {
-        pub struct UiLocal;
+        pub trait UiBase {}
         pub mod diagnostic {}
 
-        #[announce::announce(strict = false)]
-        pub struct Item {
-            pub a: UiLocal,
-        }
+        #[announce::announce(repeater = crate::__repeater)]
+        pub struct Item<T: UiBase>(pub T);
 
-        Item! { [Item!, announce::same_context!] }
-
-        mod with_the_names {
-            use super::*;
-
-            Item! { [Item!, announce::same_context!] }
-        }
+        Item! { [Item!, announce_test_derive::context_check!] }
     }
 
-    shadowed::Item! { [shadowed::Item!, announce::same_context!] }
+    shadowed::Item! { [shadowed::Item!, announce_test_derive::context_check!] }
 }
 
-// One error for each cause that `announce::same_context!` finds in a call outside the module, at
-// the whole type or path in the definition, with the way to fix it. The causes are announce's:
-// the relative types, and the types that have no impl. The errors of type-leak (a trait path, a
-// value path, `'_`) are no cause: the items that have only those pass the check (`InBound`,
-// `InWhere`, `InMethod`, `Elided`, `Lifetimes` and `Scoped` are in the calls, and give no error).
+// One error for each distinct error of type-leak in the tables of a call, at its tokens in the
+// definition (all of them underlined), worded like the errors of type-leak. The same error in
+// several places is one (`UiBase` in the supertrait and in a method's bound, or in two bounds). An
+// item whose table has no error, only a relative type that the repeater carries, has none.
 #[subcrate(
     ::announce,
+    announce_test_derive = derive,
     should_error = "`m::Many` is used outside its module `m`",
+    should_error = "use absolute path: 'UiBase'",
     should_error = "use absolute path: 'LEN'",
-    should_error = "cannot be carried: '<Self as UiAssoc>::X'",
-    should_error = "`m::Objects` is used outside its module `m`",
-    should_error = "const parameter of a non-primitive type: 'UiIdx'",
-    should_error = "`m::ConstTy` is used outside its module `m`",
-    should_error = "use absolute path: 'Option<u8>'",
-    should_error = "`m::Alias` is used outside its module `m`",
-    should_error = "use absolute path: 'UiLocal'",
-    should_error = "`m::Item` is used outside its module `m`",
-    should_error = "use absolute path: 'UiOther'",
-    should_error = "use absolute path: 'UiUnique'",
-    should_error = "`m::Behind` is used outside its module `m`",
-    should_error = "use absolute path: 'UiRaw'",
-    should_error = "`m::Generic` is used outside its module `m`",
-    should_error = "use absolute path: 'UiTwice'",
+    should_error = "use absolute path: 'UiWrap<'_>'",
+    should_error = "`m::InPrelude` is used outside its module `m`",
+    should_error = "use absolute path: 'Clone'",
+    should_error = "`m::InWhere` is used outside its module `m`",
     should_error = "`m::Twice` is used outside its module `m`",
-    should_error = "`m2::InSignature` is used outside its module `m2`",
-    should_error = "cannot be carried: 'UiG<Self::A>'",
-    should_error = "`m2::SelfInside` is used outside its module `m2`",
-    should_error = "`m3::Shadow` is used outside its module `m3`",
-    should_error = "`m3::Encoded` is used outside its module `m3`",
-    should_error = "const parameter of a non-primitive type: 'crate::inner::UiIdx'",
-    should_spanned = "Many",
-    should_spanned = "[u8; LEN]",
-    should_spanned = "Objects",
-    should_spanned = "<Self as UiAssoc>::X",
-    should_spanned = "UiIdx",
-    should_spanned = "ConstTy",
-    should_spanned = "Option<u8>",
-    should_spanned = "Alias",
-    should_spanned = "UiLocal",
-    should_spanned = "Item",
-    should_spanned = "UiOther",
-    should_spanned = "&'static mut UiUnique",
-    should_spanned = "Behind",
-    should_spanned = "UiRaw",
-    should_spanned = "Generic",
-    should_spanned = "&'static UiTwice",
-    should_spanned = "Twice",
-    should_spanned = "InSignature",
-    should_spanned = "UiG<Self::A>",
-    should_spanned = "SelfInside",
-    should_spanned = "Shadow",
-    should_spanned = "Encoded",
-    should_spanned = "crate::inner::UiIdx",
-    should_error = "aborting due to 15 previous errors\n"
+    should_spanned = "UiBase",
+    should_spanned = "LEN",
+    should_spanned = "UiWrap<'_>",
+    should_spanned = "Clone",
+    // `Many` 3, `InPrelude` 1, `InWhere` 1 and `Twice` 1.
+    should_error = "aborting due to 6 previous errors\n"
 )]
-pub mod same_context_causes {
-    ::announce::define_repeater!(pub Repeater);
+pub mod same_context_errors {
+    ::announce::define_repeater!(crate::__repeater);
     pub mod inner {
+        pub trait UiBase {}
         pub struct UiLocal;
-        pub struct UiOther;
         pub struct UiWrap<'a>(pub &'a u8);
-        pub struct UiArr<const N: usize>(pub [u8; N]);
-        pub type UiIdx = usize;
     }
 
     mod m {
-        use super::inner::{UiArr, UiIdx, UiLocal, UiOther, UiWrap};
+        use super::inner::{UiBase, UiLocal, UiWrap};
 
-        pub trait UiBase {}
-        pub trait UiAssoc {
-            type X;
-        }
-        pub struct UiRaw(pub u8);
-        pub struct UiUnique(pub u8);
         const LEN: usize = 4;
 
-        // The relative type is the cause (an array length makes it relative). The trait path, the
-        // value path and `UiWrap<'_>` are errors of type-leak: no cause.
-        #[announce::announce(strict = false)]
+        // A trait path in the supertrait and in a bound, a value path in a default, and a relative
+        // type with an elided lifetime.
+        #[announce::announce(repeater = crate::__repeater)]
         pub trait Many: UiBase {
             const M: usize = LEN;
-            fn f(&self, a: UiWrap<'_>, c: [u8; LEN]);
+            fn f<T: UiBase>(&self, a: UiWrap<'_>, t: T);
         }
 
-        // A relative trait path in a bound of a parameter: no cause, the check passes.
-        #[announce::announce(strict = false)]
-        pub struct InBound<T: UiBase> {
-            pub t: T,
-        }
+        // A name of the prelude, which a caller may shadow.
+        #[announce::announce(repeater = crate::__repeater)]
+        pub struct InPrelude<T: Clone>(pub T);
 
-        // What a repeater cannot carry: the trait of a trait object under a reference, a qualified
-        // path, a prelude name with an elided lifetime, a const generic that is not primitive.
-        #[announce::announce(strict = false, repeater = crate::Repeater)]
-        pub trait Objects: UiAssoc {
-            fn f(&self, a: &dyn UiBase) -> <Self as UiAssoc>::X;
-        }
-
-        #[announce::announce(strict = false, repeater = crate::Repeater)]
-        pub trait Prelude {
-            fn f(&self, a: Vec<&'_ u8>);
-        }
-
-        #[announce::announce(strict = false, repeater = crate::Repeater)]
-        pub struct ConstTy<const N: UiIdx>(pub UiArr<N>);
-
-        #[announce::announce(strict = false)]
-        pub type Alias = Option<u8>;
-
-        // A type written in a tuple, an array and a field is one cause, at its first occurrence;
-        // a second type is another. A type behind a reference or a pointer is underlined whole.
-        #[announce::announce(strict = false)]
-        pub struct Item {
-            pub a: (UiLocal, u8),
-            pub b: [UiLocal; 2],
-            pub c: UiLocal,
-            pub d: UiOther,
-        }
-
-        #[announce::announce(strict = false)]
-        pub struct Behind {
-            pub a: *const UiRaw,
-            pub b: &'static mut UiUnique,
-        }
-
-        // The parameters of an item are not causes.
-        #[announce::announce(strict = false)]
-        pub struct Generic<T> {
-            pub a: (UiOther, T),
-            pub b: [UiOther; 2],
-            pub c: T,
-        }
-
-        // `&'static UiTwice` and `UiTwice` are one cause, at the first.
-        pub struct UiTwice(pub u8);
-
-        #[announce::announce(strict = false)]
-        pub struct Twice {
-            pub a: &'static UiTwice,
-            pub b: UiTwice,
-        }
-
-        // Fine inside the module.
-        Prelude! { [Prelude!, announce::same_context!] }
-    }
-
-    // No cause: type-leak's errors only.
-
-    m::Many! {
-        [
-            m::Many!,
-            m::InBound!,
-            m::Objects!,
-            m::Prelude!,
-            m::ConstTy!,
-            m::Alias!,
-            m::Item!,
-            m::Behind!,
-            m::Generic!,
-            m::Twice!,
-            announce::same_context!
-        ]
-    }
-
-    // More causes, in a second module and a second call, after the first: a relative type as an
-    // argument and as the return type, and a relative type that a repeater cannot carry. (A where
-    // clause, the bound of a method's parameter and an elided lifetime are errors of type-leak.)
-    pub mod inner2 {
-        pub struct UiG<T>(pub T);
-    }
-
-    mod m2 {
-        use super::inner::{UiLocal, UiOther, UiWrap};
-        use super::inner2::UiG;
-        use super::m::UiBase;
-
-        #[announce::announce(strict = false)]
-        pub trait InSignature {
-            fn f(&self, a: UiLocal) -> UiOther;
-        }
-
-        #[announce::announce(strict = false)]
+        #[announce::announce(repeater = crate::__repeater)]
         pub struct InWhere<T>
         where
             T: UiBase,
@@ -395,221 +245,47 @@ pub mod same_context_causes {
             pub t: T,
         }
 
-        #[announce::announce(strict = false)]
-        pub trait InMethod {
-            fn f<U: UiBase>(&self, u: U);
-        }
+        #[announce::announce(repeater = crate::__repeater)]
+        pub struct Twice<T: UiBase, U: UiBase>(pub T, pub U);
 
-        // A relative type with an elided lifetime, and `Self::A` inside a relative type.
-        #[announce::announce(strict = false, repeater = crate::Repeater)]
-        pub trait Elided {
-            fn f(&self, a: UiWrap<'_>);
-        }
+        // The relative type is carried by the repeater: no error, no check.
+        #[announce::announce(repeater = crate::__repeater)]
+        pub struct Carried(pub UiLocal);
 
-        #[announce::announce(strict = false, repeater = crate::Repeater)]
-        pub trait SelfInside {
-            type A;
-            fn g(&self) -> UiG<Self::A>;
-        }
+        // Fine inside the module.
+        Many! { [Many!, InPrelude!, InWhere!, Twice!, Carried!, announce_test_derive::context_check!] }
     }
 
-    m2::InSignature! {
-        [
-            m2::InSignature!,
-            m2::InWhere!,
-            m2::InMethod!,
-            m2::Elided!,
-            m2::SelfInside!,
-            announce::same_context!
-        ]
-    }
-
-    // A third call: every cause at its own place, with the others. `Shadow` has `UiLocal` as a
-    // parameter of one method and as the return type of another; a const generic that cannot be
-    // encoded is reported next to the trait path of `Encoded`, which is type-leak's. `Lifetimes` and
-    // `Scoped` have errors of type-leak only.
-    mod m3 {
-        use super::inner::{UiArr, UiLocal, UiWrap};
-        use super::m::UiBase;
-
-        const N: usize = 4;
-
-        #[announce::announce(strict = false, repeater = crate::Repeater)]
-        pub trait Lifetimes {
-            fn g<'a>(&self, a: UiWrap<'a>);
-            fn f<'a>(&self, a: UiWrap<'a>) -> &'a u8;
-        }
-
-        #[announce::announce(strict = false)]
-        pub trait Shadow: UiBase {
-            fn f<UiLocal>(&self, x: UiLocal);
-            fn g(&self) -> UiLocal;
-        }
-
-        #[announce::announce(strict = false, repeater = crate::Repeater)]
-        pub struct Encoded<T: UiBase, const N: crate::inner::UiIdx>(pub UiArr<N>, pub T);
-
-        #[announce::announce(strict = false, repeater = crate::Repeater)]
-        pub trait Scoped {
-            const M: usize = N;
-            fn f<const N: usize>(&self);
-        }
-    }
-
-    m3::Lifetimes! {
-        [
-            m3::Lifetimes!,
-            m3::Shadow!,
-            m3::Encoded!,
-            m3::Scoped!,
-            announce::same_context!
-        ]
-    }
+    m::Many! { [m::Many!, m::InPrelude!, m::Carried!, m::InWhere!, announce_test_derive::context_check!] }
+    m::Twice! { [m::Twice!, announce_test_derive::context_check!] }
 }
 
-// `Entry::item_resolved` (the callback `resolved_copy!`) uses an item announced with
-// `strict = false` as written, so a call in the module of the item is fine and any other is an
-// error: rustc's own at the names that do not resolve, and the check of the item at the cause.
+// The copy of `context_copy!` has the parts of the errors as written, so it fails to compile
+// outside the module as well: rustc's own error at the name that does not resolve there, and the
+// check at the same tokens in the definition. (For a trait path in a bound rustc shows its own
+// error only, as it does not go on to check the call.) The call in the module is fine.
 #[subcrate(
     ::announce,
     announce_test_derive = derive,
-    announce_test_ui_lib = ui_lib,
-    should_error = "cannot find type `UiLocal` in this scope",
-    should_error = "this error originates in the macro `m::Item`",
-    should_error = "this error originates in the macro `super::m::Item`",
-    should_error = "this error originates in the macro `announce_test_ui_lib::m::Holder`",
-    should_error = "use absolute path: 'UiLocal'",
-    should_error = "`m::Item` is used outside its module `m`",
-    should_error = "the trait `sibling::_::announce_check::InModuleOf_Item` is not implemented",
-    should_error = "`super::m::Item` is used outside its module `super::m`",
-    should_error = "`announce_test_ui_lib::m::Holder` is used outside its module `announce_test_ui_lib::m`",
-    // rustc suggests imports; the one from `ui_lib` is not suggested on stable.
-    should_spanned = "UiLocal",
-    should_spanned = "m::Item! { [m::Item!, announce_test_derive::resolved_copy!] FromParent }",
-    should_spanned = "super::m::Item! { [super::m::Item!, announce_test_derive::resolved_copy!] FromSibling }",
-    should_spanned = "announce_test_ui_lib::m::Holder! { [announce_test_ui_lib::m::Holder!, announce_test_derive::resolved_copy!] FromHere }",
-    should_spanned = "Item",
-    should_spanned = "Holder",
-    should_error = "aborting due to 6 previous errors\n",
+    should_error = "cannot find value `ONE` in this scope",
+    should_error = "use absolute path: 'ONE'",
+    should_error = "`m::Choice` is used outside its module `m`",
+    should_spanned = "ONE",
+    should_error = "aborting due to 2 previous errors"
 )]
-pub mod recorded_outside {
-    mod m {
-        pub struct UiLocal;
-
-        #[announce::announce(strict = false)]
-        pub struct Item {
-            pub a: UiLocal,
-        }
-
-        Item! { [Item!, announce_test_derive::resolved_copy!] InModule }
-        pub fn in_fn() {
-            Item! { [Item!, announce_test_derive::resolved_copy!] InFn }
-        }
-    }
-
-    // From the parent module, a sibling module and another crate.
-    m::Item! { [m::Item!, announce_test_derive::resolved_copy!] FromParent }
-
-    mod sibling {
-        super::m::Item! { [super::m::Item!, announce_test_derive::resolved_copy!] FromSibling }
-    }
-
-    announce_test_ui_lib::m::Holder! { [announce_test_ui_lib::m::Holder!, announce_test_derive::resolved_copy!] FromHere }
-    announce_test_ui_lib::m::Plain! { [announce_test_ui_lib::m::Plain!, announce_test_derive::resolved_copy!] PlainFromHere }
-}
-
-// A relative trait path in a bound is not recorded: it is an error of type-leak, in the table of the
-// item, and `Entry::item_resolved` reports it, in type-leak's words, at the call (the item is of
-// another crate, so its tokens have no place here).
-#[subcrate(
-    ::announce,
-    announce_test_derive = derive,
-    announce_test_ui_lib = ui_lib,
-    should_error = "use absolute path: 'UiBase'",
-    should_spanned = "m::Sub! { [m::Sub!, announce_test_derive::resolved_copy!] SubFromHere }",
-    should_error = "aborting due to 1 previous error\n",
-)]
-pub mod recorded_trait_path {
-    use announce_test_ui_lib::m;
-
-    m::Sub! { [m::Sub!, announce_test_derive::resolved_copy!] SubFromHere }
-}
-
-// A callback that needs a type table (`apply_leak!` reads `Entry::type_leak()?`) gets an error
-// for an item announced with `strict = false`, wherever it is called (a proc macro cannot tell):
-// a line for each cause, with the whole path of the trampoline of the call underlined, also for an
-// item of another crate and through its `$crate` macro. An item that has only errors of type-leak
-// has no record: the callback reports those, at their tokens.
-#[subcrate(
-    ::announce,
-    announce_test_derive = derive,
-    announce_test_ui_lib = ui_lib,
-    should_error = "this macro cannot use `announce_test_ui_lib::m::Holder`: `UiLocal` cannot be named outside its module",
-    should_error = "this macro cannot use `m::ConstTy`: `crate::inner::UiIdx` cannot be carried",
-    // The errors of type-leak are not recorded: the table has them, and the callback reports them
-    // in type-leak's words, at the tokens in the definition.
-    should_error = "use absolute path: 'UiWrap<'_>'",
-    should_error = "use absolute path: 'UiBase'",
-    should_error = "this macro cannot use `m::Pair`: `UiLocal` cannot be named outside its module",
-    should_error = "this macro cannot use `m::Pair`: `UiOther` cannot be named outside its module",
-    should_error = "this macro cannot use `Item`: `UiLocal` cannot be named outside its module",
-    // `apply_holder!` calls `$crate::m::Holder!`: a subcrate is built without `CARGO_CRATE_NAME`,
-    // so the text names the path without the crate.
-    should_error = "this macro cannot use `m::Holder`: `UiLocal` cannot be named outside its module",
-    should_spanned = "announce_test_ui_lib::m::Holder",
-    should_spanned = "announce_test_ui_lib::apply_holder!(announce_test_derive::apply_leak, FromTheLibrary)",
-    should_spanned = "UiWrap<'_>",
-    should_spanned = "m::ConstTy",
-    should_spanned = "UiBase",
-    should_spanned = "m::Pair",
-    should_spanned = "Item",
-    should_error = "aborting due to 8 previous errors\n",
-)]
-pub mod recorded_type_leak {
-    ::announce::define_repeater!(pub Repeater);
-    pub mod inner {
-        pub struct UiLocal;
-        pub struct UiOther;
-        pub trait UiBase {}
-        pub type UiIdx = usize;
-        pub struct UiArr<const N: usize>(pub [u8; N]);
-        pub struct UiWrap<'a>(pub &'a u8);
-    }
+pub mod same_context_then_callback {
+    ::announce::define_repeater!(crate::__repeater);
 
     mod m {
-        use super::inner::{UiArr, UiBase, UiLocal, UiOther, UiWrap};
+        const ONE: isize = 1;
 
-        #[announce::announce(strict = false)]
-        pub struct Item {
-            pub a: UiLocal,
+        #[announce::announce(repeater = crate::__repeater)]
+        pub enum Choice {
+            A = ONE,
         }
 
-        #[announce::announce(strict = false)]
-        pub struct Pair {
-            pub a: UiLocal,
-            pub b: UiOther,
-        }
-
-        #[announce::announce(strict = false)]
-        pub trait Sub: UiBase {}
-
-        // What a table cannot carry is not about scope.
-        #[announce::announce(strict = false, repeater = crate::Repeater)]
-        pub struct ConstTy<const N: crate::inner::UiIdx>(pub UiArr<N>);
-
-        #[announce::announce(strict = false, repeater = crate::Repeater)]
-        pub trait Elided {
-            fn f(&self, a: UiWrap<'_>);
-        }
-
-        // In the module of the item: the same error.
-        Item! { [Item!, announce_test_derive::apply_leak!] InModule }
+        Choice! { [Choice!, announce_test_derive::context_copy!] InModule }
     }
 
-    m::Pair! { [m::Pair!, announce_test_derive::apply_leak!] PairFromParent }
-    m::Sub! { [m::Sub!, announce_test_derive::apply_leak!] SubFromParent }
-    m::ConstTy! { [m::ConstTy!, announce_test_derive::apply_leak!] ConstFromParent }
-    m::Elided! { [m::Elided!, announce_test_derive::apply_leak!] ElidedFromParent }
-    announce_test_ui_lib::m::Holder! { [announce_test_ui_lib::m::Holder!, announce_test_derive::apply_leak!] FromAnotherCrate }
-    announce_test_ui_lib::apply_holder!(announce_test_derive::apply_leak, FromTheLibrary);
+    m::Choice! { [m::Choice!, announce_test_derive::context_copy!] FromParent }
 }

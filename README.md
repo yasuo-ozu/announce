@@ -23,7 +23,7 @@ item's name, and calling that macro passes the definition to a callback macro.
 pub trait Greet { fn hi(&self) -> &'static str; }
 
 macro_rules! show {
-    (@announce_format "1" [$($list:tt)*] $($key:ident)::+ ! => [$($meta:tt)*] { $($item:tt)* } $($rest:tt)*) => {
+    (@announce_format "2" [$($list:tt)*] $($key:ident)::+ ! => [$($meta:tt)*] { $($item:tt)* } $($rest:tt)*) => {
         const SHOWN: &str = stringify!($($item)*);
     };
 }
@@ -36,7 +36,7 @@ The callback receives the definition, and `REST` unchanged:
 
 ```text
 show! {
-    @announce_format "1"
+    @announce_format "2"
     [show!]
     path::to::Greet! => [META] { pub trait Greet { fn hi(&self) -> &'static str; } }
     REST
@@ -47,7 +47,7 @@ show! {
 callbacks need no dependency on announce.
 
 Every call that announce makes to the next macro of a chain starts with
-`@announce_format "1"`, the version of the wire format, before `[LIST]`. A macro of
+`@announce_format "2"`, the version of the wire format, before `[LIST]`. A macro of
 yours can match it to know that announce called it. A call you write by hand
 (`Greet! { [Greet!, show!] }`) needs no prefix:
 
@@ -57,7 +57,7 @@ pub trait Greet { fn hi(&self) -> &'static str; }
 
 macro_rules! who {
     // Called by announce.
-    (@announce_format "1" $($call:tt)*) => { const CALLER: &str = "announce"; };
+    (@announce_format "2" $($call:tt)*) => { const CALLER: &str = "announce"; };
     // Called by hand.
     ($($call:tt)*) => { const CALLER: &str = "hand"; };
 }
@@ -66,7 +66,7 @@ assert_eq!(CALLER, "announce");
 ```
 
 The prefix is part of the
-[wire format](https://docs.rs/announce/latest/announce/helper/struct.Input.html#the-wire-format).
+[wire format](https://docs.rs/announce/latest/announce/format/index.html).
 An item and a macro built with different, incompatible versions of announce stop with
 one error that names both versions.
 
@@ -89,9 +89,8 @@ path::Item! { [path::Item!, other::Def!, cb!] REST }
   [`#[announce(my_lib::check)]`](https://docs.rs/announce/latest/announce/attr.announce.html#checks-and-attributes-of-your-own).
 - Metadata for consumers: `#[announce(meta = my_lib::info(k = v))]`.
 - Types that are relative to the defining crate: [`repeater`](https://docs.rs/announce/latest/announce/attr.announce.html#type-context).
-  An item meant for its own module only is announced with `strict = false`, and a caller puts
-  [`announce::same_context!`](https://docs.rs/announce/latest/announce/macro.same_context.html)
-  in its chain to require that context.
+- For what no `repeater` can carry, a callback can require the call to be in the item's module:
+  [`Entry::same_context_check`](https://docs.rs/announce/latest/announce/format/struct.Entry.html#method.same_context_check).
 - Transformers chosen by the caller, such as
   [`signature_only!`](https://docs.rs/announce/latest/announce/macro.signature_only.html).
 - A derive or attribute may own the name: rename the trampoline with `macro_name`.
@@ -109,12 +108,18 @@ All options of `#[announce(..)]` are in the
 In `announce`:
 
 - `#[announce]` and the trait `Announce` define announced items.
-- [`announce::helper`](https://docs.rs/announce/latest/announce/helper/index.html)
-  writes callbacks and checks, starts chains and redirects derives.
+- [`announce::format`](https://docs.rs/announce/latest/announce/format/index.html)
+  describes the wire format, and has the types that parse it and the functions that write
+  callbacks, start chains and redirect derives.
+- [`announce::check`](https://docs.rs/announce/latest/announce/check/index.html)
+  writes checks, and
+  [`announce::transform`](https://docs.rs/announce/latest/announce/transform/index.html)
+  writes transformers.
 - [`announce::machinery`](https://docs.rs/announce/latest/announce/machinery/index.html)
   announces items that your own proc macro builds.
-- `helper`, `machinery` and `type_leak` need the feature `proc-macro-api`, on by default; a
-  `#![no_std]` crate that only defines items uses `default-features = false`.
+- `format`, `check`, `transform`, `machinery` and `type_leak` need the feature
+  `proc-macro-api`, on by default; a `#![no_std]` crate that only defines items uses
+  `default-features = false`.
 
 `announce-core` and `announce-macros` are internal; depend on `announce`.
 Minimum Rust version: 1.57.

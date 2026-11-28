@@ -1,4 +1,4 @@
-//! Definition-side checks written with `announce::helper::check`, in a crate of their own.
+//! Definition-side checks written with `announce::check::check`, in a crate of their own.
 //!
 //! - `macros`: a proc-macro crate with the checks and a callback;
 //! - `definer`: the defining crate; `#[announce(macros::check)]` runs the checks when `definer` is
@@ -13,7 +13,8 @@ use subcrate::subcrate;
 
 #[subcrate(proc_macro, ::announce, ::syn, ::proc_macro2, ::template_quote)]
 pub mod macros {
-    use announce::helper::{CheckCall, Cont, OwnedAttrs};
+    use announce::check::CheckCall;
+    use announce::format::{Cont, OwnedAttrs};
     use proc_macro::TokenStream;
     use template_quote::{quote, ToTokens};
 
@@ -21,7 +22,7 @@ pub mod macros {
     /// `no_tuple! { (ARGS), ITEM }`. It answers the attribute query all the same.
     #[proc_macro]
     pub fn no_tuple(input: TokenStream) -> TokenStream {
-        announce::helper::check(input.into(), &[], |ci| match &ci.item {
+        announce::check::check(input.into(), &[], |ci| match &ci.item {
             syn::Item::Struct(s) if matches!(s.fields, syn::Fields::Unnamed(_)) => {
                 let msg = format!("this macro does not support tuple structs ({})", ci.args);
                 Err(syn::Error::new_spanned(&s.fields, msg))
@@ -36,7 +37,7 @@ pub mod macros {
     /// order.
     #[proc_macro]
     pub fn record_attrs(input: TokenStream) -> TokenStream {
-        announce::helper::check(input.into(), &["my_lib"], |ci| {
+        announce::check::check(input.into(), &[syn::parse_quote!(my_lib)], |ci| {
             let name = match &ci.item {
                 syn::Item::Struct(s) => s.ident.to_string(),
                 syn::Item::Enum(s) => s.ident.to_string(),
@@ -73,17 +74,21 @@ pub mod macros {
     /// so a check that ran twice for one item would define the constant twice.
     #[proc_macro]
     pub fn tick(input: TokenStream) -> TokenStream {
-        announce::helper::check(input.into(), &["other", "tag"], |ci| {
-            let name = match &ci.item {
-                syn::Item::Struct(s) => s.ident.to_string(),
-                other => return Err(syn::Error::new_spanned(other, "tick: a struct only")),
-            };
-            let id = syn::Ident::new(
-                &format!("TICK_{}", name.to_uppercase()),
-                proc_macro2::Span::call_site(),
-            );
-            Ok(quote! { pub const #id: u8 = 0; })
-        })
+        announce::check::check(
+            input.into(),
+            &[syn::parse_quote!(other), syn::parse_quote!(tag)],
+            |ci| {
+                let name = match &ci.item {
+                    syn::Item::Struct(s) => s.ident.to_string(),
+                    other => return Err(syn::Error::new_spanned(other, "tick: a struct only")),
+                };
+                let id = syn::Ident::new(
+                    &format!("TICK_{}", name.to_uppercase()),
+                    proc_macro2::Span::call_site(),
+                );
+                Ok(quote! { pub const #id: u8 = 0; })
+            },
+        )
         .into()
     }
 
@@ -104,7 +109,8 @@ pub mod macros {
                         .to_compile_error()
                         .into();
                 }
-                q.answer(&OwnedAttrs::from_strs(&["probed"])).into()
+                q.answer(&OwnedAttrs::from_idents([syn::parse_quote!(probed)]))
+                    .into()
             }
             Ok(CheckCall::Run(_)) => TokenStream::new(),
             Err(e) => e.to_compile_error().into(),
@@ -115,7 +121,7 @@ pub mod macros {
     /// a row `(key, meta, item kind and ident)` for each entry, in visiting order.
     #[proc_macro]
     pub fn summary(input: TokenStream) -> TokenStream {
-        announce::helper::callback(input.into(), |input| {
+        announce::format::callback(input.into(), |input| {
             if let Some(fwd) = input.forward() {
                 return Ok(fwd);
             }
@@ -149,7 +155,7 @@ pub mod macros {
     /// `Entry::item_without_owned_attrs`.
     #[proc_macro]
     pub fn owned_report(input: TokenStream) -> TokenStream {
-        announce::helper::callback(input.into(), |input| {
+        announce::format::callback(input.into(), |input| {
             let name: syn::Ident = input.rest_as()?;
             let mut rows = Vec::new();
             for e in input.entries_in_order() {
@@ -243,7 +249,7 @@ pub mod definer {
 }
 
 macro_rules! capture {
-    ($(@announce_format "1")? [$($l:tt)*] $($t:tt)*) => {
+    ($(@announce_format "2")? [$($l:tt)*] $($t:tt)*) => {
         pub const OUT: &str = stringify!($($t)*);
     };
 }
