@@ -384,3 +384,21 @@ pub mod cfg_gone {
     // one of the four that does; trampoline.rs expands it).
     Present! { [announce_test_defs::gone::Present!, cb!] }
 }
+
+// An error in the options keeps the item: its uses compile, and the error is the only one.
+#[subcrate(
+    ::announce,
+    should_error = "unknown announce option",
+    should_spanned = "bogus",
+    should_error = "aborting due to 1 previous error\n"
+)]
+pub mod an_options_error_keeps_the_item {
+    #[announce::announce(bogus = 1)]
+    pub struct S {
+        pub a: u8,
+    }
+
+    pub fn a(s: S) -> u8 {
+        s.a
+    }
+}

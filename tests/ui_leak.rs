@@ -649,11 +649,8 @@ pub mod mock_self {
     should_spanned = "::core::marker::PhantomData",
     should_error = "add `repeater = ..` to the `#[announce]`, or write these types with absolute paths: `[u8; N]`",
     should_spanned = "RelLen",
-    // The message quotes the import as subcrate's copy spaces it (`inner :: Local`): the span
-    // pins it.
-    should_warn = "unused import: `inner",
-    should_spanned = "inner::Local",
-    should_error = "aborting due to 2 previous errors; 1 warning emitted\n"
+    // `NonLocal` is still emitted after the error in its options, so the import is used.
+    should_error = "aborting due to 2 previous errors\n"
 )]
 pub mod audit3_errors {
     pub mod inner {

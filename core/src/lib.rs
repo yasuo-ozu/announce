@@ -35,7 +35,7 @@ mod tokens;
 pub mod transform;
 
 use crate::format::OwnedAttrs;
-use proc_macro2::TokenStream;
+use proc_macro2::{TokenStream, TokenTree};
 use template_quote::{quote, ToTokens};
 
 pub use options::{Check, Layout, Options};
@@ -86,8 +86,34 @@ pub use transform::macro_entry::signature_only_macro;
 /// that could expand (documentation and `repr` cannot) is announced at once, with no runner
 /// and no sentinel. See [Several announcements on one
 /// item](https://docs.rs/announce/latest/announce/attr.announce.html#several-announcements-on-one-item).
+///
+/// On an error in the options, the item is emitted after the `compile_error!`, so that its uses
+/// compile and the error is the only one. With `mock = ..` or `emit_item = false` it is not, as
+/// then the item is never emitted. An item that `#[announce]` does not take is not emitted either.
 pub fn announce(attr: TokenStream, item: TokenStream) -> TokenStream {
-    try_announce(attr, item).unwrap_or_else(|e| e.to_compile_error())
+    let keep = !drops_item(&attr);
+    try_announce(attr, item.clone()).unwrap_or_else(|e| {
+        let mut out = e.to_compile_error();
+        // The options and the kind of the item are all that can fail: when the item is one that
+        // `#[announce]` takes, the error is one of the options.
+        if keep && scan::head(&item).is_ok() {
+            out.extend([item]);
+        }
+        out
+    })
+}
+
+/// Whether the options ask for an item that is not emitted: `mock = ..` or `emit_item = false`.
+/// The options may not parse, so the keys are looked for in the tokens.
+fn drops_item(attr: &TokenStream) -> bool {
+    let tts: Vec<TokenTree> = attr.clone().into_iter().collect();
+    tts.windows(3).any(|w| match w {
+        [TokenTree::Ident(key), TokenTree::Punct(eq), value] if eq.as_char() == '=' => {
+            key == "mock"
+                || (key == "emit_item" && matches!(value, TokenTree::Ident(v) if v == "false"))
+        }
+        _ => false,
+    })
 }
 
 /// [`announce()`] with the error returned as a [`syn::Error`].
@@ -249,6 +275,41 @@ fn module_probe_items() -> Vec<syn::Item> {
 mod tests {
     use super::*;
     use crate::test_util::{derive_input, finish_input, norm, ts, CHK};
+
+    #[test]
+    fn an_error_keeps_the_item_unless_it_is_not_emitted() {
+        let item = ts("pub struct S { pub a: u8 }");
+        let out = norm(&announce(ts("bogus = 1"), item.clone()));
+        assert!(
+            out.contains("compile_error") && out.ends_with("pubstructS{puba:u8}"),
+            "{}",
+            out
+        );
+        // The renamed option is an error too, and keeps the item.
+        let out = norm(&announce(ts("crate = ::a"), item.clone()));
+        assert!(
+            out.contains("isrenamed") && out.ends_with("pubstructS{puba:u8}"),
+            "{}",
+            out
+        );
+        for attr in ["mock = x::Y, bogus = 1", "bogus = 1, emit_item = false"] {
+            let out = norm(&announce(ts(attr), item.clone()));
+            assert!(
+                out.contains("compile_error") && !out.contains("pubstructS"),
+                "{}",
+                out
+            );
+        }
+        // `emit_item = true` emits it.
+        let out = norm(&announce(ts("emit_item = true, bogus = 1"), item));
+        assert!(out.ends_with("pubstructS{puba:u8}"), "{}", out);
+        // An item that `#[announce]` does not take is not emitted (`mod m;` would look for a file).
+        for item in ["fn f() {}", "mod m;"] {
+            let out = norm(&announce(ts(""), ts(item)));
+            assert!(out.starts_with("::core::compile_error!"), "{}", out);
+            assert!(out.ends_with("\"}"), "{}", out);
+        }
+    }
     use template_quote::ToTokens;
 
     #[test]

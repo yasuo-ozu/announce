@@ -28,6 +28,9 @@
 
 ### Changed
 
+- An error in the options of `#[announce]` keeps the item, so its uses compile and the error is
+  the only one, where 0.2.0 dropped the item and its uses failed too. With `mock = ..` or
+  `emit_item = false` the item is not emitted, as before.
 - announce requires announce-macros and announce-core of its own version exactly (`=0.3.0`),
   and so does announce-macros for announce-core. The code that announce-core writes calls
   hidden items of announce, which may change in any release, so a lock file can no longer
