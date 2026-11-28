@@ -47,9 +47,10 @@ use template_quote::{quote, ToTokens};
 /// ```
 ///
 /// `wire` is this text. The tokens are the ones received, in order. Only the
-/// layout is added by hand, and the random number of `id` (a different one for each
-/// build) is replaced by `ID`. The test compares this block with what the chain
-/// gives, so it cannot drift:
+/// layout is added by hand, and the numbers that come from the random `id` (a different one for
+/// each build) are replaced: the `id` by `ID`, the class of the trait in the type of the entry by
+/// `C`, and the `KEY` by `KEY`. The test compares this block with what the chain gives, so it
+/// cannot drift:
 ///
 /// <!-- wire-example -->
 /// ```text
@@ -57,8 +58,9 @@ use template_quote::{quote, ToTokens};
 /// (expr)
 /// [show!]
 /// defs::Length! => [
-///     type_leak(repeater = $crate::wire::__repeater, id = ID,
-///               context = 1, referrer = ["type-leak-format-17" 2 (Meters) declared<>; ()])
+///     type_leak(repeater = $crate::wire::__repeater, id = ID, context = 1,
+///               referrer = ["type-leak-format-17" 2 (Meters) declared<>; ()],
+///               types = [0 => <() as $crate::wire::__repeater::RepeaterC<(), KEY>>::Type])
 /// ] {
 ///     pub struct Length(pub Meters);
 /// }
@@ -92,7 +94,9 @@ use template_quote::{quote, ToTokens};
 /// - `Length`: `type_leak(..)` is the table of the `repeater` ([`Entry::type_leak`]).
 ///   The item still says `Meters`, which only the defining crate can resolve;
 ///   the table is what a callback uses to write the type from anywhere
-///   ([`Entry::item_resolved`]).
+///   ([`Entry::item_resolved`]). `types` has the type that the copy writes for each entry of
+///   `referrer` (the number `0` is its entry): the plain projection of the repeater module, with
+///   `()` as the host here, as `Meters` needs no `Self`.
 /// - `Point`: `announce_test_derive::lib_check` is the check, `$crate::info(1)` is
 ///   `meta = crate::info(1)` (`crate` became `$crate`, so that the path resolves where
 ///   the callback runs), and `attrs(my_lib)` lists the attribute names that the
@@ -827,7 +831,8 @@ mod tests {
             }
         ));
         let tl = TypeLeak::new(
-            type_leak::Projection::new(syn::parse_quote!(::my::__repeater), 7),
+            syn::parse_quote!(::my::__repeater),
+            7,
             context,
             leaker.into_referrer(),
         );
@@ -856,7 +861,7 @@ mod tests {
             fetch
         );
         let read = input.entries[0].type_leak().unwrap().unwrap();
-        assert_eq!(read.projection.id, 7);
+        assert_eq!(read.id, 7);
         assert_eq!(read.referrer, tl.referrer);
         let plain: Input = syn::parse_quote! { [me!] a::F! => [] { struct F; } };
         assert!(!plain.has_option("type_leak"));

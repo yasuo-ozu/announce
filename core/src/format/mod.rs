@@ -65,9 +65,10 @@
 //!   ([`Entry::find_meta`]).
 //! - `mock(path)`: the item stands in for the item at `path` ([`Entry::mock`]).
 //! - `attrs(a, b)`: the attribute names that checks own (read by [`Entry::owned_attrs`]).
-//! - `type_leak(repeater = .., id = .., context = .., referrer = [..])`: the type table of a
-//!   *repeater* ([`Entry::type_leak`]). A repeater is a module of the defining crate that carries
-//!   the types that do not resolve in other crates (the option `repeater = ..` of `#[announce]`).
+//! - `type_leak(repeater = .., id = .., context = .., referrer = [..], types = [..])`: the type
+//!   table of a *repeater* ([`Entry::type_leak`]). A repeater is a module of the defining crate
+//!   that carries the types that do not resolve in other crates (the option `repeater = ..` of
+//!   `#[announce]`), and `types` has the type that a copy writes for each of them.
 //!   The table also holds the errors of [type-leak](https://docs.rs/type-leak) that no repeater
 //!   can carry. It is there for every definition with a `repeater`, and for no other. Without a
 //!   `repeater` nothing is carried, and an error of type-leak is an error at the definition.
@@ -224,7 +225,7 @@ pub use derive_route::redirect;
 pub use entry::{Entry, Meta};
 pub use input::{Gather, Input};
 pub(crate) use owned::{OwnedAttrs, META_NAME};
-pub use typeleak::TypeLeak;
+pub use typeleak::{TableProjection, TypeLeak};
 
 use proc_macro2::{Ident, Span, TokenStream};
 use syn::parse::ParseStream;

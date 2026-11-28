@@ -531,10 +531,10 @@ fn verify(a: &Answer, want: &Want) -> Result<(), String> {
                             return Err(format!("entries {:?}, want {:?}", got, want));
                         }
                     }
-                    if a.marker && a.marker_id != Some(t.projection.id) {
+                    if a.marker && a.marker_id != Some(t.id) {
                         return Err(format!(
                             "the marker is for {:?}, the META has id {}",
-                            a.marker_id, t.projection.id
+                            a.marker_id, t.id
                         ));
                     }
                 }
@@ -956,8 +956,8 @@ fn check_meta(a: &Answer, t: &TypeLeak, st: &mut Stats, bad: &mut Vec<String>) {
     let written = (t.referrer.errors().iter())
         .filter(|e| !only_where_a_type_is_written_for_self(e))
         .count();
-    if tidy(&t.projection.path) != "crate::__repeater" {
-        bad.push(format!("the projection is {}", tidy(&t.projection.path)));
+    if tidy(&t.repeater) != "crate::__repeater" {
+        bad.push(format!("the projection is {}", tidy(&t.repeater)));
     }
     if a.repeater_impls != n {
         bad.push(format!(
@@ -968,10 +968,10 @@ fn check_meta(a: &Answer, t: &TypeLeak, st: &mut Stats, bad: &mut Vec<String>) {
     if a.marker != (errors > 0) {
         bad.push(format!("marker {} with {} errors", a.marker, errors));
     }
-    if a.marker && a.marker_id != Some(t.projection.id) {
+    if a.marker && a.marker_id != Some(t.id) {
         bad.push(format!(
             "the marker is for {:?}, the META has id {}",
-            a.marker_id, t.projection.id
+            a.marker_id, t.id
         ));
     }
     match syn::parse2::<TypeLeak>(t.meta()) {
@@ -1026,7 +1026,7 @@ fn check_meta(a: &Answer, t: &TypeLeak, st: &mut Stats, bad: &mut Vec<String>) {
                             // The check names the probe of the marker through the repeater only.
                             let call = format!(
                                 "announce_repeater::__AnnounceProbe::<{}u64>.__announce_ctx()",
-                                t.projection.id
+                                t.id
                             );
                             if !text.contains(&call)
                                 || !text.contains("crate::__repeater::__AnnounceProbe<R>")

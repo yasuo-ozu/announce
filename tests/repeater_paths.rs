@@ -1,8 +1,7 @@
 //! The path of a repeater module. `define_repeater!` takes it, and `#[announce(repeater = ..)]`
 //! names it: both write `crate::detail::__repeater` where the module is nested, and `$crate::..`
-//! in a `macro_rules!` of a library. The macro of the module, `__detail_repeater_proj!`, is at
-//! the root of the defining crate whatever the path of the module. The copy is made in another
-//! crate, where nothing of `definer` is in scope.
+//! in a `macro_rules!` of a library. The copy is made in another crate, where nothing of
+//! `definer` is in scope.
 
 use subcrate::subcrate;
 
@@ -62,9 +61,9 @@ fn the_meta_names_the_nested_module_through_the_defining_crate() {
 }
 
 #[test]
-fn the_copies_reach_the_macro_at_the_root_of_the_defining_crate() {
+fn the_copies_reach_the_repeater_of_the_defining_crate() {
     // Where `definer` is another crate, the copy holds types that only it can name: each field is
-    // a call of the macro of the repeater.
+    // a projection of a trait of the repeater module, which the copy reaches by `$crate`.
     let a = copy::ViaMacro {
         a: definer::inner::Local(1),
     };

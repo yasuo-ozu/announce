@@ -35,8 +35,10 @@ mod tokens;
 pub mod transform;
 
 use crate::format::OwnedAttrs;
+use crate::leak::REPEATER_TRAITS;
 use proc_macro2::{TokenStream, TokenTree};
 use template_quote::{quote, ToTokens};
+use type_leak::{DigitRepeater, Repeater};
 
 pub use options::{Check, Layout, Options};
 
@@ -170,29 +172,30 @@ pub fn run_announce(args: TokenStream, item: TokenStream) -> TokenStream {
 }
 
 /// Does what `define_repeater!($path)` does: the definition of the repeater module, as type-leak
-/// writes it (`type_leak::repeater_definition`).
+/// writes it ([`type_leak::Repeater::define`] of a [`type_leak::DigitRepeater`] with 17 traits).
 ///
 /// ```
 /// let out = announce_core::define_repeater("crate::__repeater".parse().unwrap());
 /// let out = out.to_string();
 /// assert!(out.contains("pub mod __repeater"), "{}", out);
-/// assert!(out.contains("macro_rules ! __repeater_proj"), "{}", out);
+/// assert!(out.contains("pub trait Repeater16"), "{}", out);
+/// assert!(!out.contains("Repeater17"), "{}", out);
 /// ```
 ///
 /// `$path` is the path of the module in the crate that expands the macro: `crate::__repeater`, or
 /// `crate::detail::__repeater` where the macro is in `pub mod detail`. `$crate::..` is accepted
 /// too, for a `macro_rules!` that calls it. The path must be the module where the macro is
-/// called: the macro of the module reaches the traits by that path, and a copy in another crate
-/// calls it. A wrong path is a compile error at the call: the module ends with a check of the path,
-/// and a path that cannot name the module (a leading `::`, a first name other than `crate` or
-/// `$crate`, no name after `crate`, arguments) is an error at the path. A path to nothing is an
-/// error at the path, and the path of another repeater module is a mismatch of types.
+/// called: a copy in another crate reaches the traits by that path. A wrong path is a compile
+/// error at the call: the module ends with a check of the path, and a path that cannot name the
+/// module (a leading `::`, a first name other than `crate` or `$crate`, no name after `crate`,
+/// arguments) is an error at the path. A path to nothing is an error at the path, and the path of
+/// another repeater module is a mismatch of types.
 ///
-/// The module is always `pub`. Its traits, its macro and the check, and what they need from the
-/// crate that expands it, are in the docs of [`type_leak::repeater_definition`]. It also has a few
-/// hidden items for the check of `Entry::same_context_check` (`format::Entry`): a probe, the type
-/// of a module, the hash of a module path and `module_path!`. An error in the input comes back as
-/// a `compile_error!` invocation; see [`try_define_repeater`] for a [`syn::Error`].
+/// The module is always `pub`. Its traits and the check, and what they need from the crate that
+/// expands it, are in the docs of [`type_leak::Repeater::define`]. It also has a few hidden items
+/// for the check of `Entry::same_context_check` (`format::Entry`): a probe, the type of a module,
+/// the hash of a module path and `module_path!`. An error in the input comes back as a
+/// `compile_error!` invocation; see [`try_define_repeater`] for a [`syn::Error`].
 pub fn define_repeater(input: TokenStream) -> TokenStream {
     try_define_repeater(input).unwrap_or_else(|e| e.to_compile_error())
 }
@@ -213,18 +216,13 @@ pub fn try_define_repeater(input: TokenStream) -> syn::Result<TokenStream> {
         Ok(path)
     })
     .parse2(input)?;
-    let mut definition = type_leak::repeater_definition(&path)?;
+    let mut definition = DigitRepeater::try_new(path, REPEATER_TRAITS)?.define()?;
     definition.attrs.push(syn::parse_quote! {
         #[doc = "The repeater of `#[announce(repeater = ..)]`: a module that carries the types \
                  of announced items, which do not resolve in other crates, to the macros that \
                  copy them. Defined by `announce::define_repeater!`; do not implement its traits \
                  or write its paths yourself."]
     });
-    // type-leak's check of the path names its traits by the path as written, so a crate that denies
-    // `unused_qualifications` would get an error at the call.
-    definition
-        .attrs
-        .push(syn::parse_quote! { #[allow(unused_qualifications)] });
     // The traits and their `type Type` have no docs, and a crate that denies `missing_docs` would
     // need a wrapper module around the call.
     definition
@@ -325,7 +323,9 @@ mod tests {
         ] {
             let out = try_define_repeater(ts(path)).unwrap();
             let parsed = syn::parse_str::<syn::Path>(path).unwrap();
-            let def = type_leak::repeater_definition(&parsed).unwrap();
+            let def = DigitRepeater::new(parsed, REPEATER_TRAITS)
+                .define()
+                .unwrap();
             let expected = norm(&def.to_token_stream());
             let expected = format!("{}{}}}", expected.strip_suffix('}').unwrap(), norm(&probe));
             let got = norm(&out);
@@ -339,20 +339,8 @@ mod tests {
                 got
             );
             assert_eq!(got.matches("missing_docs").count(), 1, "{}", got);
-            // type-leak's check names the module by the path as written, so no wrapper is needed.
-            assert!(
-                got.contains(&format!(
-                    "#[allow(unused_qualifications)]#[allow(missing_docs)]pubmod{}{{",
-                    name
-                )),
-                "{}",
-                got
-            );
-            assert!(
-                got.contains(&format!("macro_rules!{}_proj", name)),
-                "{}",
-                got
-            );
+            assert!(got.contains("pubtraitRepeater16<"), "{}", got);
+            assert!(!got.contains("Repeater17"), "{}", got);
         }
     }
 

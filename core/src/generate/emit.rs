@@ -362,6 +362,43 @@ mod tests {
     }
 
     #[test]
+    fn the_repeater_of_the_meta_is_a_path_of_the_defining_crate() {
+        // The META is rewritten as a whole (`crate::` is `$crate::`): the repeater module is the
+        // definer's, which the consumer reaches through `$crate`. The impls are items of the
+        // definer's own crate, where `crate::` stays.
+        let opts: Options =
+            syn::parse_str("announce = ::l::announce, repeater = crate::__repeater").unwrap();
+        let item = quote! { pub struct S<T, const B: bool>(pub Wrap<T, B>, pub Local); };
+        let out =
+            squash(generate(syn::parse2(item).unwrap(), &opts, 3, &OwnedAttrs::new()).unwrap());
+        let meta_start = out.find("type_leak(").expect("the META") + "type_leak(".len();
+        let meta = &out[meta_start..meta_start + out[meta_start..].find(")]{").unwrap()];
+        assert!(
+            meta.starts_with("repeater=$crate::__repeater,id=3u64,context="),
+            "{}",
+            meta
+        );
+        // The types of the entries are in the META, in the repeater of the definer's crate.
+        assert!(
+            meta.contains("types=[0=><()as$crate::__repeater::Repeater"),
+            "{}",
+            meta
+        );
+        // No `crate::` is left that is not `$crate::`.
+        assert_eq!(
+            meta.matches("crate::").count(),
+            meta.matches("$crate::").count(),
+            "{}",
+            meta
+        );
+        assert!(
+            out.contains("impl<T,constB:bool>crate::__repeater::Repeater"),
+            "{}",
+            out
+        );
+    }
+
+    #[test]
     fn owned_attributes_are_not_in_the_copies_that_rustc_compiles() {
         let item = quote! { pub trait T { #[my_lib(m)] fn f(&self); } };
         // A mock: its copy in the `const _` block is compiled, so it has none; the payload does.

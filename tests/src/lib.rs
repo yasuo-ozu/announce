@@ -669,7 +669,7 @@ pub mod derive {
                 let referrer = table.referrer.clone();
                 let mut item = e.item()?;
                 referrer
-                    .visitor(table.context, &table.projection)
+                    .visitor(table.context, &table.projection())
                     .with_self(ty.clone())?
                     .visit_item_mut(&mut item);
                 // The errors that the copy writes, after the visit.
@@ -706,7 +706,7 @@ pub mod derive {
                 let referrer = table.referrer.clone();
                 let mut item = renamed(e.item()?, &name)?;
                 referrer
-                    .visitor(table.context, &table.projection)
+                    .visitor(table.context, &table.projection())
                     .with_self(ty.clone())?
                     .visit_item_mut(&mut item);
                 referrer.finish()?;
@@ -725,6 +725,7 @@ pub mod derive {
     /// spaces, sorted by text, so the order of the table does not matter).
     #[proc_macro]
     pub fn leak_types(input: TokenStream) -> TokenStream {
+        use announce::type_leak::Projection;
         announce::format::callback(input.into(), |input| {
             let name: syn::Ident = input.rest_as()?;
             let squash = |t: TokenStream2| t.to_string().split_whitespace().collect::<String>();
@@ -736,25 +737,26 @@ pub mod derive {
                         let mut pairs = Vec::new();
                         let this: syn::Type = syn::parse_quote!(Self);
                         // The entries are there whatever errors remain.
+                        let projection = tl.projection();
                         for (ix, ty, context) in tl.referrer.iter() {
-                            let projection = &tl.projection;
-                            // `PATH::NAME_proj!(D0 D1 D2 D3 HOST KEY (ARGS))`: the arguments are
-                            // the last token tree of the call.
-                            let written = projection.of(&this, context, ix)?;
+                            // `<HOST as PATH::RepeaterK<(ARGS), KEY>>::Type`: the arguments are the
+                            // first generic argument of the trait.
+                            let written = projection.type_of(&this, context, ix)?;
                             let args = match &written {
-                                syn::Type::Macro(m) => {
-                                    match m.mac.tokens.clone().into_iter().last() {
-                                        Some(args @ proc_macro2::TokenTree::Group(_)) => args,
-                                        _ => {
-                                            return Err(syn::Error::new_spanned(
-                                                &written,
-                                                "arguments",
-                                            ))
-                                        }
+                                syn::Type::Path(syn::TypePath {
+                                    qself: Some(qself),
+                                    path,
+                                }) => match &path.segments[qself.position - 1].arguments {
+                                    syn::PathArguments::AngleBracketed(arguments) => {
+                                        arguments.args.first().cloned()
                                     }
-                                }
-                                _ => return Err(syn::Error::new_spanned(&written, "a call")),
+                                    _ => None,
+                                },
+                                _ => None,
                             };
+                            let args = args.ok_or_else(|| {
+                                syn::Error::new_spanned(&written, "a projection with arguments")
+                            })?;
                             pairs.push(format!(
                                 "{}@{}",
                                 squash(ty.to_token_stream()),
@@ -1061,6 +1063,24 @@ pub mod derive {
         .into()
     }
 
+    /// `derived_copy! { [..] NAME }`: a copy named `NAME` of the item of every entry, as
+    /// `Entry::item_resolved` gives it, with `#[derive(Debug, PartialEq, Clone)]` on it. The
+    /// entries of the copy are plain trait projections, so rustc takes the built-in derive on a
+    /// generic item.
+    #[proc_macro]
+    pub fn derived_copy(input: TokenStream) -> TokenStream {
+        announce::format::callback(input.into(), |input| {
+            let name: syn::Ident = input.rest_as()?;
+            let mut out = TokenStream2::new();
+            for e in input.entries_in_order() {
+                let item = renamed(e.item_resolved()?, &name)?;
+                out.extend(quote! { #[derive(Debug, PartialEq, Clone)] #item });
+            }
+            Ok(out)
+        })
+        .into()
+    }
+
     /// The item of `e` visited by its table (`TypeLeak::resolve`): the entries go through the
     /// repeater, and the parts of the errors stay as written. And the check of the module for the
     /// errors (`Entry::same_context_check`), which is nothing without errors or without a table.
@@ -1130,12 +1150,6 @@ pub mod derive {
 
 #[subcrate(::announce, announce_test_derive = derive)]
 pub mod defs {
-    // The repeaters of this crate are written by a proc macro (`define_repeater!`), and a few
-    // callbacks copy items of this crate into it (`same_context`): the copies reach the macro
-    // `NAME_proj!` of a repeater by an absolute path. The macro of each repeater is at the root
-    // of the crate, so each repeater has a name of its own.
-    #![allow(macro_expanded_macro_exports_accessed_by_absolute_paths)]
-
     use announce::announce;
 
     pub mod carried {
@@ -1174,6 +1188,45 @@ pub mod defs {
                 fn object(&self) -> ::std::boxed::Box<dyn Base + Send>;
                 fn array(&self) -> [u8; N];
                 fn wrap(&self) -> Wrap<{ N }>;
+            }
+        }
+    }
+    pub mod plain_copy {
+        //! An item with a `repeater` whose relative types name its generics: a type parameter and a
+        //! `bool` const parameter. `tests/plain_copy.rs` copies it into a generic struct with a
+        //! built-in derive (`derive::derived_copy`), in another crate.
+
+        use announce::announce;
+
+        pub mod m {
+            use super::announce;
+
+            pub mod inner {
+                #[derive(Debug, PartialEq, Clone)]
+                pub struct Wrap<T, const B: bool>(pub T);
+
+                #[derive(Debug, PartialEq, Clone)]
+                pub struct Local(pub u8);
+
+                #[derive(Debug, PartialEq, Clone)]
+                pub struct Slice<'a, T>(pub &'a [T]);
+            }
+            use inner::{Local, Slice, Wrap};
+
+            announce::define_repeater!(crate::plain_copy::m::__plain_repeater);
+
+            #[announce(repeater = crate::plain_copy::m::__plain_repeater)]
+            pub struct Holder<'a, T: 'a, const B: bool> {
+                pub wrapped: Wrap<T, B>,
+                pub many: ::std::vec::Vec<Wrap<T, B>>,
+                pub slice: Slice<'a, T>,
+                pub local: Local,
+            }
+
+            #[announce(repeater = crate::plain_copy::m::__plain_repeater)]
+            pub enum Either<T, const B: bool> {
+                Left(Wrap<T, B>),
+                Right { local: Local },
             }
         }
     }

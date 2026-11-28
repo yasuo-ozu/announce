@@ -209,7 +209,7 @@ pub mod reserved_meta_names {
     // The errors of type-leak and the relative types are errors at the definition through the
     // machinery too: in type-leak's own words at the user's tokens, and in announce's, at the
     // user's type.
-    should_error = "use absolute path: 'Base'",
+    should_error = "`Base` is a trait path, and a Repeater carries types only",
     should_spanned = "Base",
     should_error = "announce: `Local` is relative to this crate, so it may not resolve where a callback copies the item: write it with an absolute path, or add `repeater = crate::__repeater` to the `#[announce]` (define the module with `announce::define_repeater!(crate::__repeater)`)",
     should_spanned = "Local",
@@ -263,9 +263,9 @@ pub mod define_repeater_misuse {
     ::announce::define_repeater!(crate::__repeater<u8>);
 }
 
-// The path is the module where the macro is called: the macro `NAME_proj!` of the module reaches
-// the traits by that path, and a copy in another crate calls it. A path to nothing is an error at
-// the path (the first name that is missing), and not in a copy, far from here.
+// The path is the module where the macro is called: a copy in another crate reaches the traits by
+// that path. A path to nothing is an error at the path (the first name that is missing), and not
+// in a copy, far from here.
 #[subcrate(
     ::announce,
     should_error = "E0433",
@@ -279,14 +279,12 @@ pub mod define_repeater_path_to_nothing {
     }
 }
 
-// The path of another repeater module is a mismatch of types, at the last name of the path. (The
-// second module has the macro of the first as well, so rustc says that, too.)
+// The path of another repeater module is a mismatch of types, at the last name of the path.
 #[subcrate(
     ::announce,
     should_error = "mismatched types",
-    should_error = "`__repeater_proj` is defined multiple times",
     should_spanned = "__repeater",
-    should_error = "aborting due to 2 previous errors\n"
+    should_error = "aborting due to 1 previous error\n"
 )]
 pub mod define_repeater_path_of_another {
     pub mod first {
@@ -295,6 +293,37 @@ pub mod define_repeater_path_of_another {
 
     pub mod second {
         ::announce::define_repeater!(crate::first::__repeater);
+    }
+}
+
+// Two repeater modules of one crate may have the same name: each is at a path of its own.
+#[subcrate(::announce, announce_test_derive = derive)]
+pub mod define_repeater_same_name_twice {
+    pub mod first {
+        pub struct Local;
+        ::announce::define_repeater!(crate::first::__repeater);
+
+        #[announce::announce(repeater = crate::first::__repeater)]
+        pub struct One {
+            pub a: Local,
+        }
+    }
+
+    pub mod second {
+        pub struct Local;
+        ::announce::define_repeater!(crate::second::__repeater);
+
+        #[announce::announce(repeater = crate::second::__repeater)]
+        pub struct Two {
+            pub a: Local,
+        }
+    }
+
+    first::One! { [first::One!, ::announce_test_derive::resolved_copy!] OneCopy }
+    second::Two! { [second::Two!, ::announce_test_derive::resolved_copy!] TwoCopy }
+
+    pub fn main() {
+        let _ = (OneCopy { a: first::Local }, TwoCopy { a: second::Local });
     }
 }
 

@@ -55,8 +55,8 @@ impl Call {
     pub(crate) fn new(entry: &Entry, table: &TypeLeak) -> Self {
         Call {
             path: entry.key.path(),
-            id: table.projection.id,
-            repeater: table.projection.path.clone(),
+            id: table.id,
+            repeater: table.repeater.clone(),
         }
     }
 
@@ -247,7 +247,7 @@ fn syntax_extent(ts: &TokenStream) -> Option<(TokenTree, TokenTree)> {
 mod tests {
     use super::*;
     use crate::format::Input;
-    use type_leak::{Leaker, Projection, Reason};
+    use type_leak::{Leaker, Reason};
 
     fn tokens(s: &str) -> TokenStream {
         s.parse().unwrap()
@@ -276,8 +276,8 @@ mod tests {
             syn::Item::Enum(i) => leaker.intern_enum(i),
             _ => panic!("struct, enum or trait"),
         };
-        let projection = Projection::new(syn::parse_quote!(crate::__repeater), 7);
-        TypeLeak::new(projection, context, leaker.into_referrer()).meta()
+        let repeater = syn::parse_quote!(crate::__repeater);
+        TypeLeak::new(repeater, 7, context, leaker.into_referrer()).meta()
     }
 
     /// The call `a::NAME! => [META] { ITEM }` for an item written with `ts`, as an entry.
@@ -335,7 +335,11 @@ mod tests {
         let messages: Vec<&str> = distinct(all).iter().map(|e| e.message.as_str()).collect();
         assert_eq!(
             messages,
-            ["use absolute path: 'Base'", "use absolute path: 'Wrap<'_>'"]
+            [
+                "`Base` is a trait path, and a Repeater carries types only",
+                "`Wrap<'_>` cannot be leaked because of an elided lifetime, which a Repeater impl \
+                 cannot name"
+            ]
         );
         // The same headline with another reason is another error.
         let mut other = all[0].clone();
@@ -349,7 +353,10 @@ mod tests {
         let table: TypeLeak = syn::parse2(meta_of(&item)).unwrap();
         let error = &table.referrer.errors()[0];
         let (message, label, notes) = call("deflib::lm::S").texts_of(error);
-        assert_eq!(message, "use absolute path: 'Base'");
+        assert_eq!(
+            message,
+            "`Base` is a trait path, and a Repeater carries types only"
+        );
         assert_eq!(
             label,
             "relative path: resolves only in the module of `deflib::lm::S`"
@@ -457,7 +464,8 @@ mod tests {
                     "message=\"useabsolutepath:'{{N}}'\",",
                     "label=\"relativepath:resolvesonlyinthemoduleof`deflib::lm::S`\",",
                     "note=\"`deflib::lm::S`isusedoutsideitsmodule`deflib::lm`\",",
-                    "note=\"write`Base`withanabsolutepath(e.g.`::my_crate::Base`)\"",
+                    "note=\"write`Base`withanabsolutepath(`crate::Base`forthiscrate,\
+                     `::other::Base`foranothercrate)\"",
                 ],
             );
         }
@@ -469,8 +477,8 @@ mod tests {
     fn the_repeater_is_the_one_of_the_table() {
         let entry = entry_of("a::S", quote! { pub struct S<T: Base>(pub T); });
         let table = entry.type_leak().unwrap().unwrap();
-        let projection = Projection::new(syn::parse_quote!(crate::deep::__other), 7);
-        let table = TypeLeak::new(projection, table.context, table.referrer);
+        let repeater = syn::parse_quote!(crate::deep::__other);
+        let table = TypeLeak::new(repeater, 7, table.context, table.referrer);
         let errors = table.referrer.errors().to_vec();
         let out = squash(Call::new(&entry, &table).checks(&errors));
         has(

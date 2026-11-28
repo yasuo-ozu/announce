@@ -30,35 +30,54 @@
 //! [`Outcome::assertions`].
 //!
 //! The repeater is the module that `define_repeater!` defines in the definer's crate
-//! ([`type_leak::repeater_definition`]). Each entry of the `Referrer` gets an impl of one of its
-//! traits, written by type-leak ([`Referrer::repeater_impls`], for the `Self` of
-//! [`type_leak::SelfRequirement`]), with the `KEY` and the arguments of [`type_leak::Projection`]:
-//! announce gives it the `id` of the table. The payload stays the original item. The META of the
-//! entry is
+//! ([`type_leak::DigitRepeater`], with [`REPEATER_TRAITS`] traits). Each entry of the `Referrer`
+//! gets an impl of one of its traits, written by type-leak ([`Referrer::repeater_impls`], for the
+//! `Self` of [`type_leak::SelfRequirement`]), with the `KEY` and the arguments of its
+//! [`type_leak::DigitProjection`]: announce gives it the `id` of the table. The same projection
+//! writes the type of each entry into the META. The payload stays the original item. The META of
+//! the entry is
 //!
 //! ```text
-//! type_leak(repeater = .., id = .., context = .., referrer = [..])
+//! type_leak(repeater = .., id = .., context = .., referrer = [..], types = [0 => .., ..])
 //! ```
 //!
-//! `referrer` is the `Referrer` as type-leak serializes it. The element is there for every
-//! definition with a `repeater` (the `Referrer` is empty where there is no entry), and for none
+//! `referrer` is the `Referrer` as type-leak serializes it, and `types` has the type that a copy
+//! writes for each entry. The element is there for every definition with a `repeater` (the
+//! `Referrer` is empty where there is no entry, and then `types` is left out), and for none
 //! without one. A callback rewrites the payload with it (`announce::format::Entry::item_resolved`).
 
-use crate::format::TypeLeak;
+use crate::format::{TableProjection, TypeLeak};
 use crate::options::Options;
 use proc_macro2::TokenStream;
 use syn::visit_mut::VisitMut;
-use syn::{Item, ItemImpl, Path, Result, Type};
+use syn::{Item, Path, Result, Type};
 use template_quote::ToTokens;
-use type_leak::{Allow, Assumption, ContextId, Projection, Referrer, Rules, SelfRequirement};
+use type_leak::{
+    Allow, Assumption, ContextId, DigitProjection, DigitRepeater, Referrer, Repeater, Rules,
+    SelfRequirement,
+};
+
+/// The number of traits of the repeater module that `define_repeater!` writes: the impl of an
+/// entry is in the trait `Repeater{KEY % 17}`.
+pub(crate) const REPEATER_TRAITS: usize = 17;
+
+/// The projection of the table `id` through the repeater module `repeater`: it writes the impls of
+/// the definition and the `types` of the META.
+///
+/// # Panics
+///
+/// If `repeater` has arguments.
+pub(crate) fn projection(repeater: &Path, id: u64) -> DigitProjection {
+    DigitRepeater::new(repeater.clone(), REPEATER_TRAITS).projection(id)
+}
 
 /// What [`table`] makes of an item: the table, and the check that goes with the definition.
 #[derive(Default)]
 pub(crate) struct Outcome {
     /// Impls emitted at the definition site. Empty for an item without a table.
     pub(crate) impls: TokenStream,
-    /// `type_leak(repeater = .., id = .., context = .., referrer = [..])`: the META of an item
-    /// with a `repeater`, also where the table is empty. Empty for an item without one.
+    /// `type_leak(repeater = .., id = .., context = .., referrer = [..], types = [..])`: the META of
+    /// an item with a `repeater`, also where the table is empty. Empty for an item without one.
     pub(crate) meta: TokenStream,
     /// Whether the `referrer` has errors of type-leak: the parts that a callback copies as written,
     /// which resolve in the item's module only. The definition gets the marker that
@@ -320,19 +339,21 @@ pub(crate) fn table(item: &Item, opts: &crate::options::Options, random: u64) ->
     }
     let (referrer, context) = intern(item, opts);
     let assertions = referrer.assertions();
-    let projection = match repeater {
-        Some(repeater) => Projection::new(repeater.clone(), random),
+    let repeater = match repeater {
+        Some(repeater) => repeater,
         None => {
             let own = needs_repeater_error(item, &types_needing_repeater(&referrer));
             // A callback gets no table and copies the item as written, `Self` too. Visit a copy
             // as `TypeLeak::resolve` does, with no type written for `Self`: `finish()` then
             // reports the errors of that copy, not those that only a type written for `Self`
             // makes. With entries the definition is an error anyway (`own`), and there is no
-            // visit (`Projection::unused` has no repeater): `finish()` reports every error.
+            // visit: `finish()` reports every error.
             if referrer.is_empty() {
-                let unused = Projection::unused();
+                // A Referrer with no entry never reads the table.
                 let mut copy = item.clone();
-                referrer.visitor(context, &unused).visit_item_mut(&mut copy);
+                referrer
+                    .visitor(context, &TableProjection { types: &[] })
+                    .visit_item_mut(&mut copy);
             }
             let leak = referrer.finish().err().map(syn::Error::from);
             return match (own, leak) {
@@ -354,11 +375,11 @@ pub(crate) fn table(item: &Item, opts: &crate::options::Options, random: u64) ->
         }
     }
     let mut impls = TokenStream::new();
-    for r in referrer.repeater_impls(&projection) {
-        ItemImpl::from(r).to_tokens(&mut impls);
+    for imp in referrer.repeater_impls(&projection(repeater, random)) {
+        imp.to_tokens(&mut impls);
     }
     let has_errors = !referrer.errors().is_empty();
-    let table = TypeLeak::new(projection, context, referrer);
+    let table = TypeLeak::new(repeater.clone(), random, context, referrer);
     let meta = table.meta();
     Ok(Outcome {
         impls,
@@ -685,7 +706,9 @@ mod tests {
         assert_eq!(all.len(), 2, "{:?}", all);
         assert_eq!(all[0], text("Other"));
         assert!(
-            all[1].starts_with("use absolute path: 'Local<N>'"),
+            all[1].starts_with(
+                "`Local<N>` cannot be leaked because of a const parameter of a non-primitive type"
+            ),
             "{:?}",
             all
         );
@@ -769,19 +792,92 @@ mod tests {
         assert_eq!(all.len(), 4, "{:?}", all);
         // announce's error comes first, then type-leak's errors in the order that it found them.
         assert_eq!(all[0], needs_repeater_text("Local"), "{:?}", all);
-        assert!(all[1].starts_with("use absolute path: 'Base'"), "{:?}", all);
         assert!(
-            all[2].starts_with("use absolute path: 'Wrap<'_>'"),
+            all[1].starts_with("`Base` is a trait path, and a Repeater carries types only"),
             "{:?}",
             all
         );
-        assert!(all[3].starts_with("use absolute path: 'two'"), "{:?}", all);
+        assert!(
+            all[2].starts_with("`Wrap<'_>` cannot be leaked because of an elided lifetime"),
+            "{:?}",
+            all
+        );
+        assert!(
+            all[3].starts_with(
+                "`two!` cannot be leaked because of syntax that the Leaker cannot read"
+            ),
+            "{:?}",
+            all
+        );
         // A type alias takes no repeater: the same, with its own text. rustc reports a `Self`
         // there.
         let it = quote! { type A = Wrap<Local, Self>; };
         let all = errors_of_definition(it.clone(), &opts());
         assert_eq!(all.len(), 1, "{:?}", all);
         assert_eq!(all[0], alias_needs_repeater_text("Local"), "{:?}", all);
+    }
+
+    /// An item with a type, a lifetime, and a `bool`, a `u128` and a `usize` const.
+    const GENERIC: &str = "pub struct S<'a, T, const B: bool, const U: u128, const N: usize>(\
+        pub Wrap<T, B>, pub Other<'a, U>, pub Arr<N>, pub Local);";
+
+    #[test]
+    fn the_meta_has_the_repeater_the_id_and_the_types() {
+        let tokens = tabled(GENERIC.parse().unwrap()).meta;
+        let meta = squash(&tokens);
+        assert!(
+            meta.starts_with("type_leak(repeater=crate::__repeater,id=42u64,context="),
+            "{}",
+            meta
+        );
+        assert!(!meta.contains("traits"), "{}", meta);
+        let read: TypeLeak = syn::parse2(tokens).unwrap();
+        assert_eq!(read.id, 42);
+        // One entry for each distinct type, and its type.
+        assert_eq!(read.referrer.iter().count(), 4);
+        assert_eq!(read.types.len(), 4);
+        assert_eq!(
+            meta.matches("=><()ascrate::__repeater::Repeater").count(),
+            4,
+            "{}",
+            meta
+        );
+    }
+
+    #[test]
+    fn item_resolved_of_a_repeater_item_has_plain_trait_projections() {
+        use crate::format::Input;
+        let item = item(GENERIC.parse().unwrap());
+        let meta = tabled(GENERIC.parse().unwrap()).meta;
+        let input: Input = syn::parse_quote! { [cb!] a::S! => [#meta] { #item } };
+        let resolved = input.entries[0].item_resolved().unwrap();
+        let text = squash(&resolved);
+        assert!(!text.contains("!"), "{}", text);
+        assert!(
+            !text.contains("Local") && !text.contains("Wrap"),
+            "{}",
+            text
+        );
+        // Every entry is a projection of a trait of the repeater, with the arguments of the item.
+        assert_eq!(
+            text.matches("ascrate::__repeater::Repeater").count(),
+            4,
+            "{}",
+            text
+        );
+        assert_eq!(text.matches(">::Type").count(), 4, "{}", text);
+        // The consts are in the slots of `Repeater0`.
+        assert!(
+            text.contains("*constdyncrate::__repeater::Repeater0<(),0,B,Type=()>"),
+            "{}",
+            text
+        );
+        assert!(
+            text.contains("*constdyncrate::__repeater::Repeater0<(),U,Type=()>"),
+            "{}",
+            text
+        );
+        assert!(text.contains("[();N]"), "{}", text);
     }
 
     /// The rules that type-leak's own examples use: announce's paths, without its two promises
@@ -798,8 +894,8 @@ mod tests {
             Item::Struct(s) => leaker.intern_struct(s),
             _ => panic!("a struct"),
         };
-        let projection = Projection::new(syn::parse_quote!(crate::__repeater), 42);
-        let meta = TypeLeak::new(projection, context, leaker.into_referrer()).meta();
+        let repeater = syn::parse_quote!(crate::__repeater);
+        let meta = TypeLeak::new(repeater, 42, context, leaker.into_referrer()).meta();
         syn::parse2(meta).unwrap()
     }
 
@@ -846,7 +942,7 @@ mod tests {
             let mut copy: syn::ItemStruct = syn::parse2(it.clone()).unwrap();
             let referrer = tl.referrer.clone();
             referrer
-                .visitor(tl.context, &tl.projection)
+                .visitor(tl.context, &tl.projection())
                 .with_self(syn::parse_quote!(::p::S<'a, T>))
                 .unwrap()
                 .visit_item_struct_mut(&mut copy);
