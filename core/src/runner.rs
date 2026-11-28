@@ -1313,8 +1313,8 @@ mod tests {
         // After the query `my_lib` is owned: nothing else can expand, so the trampoline is made.
         let state = |item: &str, owned: &str| {
             ts(&format!(
-                "@__announce_attrs [ ::l::announce::__private::finish! ] {{ [7u64; attr (announce=::l::announce,a::check) {{ {} }}] {} }}",
-                item, owned
+                "[ ::l::announce::__private::finish! ] S! => [ {} ] {{ {} }} {{ [7u64; attr (announce=::l::announce,a::check)] }}",
+                owned, item
             ))
         };
         let out = norm(&crate::finish(state(

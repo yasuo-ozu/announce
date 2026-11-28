@@ -12,7 +12,7 @@
 //! `announce::machinery` for how a library uses them. [`format`](mod@format) is what callbacks
 //! use (`announce::format`): the wire format of the calls that announce makes, the parser
 //! [`format::Input`] of the tokens a trampoline sends, and the function [`format::callback()`].
-//! [`check`] is what checks use (`announce::check`): the function [`check::check()`] and the
+//! [`check`] is what checks use (`announce::check`): the function [`check::checker()`] and the
 //! query protocol. [`transform`] is what transformers use (`announce::transform`): the function
 //! [`transform::transformer()`].
 
@@ -35,7 +35,7 @@ mod tokens;
 pub mod transform;
 
 use crate::format::OwnedAttrs;
-use proc_macro2::TokenStream;
+use proc_macro2::{TokenStream, TokenTree};
 use template_quote::{quote, ToTokens};
 
 pub use options::{Check, Layout, Options};
@@ -86,8 +86,34 @@ pub use transform::macro_entry::signature_only_macro;
 /// that could expand (documentation and `repr` cannot) is announced at once, with no runner
 /// and no sentinel. See [Several announcements on one
 /// item](https://docs.rs/announce/latest/announce/attr.announce.html#several-announcements-on-one-item).
+///
+/// On an error in the options, the item is emitted after the `compile_error!`, so that its uses
+/// compile and the error is the only one. With `mock = ..` or `emit_item = false` it is not, as
+/// then the item is never emitted. An item that `#[announce]` does not take is not emitted either.
 pub fn announce(attr: TokenStream, item: TokenStream) -> TokenStream {
-    try_announce(attr, item).unwrap_or_else(|e| e.to_compile_error())
+    let keep = !drops_item(&attr);
+    try_announce(attr, item.clone()).unwrap_or_else(|e| {
+        let mut out = e.to_compile_error();
+        // The options and the kind of the item are all that can fail: when the item is one that
+        // `#[announce]` takes, the error is one of the options.
+        if keep && scan::head(&item).is_ok() {
+            out.extend([item]);
+        }
+        out
+    })
+}
+
+/// Whether the options ask for an item that is not emitted: `mock = ..` or `emit_item = false`.
+/// The options may not parse, so the keys are looked for in the tokens.
+fn drops_item(attr: &TokenStream) -> bool {
+    let tts: Vec<TokenTree> = attr.clone().into_iter().collect();
+    tts.windows(3).any(|w| match w {
+        [TokenTree::Ident(key), TokenTree::Punct(eq), value] if eq.as_char() == '=' => {
+            key == "mock"
+                || (key == "emit_item" && matches!(value, TokenTree::Ident(v) if v == "false"))
+        }
+        _ => false,
+    })
 }
 
 /// [`announce()`] with the error returned as a [`syn::Error`].
@@ -112,7 +138,7 @@ pub fn try_announce(attr: TokenStream, item: TokenStream) -> syn::Result<TokenSt
         // `macro_rules!` fragments make, so the item starts the query with the parentheses they
         // stand for.
         let item = generate::parenthesized(&item).unwrap_or(item);
-        check::finish::query(&opts, &attr, &item, random, &opts.checks)
+        check::finish::query(&opts, &attr, &item, &head.ident, random, &opts.checks)
     };
     t.step("emit");
     Ok(out)
@@ -249,6 +275,41 @@ fn module_probe_items() -> Vec<syn::Item> {
 mod tests {
     use super::*;
     use crate::test_util::{derive_input, finish_input, norm, ts, CHK};
+
+    #[test]
+    fn an_error_keeps_the_item_unless_it_is_not_emitted() {
+        let item = ts("pub struct S { pub a: u8 }");
+        let out = norm(&announce(ts("bogus = 1"), item.clone()));
+        assert!(
+            out.contains("compile_error") && out.ends_with("pubstructS{puba:u8}"),
+            "{}",
+            out
+        );
+        // The renamed option is an error too, and keeps the item.
+        let out = norm(&announce(ts("crate = ::a"), item.clone()));
+        assert!(
+            out.contains("isrenamed") && out.ends_with("pubstructS{puba:u8}"),
+            "{}",
+            out
+        );
+        for attr in ["mock = x::Y, bogus = 1", "bogus = 1, emit_item = false"] {
+            let out = norm(&announce(ts(attr), item.clone()));
+            assert!(
+                out.contains("compile_error") && !out.contains("pubstructS"),
+                "{}",
+                out
+            );
+        }
+        // `emit_item = true` emits it.
+        let out = norm(&announce(ts("emit_item = true, bogus = 1"), item));
+        assert!(out.ends_with("pubstructS{puba:u8}"), "{}", out);
+        // An item that `#[announce]` does not take is not emitted (`mod m;` would look for a file).
+        for item in ["fn f() {}", "mod m;"] {
+            let out = norm(&announce(ts(""), ts(item)));
+            assert!(out.starts_with("::core::compile_error!"), "{}", out);
+            assert!(out.ends_with("\"}"), "{}", out);
+        }
+    }
     use template_quote::ToTokens;
 
     #[test]
@@ -493,13 +554,13 @@ mod tests {
         ));
         assert!(
             out.starts_with(
-                "a::check!{@announce_format\"2\"@__announce_attrs[a::check!,b::check!,::l::announce::__private::finish!]{[",
+                "a::check!{@announce_format\"2\"[a::check!,b::check!,::l::announce::__private::finish!]S!=>[]{pubstructS{puba:u8}}{[",
             ),
             "{}",
             out
         );
         assert!(
-            out.contains(";attr(announce=::l::announce,meta=m::info,a::check,b::check(x)){pubstructS{puba:u8}}]}}"),
+            out.contains(";attr(announce=::l::announce,meta=m::info,a::check,b::check(x))]}}"),
             "{}",
             out
         );
@@ -515,7 +576,7 @@ mod tests {
             ts("pub struct S;"),
         ));
         assert!(
-            !out.contains("__announce_attrs") && out.contains("Capture"),
+            !out.contains("finish!") && out.contains("Capture"),
             "{}",
             out
         );
@@ -560,8 +621,8 @@ mod tests {
             assert!(!has_invisible_group(&out), "{}", out);
             let out = norm(&out);
             assert!(
-                out.ends_with(&format!(
-                    "{}pubtypeN=(&'static(dynA+B),[u8;(1+2)*3]);}}]}}}}",
+                out.contains(&format!(
+                    "N!=>[]{{{}pubtypeN=(&'static(dynA+B),[u8;(1+2)*3]);}}{{[",
                     attrs.replace(' ', "")
                 )),
                 "{}",
@@ -592,14 +653,13 @@ mod tests {
         let mut queries = 0;
         let mut out = announce(attr.clone(), item.clone());
         for _ in 0..20 {
-            if norm(&out).contains("@__announce_attrs") {
+            let query = syn::parse2::<syn::Macro>(out.clone())
+                .ok()
+                .and_then(|m| syn::parse2::<format::Input>(m.tokens).ok())
+                .filter(|input| input.is_attrs_query());
+            if let Some(q) = query {
                 // Play the checks: each adds its `attrs(..)`, `finish!` ends the query.
                 queries += 1;
-                let group = match out.clone().into_iter().last() {
-                    Some(proc_macro2::TokenTree::Group(g)) => g,
-                    _ => panic!("{}", out),
-                };
-                let q: check::Query = syn::parse2(group.stream()).unwrap();
                 let mut names = OwnedAttrs::new();
                 for c in &q.list.0 {
                     let text: String = norm(&c.to_token_stream()).replace('!', "");
@@ -609,8 +669,12 @@ mod tests {
                         }
                     }
                 }
-                let (state, last) = (&q.state, q.list.0.last().unwrap());
-                out = finish(quote! { @__announce_attrs [ #last ] { #state #names } });
+                let mut entry = q.entries[0].clone();
+                if !names.is_empty() {
+                    entry.meta.push(syn::parse2(quote! { #names }).unwrap());
+                }
+                let (last, rest) = (q.list.0.last().unwrap(), &q.rest);
+                out = finish(quote! { [ #last ] #entry #rest });
                 continue;
             }
             if norm(&out).contains("Capture") {
@@ -658,7 +722,7 @@ mod tests {
             ts("#[other] #[my_lib(x)] pub struct S;"),
         ));
         assert!(
-            first.starts_with("a::check!{@announce_format\"2\"@__announce_attrs"),
+            first.starts_with("a::check!{@announce_format\"2\"[a::check!,"),
             "{}",
             first
         );
@@ -759,7 +823,7 @@ mod tests {
             assert_eq!(out.matches("pubstructS").count(), 1, "{}", out);
             let out = norm(&announce(ts(&format!("{}, a::check", attr)), ts(&item)));
             assert!(
-                out.starts_with("a::check!{@announce_format\"2\"@__announce_attrs"),
+                out.starts_with("a::check!{@announce_format\"2\"[a::check!,"),
                 "{}",
                 out
             );

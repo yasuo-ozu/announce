@@ -247,7 +247,7 @@ pub mod derive {
     /// It owns no attributes, and answers the attribute query all the same.
     #[proc_macro]
     pub fn no_tuple(input: TokenStream) -> TokenStream {
-        announce::check::check(input.into(), &[], |ci| match &ci.item {
+        announce::check::checker(input.into(), &[], |ci| match &ci.item {
             syn::Item::Struct(s) if matches!(s.fields, syn::Fields::Unnamed(_)) => {
                 let msg = format!("this macro does not support tuple structs ({})", ci.args);
                 Err(syn::Error::new_spanned(&s.fields, msg))
@@ -260,7 +260,7 @@ pub mod derive {
     /// Owns the attribute `my_lib`, and rejects `#[my_lib(bad)]` anywhere in the item.
     #[proc_macro]
     pub fn lib_check(input: TokenStream) -> TokenStream {
-        announce::check::check(input.into(), &[syn::parse_quote!(my_lib)], |ci| {
+        announce::check::checker(input.into(), &[syn::parse_quote!(my_lib)], |ci| {
             for attr in ci.owned_attributes() {
                 if matches!(attr.parse_args::<syn::Ident>(), Ok(i) if i == "bad") {
                     return Err(syn::Error::new_spanned(
@@ -277,7 +277,7 @@ pub mod derive {
     /// Owns the attributes `other` and `tag`, and rejects `#[other(forbidden)]`.
     #[proc_macro]
     pub fn other_check(input: TokenStream) -> TokenStream {
-        announce::check::check(
+        announce::check::checker(
             input.into(),
             &[syn::parse_quote!(other), syn::parse_quote!(tag)],
             |ci| {
@@ -303,7 +303,7 @@ pub mod derive {
     /// string for each owned attribute (without spaces), in source order.
     #[proc_macro]
     pub fn record_attrs(input: TokenStream) -> TokenStream {
-        announce::check::check(input.into(), &[syn::parse_quote!(my_lib)], |ci| {
+        announce::check::checker(input.into(), &[syn::parse_quote!(my_lib)], |ci| {
             let name = match &ci.item {
                 syn::Item::Struct(s) => s.ident.to_string(),
                 syn::Item::Enum(s) => s.ident.to_string(),
@@ -339,7 +339,7 @@ pub mod derive {
     /// Owns an attribute that rustc uses: always an error where it is used.
     #[proc_macro]
     pub fn doc_owner(input: TokenStream) -> TokenStream {
-        announce::check::check(input.into(), &[syn::parse_quote!(doc)], |_| {
+        announce::check::checker(input.into(), &[syn::parse_quote!(doc)], |_| {
             Ok(TokenStream2::new())
         })
         .into()
@@ -347,11 +347,11 @@ pub mod derive {
 
     /// A check that reads the attribute query by hand and asserts that the list is headed by
     /// this very macro (`head_probe!`, whatever path it is written with). It owns `probed`,
-    /// and answers with `Query::answer`, which drops the head and calls the next element.
+    /// and answers with `Input::answer`, which drops the head and calls the next element.
     #[proc_macro]
     pub fn head_probe(input: TokenStream) -> TokenStream {
         use announce::check::CheckCall;
-        use announce::format::{Cont, OwnedAttrs};
+        use announce::format::Cont;
         match syn::parse::<CheckCall>(input) {
             Ok(CheckCall::Query(q)) => {
                 let is_me = matches!(
@@ -374,8 +374,7 @@ pub mod derive {
                         .to_compile_error()
                         .into();
                 }
-                q.answer(&OwnedAttrs::from_idents([syn::parse_quote!(probed)]))
-                    .into()
+                q.answer(&[syn::parse_quote!(probed)]).into()
             }
             Ok(CheckCall::Run(_)) => TokenStream::new(),
             Err(e) => e.to_compile_error().into(),
@@ -387,29 +386,6 @@ pub mod derive {
     pub fn old_style_check(input: TokenStream) -> TokenStream {
         match syn::parse::<announce::check::CheckInput>(input) {
             Ok(_) => TokenStream::new(),
-            Err(e) => e.to_compile_error().into(),
-        }
-    }
-
-    /// `check_marker!(TYPE)`: best-effort `announce::Announce` check for a type.
-    /// `check_marker!(crate = PATH, TYPE)` names the `announce` crate.
-    #[proc_macro]
-    pub fn check_marker(input: TokenStream) -> TokenStream {
-        struct Marker(syn::Path, syn::Type);
-        impl syn::parse::Parse for Marker {
-            fn parse(input: syn::parse::ParseStream) -> syn::Result<Self> {
-                let mut krate = syn::parse_quote!(::announce);
-                if input.peek(syn::Token![crate]) && input.peek2(syn::Token![=]) {
-                    input.parse::<syn::Token![crate]>()?;
-                    input.parse::<syn::Token![=]>()?;
-                    krate = input.parse()?;
-                    input.parse::<syn::Token![,]>()?;
-                }
-                Ok(Marker(krate, input.parse()?))
-            }
-        }
-        match syn::parse::<Marker>(input) {
-            Ok(Marker(krate, ty)) => announce::check::check_type(&krate, &ty).into(),
             Err(e) => e.to_compile_error().into(),
         }
     }
@@ -553,14 +529,18 @@ pub mod derive {
             let mut rows = Vec::new();
             for e in input.entries_in_order() {
                 let owned = e.owned_attrs();
-                let names: Vec<String> = owned.names().iter().map(|n| n.to_string()).collect();
-                let item = e.item()?;
-                let stripped = e.item_without_owned_attrs()?;
+                let names: Vec<String> = owned.iter().map(|n| n.to_string()).collect();
+                // The owned attributes that are left in the stripped item.
+                let left = announce::check::CheckInput {
+                    args: Default::default(),
+                    item: e.item_without_owned_attrs()?,
+                    owned_attrs: owned,
+                };
                 rows.push(format!(
                     "{}|{}|{}",
                     names.join(","),
-                    owned.find(&item).len(),
-                    owned.find(&stripped).len()
+                    e.owned_attributes()?.len(),
+                    left.owned_attributes().len()
                 ));
             }
             Ok(quote! { pub const #name: &[&str] = &[ #(#rows),* ]; })
@@ -585,12 +565,7 @@ pub mod derive {
             let mut owned = Vec::new();
             let mut metas = Vec::new();
             for e in input.entries_in_order() {
-                let names: Vec<String> = e
-                    .owned_attrs()
-                    .names()
-                    .iter()
-                    .map(|n| n.to_string())
-                    .collect();
+                let names: Vec<String> = e.owned_attrs().iter().map(|n| n.to_string()).collect();
                 owned.push(names.join(","));
                 metas.push(
                     e.meta
@@ -922,7 +897,7 @@ pub mod derive {
     /// an error (the constant would be defined twice). It owns no attributes.
     #[proc_macro]
     pub fn tick(input: TokenStream) -> TokenStream {
-        announce::check::check(input.into(), &[], |ci| {
+        announce::check::checker(input.into(), &[], |ci| {
             let name = match &ci.item {
                 syn::Item::Struct(s) => s.ident.to_string(),
                 syn::Item::Enum(s) => s.ident.to_string(),
@@ -992,34 +967,13 @@ pub mod derive {
             std::cell::RefCell::new(std::collections::HashMap::new());
     }
 
-    /// The name of the item in the state of an attribute query
-    /// (`[RANDOM; attr (OPTIONS) { ITEM }] attrs(..)*`): the identifier after the first
-    /// `struct`, `enum`, `union` or `trait` in it.
-    fn queried_item(state: &TokenStream2) -> String {
-        use proc_macro2::TokenTree;
-        fn find(ts: TokenStream2) -> Option<String> {
-            let mut prev_kw = false;
-            for t in ts {
-                match t {
-                    TokenTree::Ident(i) if prev_kw => return Some(i.to_string()),
-                    TokenTree::Ident(i) => {
-                        prev_kw = matches!(
-                            i.to_string().as_str(),
-                            "struct" | "enum" | "union" | "trait"
-                        )
-                    }
-                    TokenTree::Group(g) => {
-                        if let Some(found) = find(g.stream()) {
-                            return Some(found);
-                        }
-                        prev_kw = false;
-                    }
-                    _ => prev_kw = false,
-                }
-            }
-            None
-        }
-        find(state.clone()).unwrap_or_default()
+    /// The name of the item of an attribute query: the key of its one entry (`NAME!`).
+    fn queried_item(query: &announce::format::Input) -> String {
+        query
+            .entries
+            .first()
+            .and_then(|e| e.key.path().segments.last().map(|s| s.ident.to_string()))
+            .unwrap_or_default()
     }
 
     /// A check that counts the queries it is asked. It answers the query of an item with the
@@ -1029,20 +983,19 @@ pub mod derive {
     #[proc_macro]
     pub fn count_query(input: TokenStream) -> TokenStream {
         use announce::check::CheckCall;
-        use announce::format::OwnedAttrs;
         match syn::parse::<CheckCall>(input) {
             Ok(CheckCall::Query(q)) => {
-                let item = queried_item(&q.state);
+                let item = queried_item(&q);
                 let n = QUERIES.with(|c| {
                     let mut c = c.borrow_mut();
                     let n = c.entry(item).or_insert(0);
                     *n += 1;
                     *n - 1
                 });
-                q.answer(&OwnedAttrs::from_idents([syn::Ident::new(
+                q.answer(&[syn::Ident::new(
                     &format!("queried_{}", n),
                     proc_macro2::Span::call_site(),
-                )]))
+                )])
                 .into()
             }
             Ok(CheckCall::Run(_)) => TokenStream::new(),
@@ -1321,8 +1274,8 @@ pub mod defs {
         #[macro_export]
         #[doc(hidden)]
         macro_rules! record_item {
-            (@announce_format "2" @__announce_attrs [ $($hp:ident)? $(:: $hs:ident)* ! , $($np:ident)? $(:: $ns:ident)* ! $(, $($rest:tt)*)? ] { $($state:tt)* }) => {
-                $($np)? $(:: $ns)* ! { @announce_format "2" @__announce_attrs [ $($np)? $(:: $ns)* ! $(, $($rest)*)? ] { $($state)* } }
+            (@announce_format "2" [ $($hp:ident)? $(:: $hs:ident)* ! , $($np:ident)? $(:: $ns:ident)* ! $(, $($rest:tt)*)? ] $key:ident ! => [ $($meta:tt)* ] { $($item:tt)* } $state:tt) => {
+                $($np)? $(:: $ns)* ! { @announce_format "2" [ $($np)? $(:: $ns)* ! $(, $($rest)*)? ] $key ! => [ $($meta)* ] { $($item)* } $state }
             };
             (@announce_format "2" ($($args:tt)*), $($item:tt)*) => {
                 /// What the check received.
@@ -2737,8 +2690,8 @@ pub mod defs {
         /// `rules` (the one arm every check needs), and does nothing else.
         #[macro_export]
         macro_rules! rules_check {
-            (@announce_format "2" @__announce_attrs [ $($hp:ident)? $(:: $hs:ident)* ! , $($np:ident)? $(:: $ns:ident)* ! $(, $($rest:tt)*)? ] { $($state:tt)* }) => {
-                $($np)? $(:: $ns)* ! { @announce_format "2" @__announce_attrs [ $($np)? $(:: $ns)* ! $(, $($rest)*)? ] { $($state)* attrs(rules) } }
+            (@announce_format "2" [ $($hp:ident)? $(:: $hs:ident)* ! , $($np:ident)? $(:: $ns:ident)* ! $(, $($rest:tt)*)? ] $key:ident ! => [ $($meta:tt)* ] { $($item:tt)* } $state:tt) => {
+                $($np)? $(:: $ns)* ! { @announce_format "2" [ $($np)? $(:: $ns)* ! $(, $($rest)*)? ] $key ! => [ $($meta)* attrs(rules), ] { $($item)* } $state }
             };
             (@announce_format "2" ($($args:tt)*), $($item:tt)*) => {};
         }
@@ -2746,8 +2699,8 @@ pub mod defs {
         /// A `macro_rules!` check that owns nothing: it forwards the state unchanged.
         #[macro_export]
         macro_rules! plain_rules_check {
-            (@announce_format "2" @__announce_attrs [ $($hp:ident)? $(:: $hs:ident)* ! , $($np:ident)? $(:: $ns:ident)* ! $(, $($rest:tt)*)? ] { $($state:tt)* }) => {
-                $($np)? $(:: $ns)* ! { @announce_format "2" @__announce_attrs [ $($np)? $(:: $ns)* ! $(, $($rest)*)? ] { $($state)* } }
+            (@announce_format "2" [ $($hp:ident)? $(:: $hs:ident)* ! , $($np:ident)? $(:: $ns:ident)* ! $(, $($rest:tt)*)? ] $key:ident ! => [ $($meta:tt)* ] { $($item:tt)* } $state:tt) => {
+                $($np)? $(:: $ns)* ! { @announce_format "2" [ $($np)? $(:: $ns)* ! $(, $($rest)*)? ] $key ! => [ $($meta)* ] { $($item)* } $state }
             };
             (@announce_format "2" ($($args:tt)*), $($item:tt)*) => {};
         }
@@ -2758,8 +2711,8 @@ pub mod defs {
         /// prefix as optional, so it also answers a query by hand.
         #[macro_export]
         macro_rules! unprefixed_rules_check {
-            ($(@announce_format "2")? @__announce_attrs [ $($hp:ident)? $(:: $hs:ident)* ! , $($np:ident)? $(:: $ns:ident)* ! $(, $($rest:tt)*)? ] { $($state:tt)* }) => {
-                $($np)? $(:: $ns)* ! { @__announce_attrs [ $($np)? $(:: $ns)* ! $(, $($rest)*)? ] { $($state)* attrs(unprefixed) } }
+            ($(@announce_format "2")? [ $($hp:ident)? $(:: $hs:ident)* ! , $($np:ident)? $(:: $ns:ident)* ! $(, $($rest:tt)*)? ] $key:ident ! => [ $($meta:tt)* ] { $($item:tt)* } $state:tt) => {
+                $($np)? $(:: $ns)* ! { [ $($np)? $(:: $ns)* ! $(, $($rest)*)? ] $key ! => [ $($meta)* attrs(unprefixed), ] { $($item)* } $state }
             };
             ($(@announce_format "2")? ($($args:tt)*), $($item:tt)*) => {};
         }
@@ -2771,8 +2724,8 @@ pub mod defs {
         // `crate::head_check` in the pattern is the path the item below writes, on purpose.
         #[allow(clippy::crate_in_macro_def)]
         macro_rules! head_check {
-            (@announce_format "2" @__announce_attrs [ crate::head_check ! , $($np:ident)? $(:: $ns:ident)* ! $(, $($rest:tt)*)? ] { $($state:tt)* }) => {
-                $($np)? $(:: $ns)* ! { @announce_format "2" @__announce_attrs [ $($np)? $(:: $ns)* ! $(, $($rest)*)? ] { $($state)* attrs(head_seen) } }
+            (@announce_format "2" [ crate::head_check ! , $($np:ident)? $(:: $ns:ident)* ! $(, $($rest:tt)*)? ] $key:ident ! => [ $($meta:tt)* ] { $($item:tt)* } $state:tt) => {
+                $($np)? $(:: $ns)* ! { @announce_format "2" [ $($np)? $(:: $ns)* ! $(, $($rest)*)? ] $key ! => [ $($meta)* attrs(head_seen), ] { $($item)* } $state }
             };
             (@announce_format "2" ($($args:tt)*), $($item:tt)*) => {};
         }
@@ -5312,7 +5265,7 @@ pub mod machinery {
     /// machinery sends the same query as `#[announce]`.
     #[proc_macro]
     pub fn owner(input: TokenStream) -> TokenStream {
-        announce::check::check(input.into(), &[syn::parse_quote!(field_attr)], |ci| {
+        announce::check::checker(input.into(), &[syn::parse_quote!(field_attr)], |ci| {
             for attr in ci.owned_attributes() {
                 if matches!(attr.parse_args::<syn::Ident>(), Ok(i) if i == "bad") {
                     return Err(syn::Error::new_spanned(

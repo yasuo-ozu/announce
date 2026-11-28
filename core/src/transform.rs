@@ -1,19 +1,25 @@
-//! Transformers: list elements that rewrite the newest entry and forward:
-//! `announce::transform`.
+//! Tools to write a *transformer*: a macro that rewrites a definition before the callback gets
+//! it. This module is for the authors of transformers.
 //!
-//! - [`transformer()`] runs a transformer: the body of a `#[proc_macro]` that rewrites the
-//!   newest [`Entry`].
-//! - [`signature_only()`] strips an item down to its signatures, for a transformer that does
-//!   what `announce::signature_only!` does.
-//!
-//! The caller places a transformer right after the definition it rewrites:
+//! `#[announce]` emits a *trampoline* next to an item. A call to a trampoline names a list of
+//! macros. Each trampoline in the list adds an *entry*: the item with its `META`, the list of
+//! extra data that the definer attached. The last macro of the list is the *callback*, which
+//! gets all the entries. The caller puts a transformer in the list right after the definition it
+//! rewrites:
 //!
 //! ```text
 //! Partly! { [Partly!, my_lib::public_fields!, cb!] REST }
 //! ```
 //!
-//! `public_fields!` rewrites the newest entry (item and/or META) and forwards
-//! to `cb!`. The definer writes a plain `#[announce]`.
+//! Here `public_fields!` is the transformer. It rewrites the newest [`Entry`], the one that
+//! `Partly!` just added: the item, the `META`, or both. Then it forwards the call to `cb!`.
+//! `REST` stands for the tokens that `cb!` gets unchanged. The definer writes a plain
+//! `#[announce]`: the caller chooses the transformer.
+//!
+//! - [`transformer()`] runs a transformer. It is the body of a `#[proc_macro]` that rewrites the
+//!   newest [`Entry`].
+//! - [`signature_only()`] strips an item down to its signatures. Use it in a transformer that
+//!   does what `announce::signature_only!` does.
 
 use crate::format::{Entry, Input};
 use crate::tokens::contains_ident;
@@ -57,18 +63,19 @@ impl Input {
 ///   rewritten one, or a `syn::Error`.
 ///
 /// The result forwards the input, with the newest entry replaced by the rewritten one, to the
-/// next element of the list ([`Input::forward`]). A `syn::Error` (the input does not parse,
-/// there is no entry, the transformer is the last element of the list, or `f` fails) becomes a
+/// next element of the list ([`Input::forward`]). A `syn::Error` (the input does not parse, it is
+/// the attribute query that `#[announce]` sends to its checks ([`Input::is_attrs_query`]), there
+/// is no entry, the transformer is the last element of the list, or `f` fails) becomes a
 /// `compile_error!`, so the result can be returned from the proc macro as it is.
-///
-/// In a proc-macro crate this is a `#[proc_macro]` function. A doctest cannot define a proc
-/// macro, so the example has no attribute, and `proc_macro` stands for `proc_macro2`.
 ///
 /// ```
 /// # use announce_core as announce;
 /// # use proc_macro2 as proc_macro;
 /// # use template_quote as quote;
 /// /// Drops non-`pub` fields and lists the kept ones in META.
+/// # const _: &str = stringify! {
+/// #[proc_macro]
+/// # };
 /// pub fn public_fields(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
 ///     announce::transform::transformer(input.into(), |mut entry| {
 ///         // `entry` is an `announce::format::Entry`.
@@ -118,10 +125,14 @@ impl Input {
 /// // Nothing to transform, and nothing to forward to.
 /// assert!(run(syn::parse_quote! { [t!, cb!] REST }).contains("compile_error"));
 /// assert!(run(syn::parse_quote! { [t!] a::S! => [] { struct S; } REST }).contains("compile_error"));
+/// // The attribute query is for checks: a transformer that gets it reports an error.
+/// let query = syn::parse_quote! { [t!, ::announce::__private::finish!] S! => [] { struct S; } };
+/// assert!(run(query).contains("attribute query"));
 /// ```
 pub fn transformer(input: TokenStream, f: impl FnOnce(Entry) -> Result<Entry>) -> TokenStream {
     let run = || -> Result<TokenStream> {
         let input: Input = syn::parse2(input)?;
+        input.refuse_query("transformer")?;
         let newest = input.newest().cloned().ok_or_else(|| {
             Error::new(
                 proc_macro2::Span::call_site(),

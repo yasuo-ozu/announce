@@ -81,7 +81,9 @@
 ///   (`Rules::primitive` of type-leak). Default: `true`. The type of a
 ///   const parameter (`const N: u8`) is copied as written either way.
 /// - `allow_std_prelude = bool`: bare names of the std prelude need no repeater
-///   (`Rules::prelude` of type-leak). Default: `false`.
+///   (`Rules::prelude` of type-leak). It also allows `TryFrom`, `TryInto` and `FromIterator`,
+///   which are in the 2021 prelude only: a copy in a crate of edition 2015 or 2018 cannot resolve
+///   them. Default: `false`.
 /// - `emit_item = bool`: with `false`, emit only the trampoline, not the item.
 ///   Default: `true`. See [Inline modules](#inline-modules).
 /// - `layout = auto | single | direct` (advanced): how the trampoline holds the item.
@@ -180,9 +182,10 @@
 /// - `#[announce]` **removes** the owned attributes from the item it emits, so rustc never
 ///   sees them.
 /// - The item that callbacks receive **keeps** them. `META` lists the names as
-///   `attrs(my_lib, other)`. A callback reads them with `announce::format::Entry::owned_attrs`
-///   (`OwnedAttrs::find` on `Entry::item`). A callback that emits the item itself must remove
-///   them first: `announce::format::Entry::item_resolved` and `item_without_owned_attrs` do.
+///   `attrs(my_lib, other)`. A callback reads the names with `announce::format::Entry::owned_attrs`
+///   and the attributes with `announce::format::Entry::owned_attributes`. A callback that emits
+///   the item itself must remove them first: `announce::format::Entry::item_resolved` and
+///   `item_without_owned_attrs` do.
 /// - The check gets the item **with** them. It can validate them, and its `compile_error!`
 ///   points at the attribute.
 ///
@@ -195,7 +198,7 @@
 /// other macros on the item see the owned attributes, and must leave them alone.
 ///
 /// With checks, `#[announce]` first asks each check which attribute names it owns.
-/// **Every check must answer**, even one that owns none. `announce::check::check` answers
+/// **Every check must answer**, even one that owns none. `announce::check::checker` answers
 /// for a proc-macro check. A `macro_rules!` check needs one more arm. The exact rules and
 /// the protocol are in [`announce::check`].
 ///
@@ -251,7 +254,10 @@
 ///   written, so the module of the definition must not shadow them: a `struct u8;` there is
 ///   an error at the definition.
 /// - The std prelude, only with `allow_std_prelude = true` ([`prelude`] has the names). It is
-///   off by default, because the caller's prelude may differ.
+///   off by default, because the caller's prelude may differ. With the option, `TryFrom`,
+///   `TryInto` and `FromIterator` are allowed too. They are in the 2021 prelude, which [`prelude`]
+///   leaves out, so a copy in a crate of edition 2015 or 2018 cannot resolve them. Other names of
+///   later preludes (`Future`, `IntoFuture`) are not allowed.
 ///
 /// And two promises, for what type-leak cannot see in the syntax. A name alone in generic
 /// arguments (`Item` in `T: ::core::convert::AsRef<Item>`) is a type, not a const
@@ -334,9 +340,10 @@
 ///
 /// `#[announce]` reports these, all at once.
 ///
-/// - Without a `repeater`, an item with relative types gets one error, at its name, that lists
-///   them. Add the option, or write the paths absolutely. A type alias takes no `repeater`:
-///   write `::core::option::Option<crate::Local>`, not `Option<Local>`.
+/// - Without a `repeater`, an item with relative types gets one error at each of them, once for
+///   the same text. It starts with `announce:` and says why, and that the fix is an absolute path
+///   or a `repeater` (and how to define it). A type alias takes no `repeater`: write
+///   `::core::option::Option<crate::Local>`, not `Option<Local>`.
 /// - Without a `repeater`, every error that type-leak finds in the item as written, in its own
 ///   words and at its own tokens. They are errors in an alias too.
 /// - With a `repeater`, none of type-leak's: they are in the table. A `repeater` on a type alias
@@ -509,14 +516,6 @@ pub use announce_macros::signature_only;
 ///
 /// A consumer can require `T: Announce` next to a trampoline call. That gives a
 /// clear error when the callee was not announced.
-#[cfg_attr(
-    feature = "proc-macro-api",
-    doc = "[`check::check_type`] and [`check::check_trait`] write that bound."
-)]
-#[cfg_attr(
-    not(feature = "proc-macro-api"),
-    doc = "`announce::check::check_type` and `announce::check::check_trait` write that bound. They need the feature `proc-macro-api`."
-)]
 #[cfg_attr(
     announce_diagnostic,
     diagnostic::on_unimplemented(

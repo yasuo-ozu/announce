@@ -5,8 +5,8 @@ use subcrate::subcrate;
 
 #[subcrate(
     ::announce,
-    should_error = "add `repeater = ..` to the `#[announce]`, or write these types with absolute paths: `u8`",
-    should_spanned = "NoPrim",
+    should_error = "announce: `u8` is relative to this crate, so it may not resolve where a callback copies the item: write it with an absolute path, or add `repeater = crate::__repeater` to the `#[announce]` (define the module with `announce::define_repeater!(crate::__repeater)`)",
+    should_spanned = "u8",
     should_error = "expected boolean literal",
     should_spanned = "yes",
     should_error = "aborting due to 2 previous errors\n"
@@ -152,6 +152,21 @@ pub mod key_given_twice {
     pub struct T;
 }
 
+// The same option twice with the same value is one: a macro that adds it to an attribute may not
+// see that it is there. Every error in the options is reported at once, each at its own tokens.
+#[subcrate(
+    ::announce,
+    should_error = "unknown announce option",
+    should_spanned = "bogus",
+    should_error = "`layout` is `auto`, `single` or `direct`",
+    should_spanned = "fast",
+    should_error = "aborting due to 2 previous errors\n"
+)]
+pub mod every_option_error_at_once {
+    #[announce::announce(announce = ::announce, announce = ::announce, bogus = 1, layout = fast)]
+    pub struct S;
+}
+
 // A `meta` entry (or a check) with the bare name of an element that announce writes in META
 // (`mock`, `type_leak`, `attrs`) is an error at the name: the readers of META would take it for
 // announce's own. A path (`my_lib::mock`) is the definer's own and is fine.
@@ -190,11 +205,11 @@ pub mod reserved_meta_names {
     should_spanned = "fn",
     // The errors of type-leak and the relative types are errors at the definition through the
     // machinery too: in type-leak's own words at the user's tokens, and in announce's, at the
-    // name of the user's item.
+    // user's type.
     should_error = "use absolute path: 'Base'",
     should_spanned = "Base",
-    should_error = "add `repeater = ..` to the `#[announce]`, or write these types with absolute paths: `Local`",
-    should_spanned = "Bounded",
+    should_error = "announce: `Local` is relative to this crate, so it may not resolve where a callback copies the item: write it with an absolute path, or add `repeater = crate::__repeater` to the `#[announce]` (define the module with `announce::define_repeater!(crate::__repeater)`)",
+    should_spanned = "Local",
     should_error = "aborting due to 4 previous errors\n"
 )]
 pub mod machinery_errors {
@@ -383,4 +398,22 @@ pub mod cfg_gone {
     // A true `#[cfg]` leaves the trampoline: the call below resolves (and is the only
     // one of the four that does; trampoline.rs expands it).
     Present! { [announce_test_defs::gone::Present!, cb!] }
+}
+
+// An error in the options keeps the item: its uses compile, and the error is the only one.
+#[subcrate(
+    ::announce,
+    should_error = "unknown announce option",
+    should_spanned = "bogus",
+    should_error = "aborting due to 1 previous error\n"
+)]
+pub mod an_options_error_keeps_the_item {
+    #[announce::announce(bogus = 1)]
+    pub struct S {
+        pub a: u8,
+    }
+
+    pub fn a(s: S) -> u8 {
+        s.a
+    }
 }

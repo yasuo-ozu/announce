@@ -411,7 +411,7 @@ pub mod macros {
     /// Owns the attribute `my_lib`.
     #[proc_macro]
     pub fn lib_check(input: TokenStream) -> TokenStream {
-        announce::check::check(input.into(), &[syn::parse_quote!(my_lib)], |_| {
+        announce::check::checker(input.into(), &[syn::parse_quote!(my_lib)], |_| {
             Ok(proc_macro2::TokenStream::new())
         })
         .into()
@@ -420,7 +420,7 @@ pub mod macros {
     /// Owns the attributes `other` and `tag`.
     #[proc_macro]
     pub fn other_check(input: TokenStream) -> TokenStream {
-        announce::check::check(
+        announce::check::checker(
             input.into(),
             &[syn::parse_quote!(other), syn::parse_quote!(tag)],
             |_| Ok(proc_macro2::TokenStream::new()),
@@ -432,7 +432,7 @@ pub mod macros {
     /// `pub const TICK_<ITEM>_<NAME>: u8 = 0;`. It owns no attributes.
     #[proc_macro]
     pub fn tick(input: TokenStream) -> TokenStream {
-        announce::check::check(input.into(), &[], |ci| {
+        announce::check::checker(input.into(), &[], |ci| {
             let name = match &ci.item {
                 syn::Item::Struct(s) => s.ident.to_string(),
                 other => return Err(syn::Error::new_spanned(other, "tick: a struct only")),

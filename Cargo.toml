@@ -11,7 +11,7 @@ readme = "README.md"
 build = "build.rs"
 # This package is the root of the repository: publish only the crate itself,
 # not the other workspace members, tests/, bench/, tools/ or the logo.
-include = ["src/**/*", "build.rs", "README.md", "CHANGELOG.md", "LICENSE", "Cargo.toml"]
+include = ["src/**/*", "build.rs", "README.md", "LICENSE", "Cargo.toml"]
 # The tests are the package `announce-tests` in tests/, not targets of this one.
 autotests = false
 

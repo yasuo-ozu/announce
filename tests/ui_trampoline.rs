@@ -177,7 +177,6 @@ pub mod large_errors {
     announce_test_derive = derive,
     should_error = "incompatible wire format",
     should_spanned = "\"1\"",
-    should_error = "invalid trampoline input",
     should_error = "this error originates in the macro `announce_test_defs::kinds::Greet`",
     should_error = "this error originates in the macro `announce_test_defs::kinds::with_macro`",
     should_error = "this error originates in the macro `announce_test_defs::large::BigTrait`",
@@ -192,16 +191,15 @@ pub mod format_mismatch {
     // A proc-macro callback (`announce::format::Input`).
     announce_test_derive::format_report! { @announce_format "1" [announce_test_derive::format_report!] A }
 
-    // A proc-macro check, called by the definition (`announce::check::check`).
+    // A proc-macro check, called by the definition (`announce::check::checker`).
     announce_test_derive::no_tuple! { @announce_format "1" (), struct S { a: u8 } }
 
     // The end of the attribute query (`finish!`).
     announce::__private::finish! {
-        @announce_format "1" @__announce_attrs [announce::__private::finish!] { [1u64; attr () { struct T; }] }
+        @announce_format "1" [announce::__private::finish!] T! => [] { struct T; } { [1u64; attr ()] }
     }
 
-    // A trampoline is a `macro_rules!`: it cannot compare versions, and its error says
-    // which one it takes.
+    // A trampoline (a `macro_rules!`) names both versions too.
     announce_test_defs::kinds::Greet! {
         @announce_format "1" [announce_test_defs::kinds::Greet!, announce_test_derive::format_report!] B
     }

@@ -12,13 +12,10 @@ use syn::Result;
 /// - `f` is the callback itself. It gets the parsed [`Input`] by value and returns the
 ///   tokens to emit, or a `syn::Error`.
 ///
-/// A `syn::Error` (the input does not parse as an [`Input`], or `f` fails) becomes a
+/// A `syn::Error` (the input does not parse as an [`Input`], it is the attribute query that
+/// `#[announce]` sends to its checks ([`Input::is_attrs_query`]), or `f` fails) becomes a
 /// `compile_error!` in the result, so the result can be returned from the proc macro
 /// as it is.
-///
-/// In a proc-macro crate this is a `#[proc_macro]` function. The example is run as a
-/// doctest, which cannot define a proc macro: it has no attribute, and `proc_macro`
-/// stands for `proc_macro2`.
 ///
 /// ```
 /// # use announce_core as announce;
@@ -32,6 +29,9 @@ use syn::Result;
 /// #     Ok(template_quote::quote!(const COUNT: usize = #n;))
 /// # }
 /// /// Receives trait definitions.
+/// # const _: &str = stringify! {
+/// #[proc_macro]
+/// # };
 /// pub fn my_callback(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
 ///     announce::format::callback(input.into(), |input| {
 ///         // `input` is an `announce::format::Input`.
@@ -73,9 +73,15 @@ use syn::Result;
 /// // Input that is not a callback input, and an error of the callback.
 /// assert!(run(syn::parse_quote! { not a callback input }).contains("compile_error"));
 /// assert!(run(syn::parse_quote! { [cb!] 1 + 1 }).contains("compile_error"));
+/// // The attribute query is for checks: a callback that gets it reports an error.
+/// let query = syn::parse_quote! { [a::check!, ::announce::__private::finish!] S! => [] { struct S; } COUNT };
+/// assert!(run(query).contains("attribute query"));
 /// ```
 pub fn callback(input: TokenStream, f: impl FnOnce(Input) -> Result<TokenStream>) -> TokenStream {
     syn::parse2::<Input>(input)
-        .and_then(f)
+        .and_then(|input| {
+            input.refuse_query("callback")?;
+            f(input)
+        })
         .unwrap_or_else(|e| e.to_compile_error())
 }

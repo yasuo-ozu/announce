@@ -45,15 +45,14 @@ pub(crate) fn payload(item: TokenStream) -> Option<TokenStream> {
 /// item once, and a real `$` to un-escape an item or a META that has `$` in it. The payload of
 /// the dummy starts with `@announce_format "2"`, which is moved to the front of the call.
 ///
-/// In a proc-macro crate this is a `#[proc_macro_derive(Parse)]` function. The example is run
-/// as a doctest, which cannot define a proc macro: it has no attribute, and `proc_macro`
-/// stands for `proc_macro2`.
-///
 /// ```
 /// # use announce_core as announce;
 /// # use announce::format::{Cont, ContList};
 /// # use proc_macro2 as proc_macro;
 /// # use proc_macro::TokenStream;
+/// # const _: &str = stringify! {
+/// #[proc_macro_derive(Parse)]
+/// # };
 /// pub fn derive_parse(input: TokenStream) -> TokenStream {
 ///     if let Some(out) = announce::format::redirect(input.clone().into(), &syn::parse_quote!(::pars::ParseAnnounce)) {
 ///         return out.into();

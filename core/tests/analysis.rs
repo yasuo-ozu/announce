@@ -41,13 +41,29 @@ const PRIMITIVES: &[&str] = &[
     "u128", "usize", "f32", "f64",
 ];
 
-/// The sentence of the error at the definition of an item without a `repeater` that has types
-/// that need one: what the definer can do. The types follow, ``: `A`, `B` ``.
-const FIX: &str =
-    "add `repeater = ..` to the `#[announce]`, or write these types with absolute paths";
+/// The error at the definition of announce itself, one at each type of an item without a
+/// `repeater` that needs one: ``announce: `TYPE` `` and this sentence, then what the definer can
+/// do ([`FIX`], or [`FIX_ALIAS`] for a type alias, which takes no `repeater`).
+const REASON: &str =
+    "` is relative to this crate, so it may not resolve where a callback copies the item";
+
+/// What the definer can do, for a struct, enum, union and trait.
+const FIX: &str = ": write it with an absolute path, or add `repeater = crate::__repeater` to the \
+                   `#[announce]` (define the module with \
+                   `announce::define_repeater!(crate::__repeater)`)";
 
 /// The same for a type alias, which takes no `repeater`.
-const FIX_ALIAS: &str = "a type alias takes no `repeater`: write these types with absolute paths";
+const FIX_ALIAS: &str = ", and a type alias takes no `repeater`: write it with an absolute path";
+
+/// The error of announce for the type `ty`.
+fn own_text(ty: &str, alias: bool) -> String {
+    format!(
+        "announce: `{}{}{}",
+        ty,
+        REASON,
+        if alias { FIX_ALIAS } else { FIX }
+    )
+}
 
 /// What the attribute and the derive made of an item.
 #[derive(Default)]
@@ -408,19 +424,21 @@ fn entries(t: &TypeLeak) -> Vec<String> {
     t.referrer.iter().map(|(_, ty, _)| tidy(ty)).collect()
 }
 
-/// The one error of announce itself at the definition: types that need a repeater, where there is
-/// none. Everything else is an error of type-leak.
+/// An error of announce itself at the definition (one for a type that needs a repeater, where
+/// there is none). Everything else is an error of type-leak.
 fn is_own(m: &str) -> bool {
-    m.starts_with(FIX) || m.starts_with(FIX_ALIAS)
+    m.starts_with("announce: `") && m.contains(REASON)
 }
 
-/// The types that an error of announce's lists: the sentence alone, or followed by ``: `A`, `B` ``.
-fn is_listed(m: &str) -> bool {
-    let list = m
-        .strip_prefix(FIX)
-        .or_else(|| m.strip_prefix(FIX_ALIAS))
-        .unwrap_or("");
-    list.is_empty() || (list.starts_with(": `") && list.ends_with('`'))
+/// The type that an error of announce's is about: the sentence for one type, then the fix (for a
+/// type alias if `alias`). `None` if `m` is not that.
+fn own_type(m: &str, alias: bool) -> Option<&str> {
+    let fix = if alias { FIX_ALIAS } else { FIX };
+    let ty = m
+        .strip_prefix("announce: `")?
+        .strip_suffix(fix)?
+        .strip_suffix(REASON)?;
+    Some(ty).filter(|ty| !ty.is_empty())
 }
 
 /// What a callback gets: `entry` as the one entry of an `Input`.
@@ -447,9 +465,9 @@ enum Want {
     Accepted(Acc),
     /// Rejected at the definition, with exactly these messages.
     Exact(Vec<String>),
-    /// Rejected with the one error of announce's (the fix, and the types). The type text in it is
-    /// type-leak's entry: it is not pinned.
-    Own,
+    /// Rejected with this many errors of announce's, one at each type, and no other (the reason,
+    /// and the fix). The type text in each is type-leak's entry: it is not pinned.
+    Own(usize),
     /// Rejected with one error of type-leak's, that contains the text.
     Foreign(&'static str),
 }
@@ -458,7 +476,7 @@ const U8: Option<&[&str]> = Some(&["u8"]);
 
 /// The error of a relative type that needs a repeater.
 fn cannot_name(ty: &str) -> Want {
-    Want::Exact(vec![format!("{}: `{}`", FIX, ty)])
+    Want::Exact(vec![own_text(ty, false)])
 }
 
 /// Accepted with the check of `u8` and no META.
@@ -555,12 +573,14 @@ fn verify(a: &Answer, want: &Want) -> Result<(), String> {
                 Want::Exact(msgs) if &a.errors != msgs => {
                     return Err(format!("errors {:?}, want {:?}", a.errors, msgs));
                 }
-                Want::Own
-                    if a.errors.len() != 1
-                        || !a.errors[0].starts_with(FIX)
-                        || !is_listed(&a.errors[0]) =>
+                Want::Own(n)
+                    if a.errors.len() != *n
+                        || !a.errors.iter().all(|m| own_type(m, false).is_some()) =>
                 {
-                    return Err(format!("want one own error with the fix: {:?}", a.errors));
+                    return Err(format!(
+                        "want {} own errors, each at a type, with the fix: {:?}",
+                        n, a.errors
+                    ));
                 }
                 Want::Foreign(text)
                     if a.errors.len() != 1
@@ -626,7 +646,7 @@ fn every_analysed_kind_gets_the_primitive_check() {
         ),
         (
             "pub union U { pub a: u8, pub b: ::core::mem::ManuallyDrop<Local> }",
-            Want::Own,
+            Want::Own(1),
             with_table(1, 0),
         ),
         (
@@ -636,7 +656,7 @@ fn every_analysed_kind_gets_the_primitive_check() {
         ),
         (
             "pub type A = (u8, Local);",
-            Want::Exact(vec![format!("{}: `Local`", FIX_ALIAS)]),
+            Want::Exact(vec![own_text("Local", true)]),
             alias(),
         ),
         // A const generic of a type that is no primitive: the type that uses it is no entry, but
@@ -655,7 +675,7 @@ fn every_analysed_kind_gets_the_primitive_check() {
         // fine, and its impl, for `()`, writes the `pub` item's type for `Self`.
         (
             "pub struct S { pub a: Local<Self>, pub b: Other<Self> }",
-            Want::Own,
+            Want::Own(2),
             Want::Accepted(Acc {
                 meta: Some((2, 0)),
                 impls: 2,
@@ -664,7 +684,7 @@ fn every_analysed_kind_gets_the_primitive_check() {
         ),
         (
             "pub trait Tr { fn f(&self) -> Local<Self>; }",
-            Want::Own,
+            Want::Own(1),
             Want::Accepted(Acc {
                 meta: Some((1, 0)),
                 impls: 1,
@@ -873,7 +893,7 @@ fn check_rejected(cx: &Case, a: &Answer, bad: &mut Vec<String>) {
     if a.trampoline || a.check_items > 0 || a.repeater_impls > 0 || a.marker {
         bad.push(format!("rejected, and yet it emits: {:?}", a));
     }
-    // announce's error comes first, then type-leak's errors, and announce has one at most.
+    // announce's errors come first, then type-leak's errors, and announce has one for each type.
     let own: Vec<bool> = a.errors.iter().map(|m| is_own(m)).collect();
     if own.windows(2).any(|w| !w[0] && w[1]) {
         bad.push(format!(
@@ -881,23 +901,30 @@ fn check_rejected(cx: &Case, a: &Answer, bad: &mut Vec<String>) {
             a.errors
         ));
     }
-    if own.iter().filter(|o| **o).count() > 1 {
-        bad.push(format!("more than one error of announce's: {:?}", a.errors));
-    }
+    let mut seen = BTreeSet::new();
     for (m, own) in a.errors.iter().zip(&own) {
         if m.trim().is_empty() {
             bad.push("an empty message".into());
         }
-        if *own && !is_listed(m) {
-            bad.push(format!("an error that does not list the types: {}", m));
+        if !*own {
+            continue;
         }
-        if *own && rep {
+        // The text of the type, whatever the kind of the item.
+        match own_type(m, true).or_else(|| own_type(m, false)) {
+            None => bad.push(format!("an error that names no type: {}", m)),
+            Some(ty) if !seen.insert(ty) => bad.push(format!(
+                "two errors of announce's for `{}`: {:?}",
+                ty, a.errors
+            )),
+            Some(_) => {}
+        }
+        if rep {
             bad.push(format!("asks for the repeater that is there: {}", m));
         }
-        if *own && cx.alias && !m.starts_with(FIX_ALIAS) {
+        if cx.alias && own_type(m, true).is_none() {
             bad.push(format!("an alias is told to add a repeater: {}", m));
         }
-        if *own && !cx.alias && !m.starts_with(FIX) {
+        if !cx.alias && own_type(m, false).is_none() {
             bad.push(format!("a type alias text on another kind: {}", m));
         }
     }

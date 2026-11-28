@@ -1,4 +1,4 @@
-//! Definition-side checks written with `announce::check::check`, in a crate of their own.
+//! Definition-side checks written with `announce::check::checker`, in a crate of their own.
 //!
 //! - `macros`: a proc-macro crate with the checks and a callback;
 //! - `definer`: the defining crate; `#[announce(macros::check)]` runs the checks when `definer` is
@@ -14,7 +14,7 @@ use subcrate::subcrate;
 #[subcrate(proc_macro, ::announce, ::syn, ::proc_macro2, ::template_quote)]
 pub mod macros {
     use announce::check::CheckCall;
-    use announce::format::{Cont, OwnedAttrs};
+    use announce::format::Cont;
     use proc_macro::TokenStream;
     use template_quote::{quote, ToTokens};
 
@@ -22,7 +22,7 @@ pub mod macros {
     /// `no_tuple! { (ARGS), ITEM }`. It answers the attribute query all the same.
     #[proc_macro]
     pub fn no_tuple(input: TokenStream) -> TokenStream {
-        announce::check::check(input.into(), &[], |ci| match &ci.item {
+        announce::check::checker(input.into(), &[], |ci| match &ci.item {
             syn::Item::Struct(s) if matches!(s.fields, syn::Fields::Unnamed(_)) => {
                 let msg = format!("this macro does not support tuple structs ({})", ci.args);
                 Err(syn::Error::new_spanned(&s.fields, msg))
@@ -37,7 +37,7 @@ pub mod macros {
     /// order.
     #[proc_macro]
     pub fn record_attrs(input: TokenStream) -> TokenStream {
-        announce::check::check(input.into(), &[syn::parse_quote!(my_lib)], |ci| {
+        announce::check::checker(input.into(), &[syn::parse_quote!(my_lib)], |ci| {
             let name = match &ci.item {
                 syn::Item::Struct(s) => s.ident.to_string(),
                 syn::Item::Enum(s) => s.ident.to_string(),
@@ -74,7 +74,7 @@ pub mod macros {
     /// so a check that ran twice for one item would define the constant twice.
     #[proc_macro]
     pub fn tick(input: TokenStream) -> TokenStream {
-        announce::check::check(
+        announce::check::checker(
             input.into(),
             &[syn::parse_quote!(other), syn::parse_quote!(tag)],
             |ci| {
@@ -94,7 +94,7 @@ pub mod macros {
 
     /// A check that reads the attribute query by hand and asserts that the list is
     /// headed by this very macro, whatever path it is written with. It owns `probed`, and
-    /// answers with `Query::answer`, which drops the head and calls the next element.
+    /// answers with `Input::answer`, which drops the head and calls the next element.
     #[proc_macro]
     pub fn head_probe(input: TokenStream) -> TokenStream {
         match syn::parse::<CheckCall>(input) {
@@ -109,8 +109,7 @@ pub mod macros {
                         .to_compile_error()
                         .into();
                 }
-                q.answer(&OwnedAttrs::from_idents([syn::parse_quote!(probed)]))
-                    .into()
+                q.answer(&[syn::parse_quote!(probed)]).into()
             }
             Ok(CheckCall::Run(_)) => TokenStream::new(),
             Err(e) => e.to_compile_error().into(),
@@ -160,14 +159,18 @@ pub mod macros {
             let mut rows = Vec::new();
             for e in input.entries_in_order() {
                 let owned = e.owned_attrs();
-                let names: Vec<String> = owned.names().iter().map(|n| n.to_string()).collect();
-                let item = e.item()?;
-                let stripped = e.item_without_owned_attrs()?;
+                let names: Vec<String> = owned.iter().map(|n| n.to_string()).collect();
+                // The owned attributes that are left in the stripped item.
+                let left = announce::check::CheckInput {
+                    args: Default::default(),
+                    item: e.item_without_owned_attrs()?,
+                    owned_attrs: owned,
+                };
                 rows.push(format!(
                     "{}|{}|{}",
                     names.join(","),
-                    owned.find(&item).len(),
-                    owned.find(&stripped).len()
+                    e.owned_attributes()?.len(),
+                    left.owned_attributes().len()
                 ));
             }
             Ok(quote! { pub const #name: &[&str] = &[ #(#rows),* ]; })

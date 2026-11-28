@@ -378,8 +378,8 @@ mod unprefixed {
 
 #[test]
 fn a_check_may_forward_the_query_without_the_format_prefix() {
-    // `unprefixed_rules_check` forwards `@__announce_attrs [..] { .. }` to `finish!`
-    // without `@announce_format "2"`, as a check written by hand may do: `finish!`
+    // `unprefixed_rules_check` forwards the query (`[..] NAME! => [..] { .. } { .. }`) to
+    // `finish!` without `@announce_format "2"`, as a check written by hand may do: `finish!`
     // reads it with or without the prefix. The item exists without its `#[unprefixed]`
     // attribute only if the query ended at `finish!`.
     assert_eq!(d::Unprefixed { a: 1 }.a, 1);
@@ -412,14 +412,14 @@ fn a_check_of_an_item_with_a_derive_runs_through_the_query() {
 
 /// The REST that the tests below pass, written once: `rest!(stringify)` is its
 /// text, and `rest!(call_def d::Name; [d::Name!, rest_probe!])` calls a
-/// definition with it. It has the words of the query and of META (`attrs(..)`,
-/// `@__announce_attrs`), a list, a group, a `#[my_lib(..)]` attribute and an
-/// entry that is not at the head, so it is not one.
+/// definition with it. It has the words of the query and of META (`attrs(..)`, a list that ends
+/// with `finish!`, an entry), a group, a `#[my_lib(..)]` attribute and an entry that is not at
+/// the head, so it is not one.
 macro_rules! rest {
     ($cb:ident $($pre:tt)*) => {
         $cb! {
             $($pre)*
-            attrs(my_lib) @__announce_attrs [x!] { .. } #[my_lib(skip)]
+            attrs(my_lib) [x!, ::announce::__private::finish!] X! => [attrs(x)] { .. } { [1u64; attr ()] } #[my_lib(skip)]
             [rest_cb!, ::rest_last!] ghost! => [attrs(ghost)] { struct Ghost; } @__announce_self { a::b }
         }
     };

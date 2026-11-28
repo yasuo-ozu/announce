@@ -145,12 +145,12 @@ fn the_documented_example_parses_as_annotated() {
         norm(point.find_meta("info").unwrap().to_token_stream()),
         "crate::info(1)"
     );
-    assert_eq!(point.owned_attrs().names().len(), 1);
-    assert_eq!(point.owned_attrs().names()[0], "my_lib");
+    assert_eq!(point.owned_attrs().len(), 1);
+    assert_eq!(point.owned_attrs()[0], "my_lib");
     // No docs; the owned attribute is in the payload, and not in the emitted item.
     let item = point.item().unwrap();
     assert!(!norm(item.to_token_stream()).contains("doc"));
-    assert_eq!(point.owned_attrs().find(&item).len(), 1);
+    assert_eq!(point.owned_attributes().unwrap().len(), 1);
     assert_eq!(
         point
             .item_without_owned_attrs()

@@ -40,7 +40,7 @@ the command line, so the grid is configured with environment variables:
 
 The default grid is traits only, S in {1, 10, 100, 200} and K in {1, 2, 4, 8,
 16, 32, 48, 64, 96}: 36 points, each with four timed crates, 10 samples per
-benchmark. It takes about 13 minutes. The large
+benchmark. It takes about 14 minutes. The large
 grid in the example above (structs too, S up to 1000, K up to 128) takes about
 30 minutes; the points with S = 1000 and K >= 64 are more than half of that.
 Everything runs offline against the cargo cache; the generated crates depend on
@@ -118,10 +118,12 @@ report says so.
 
 - Where things live. Item definitions and `macro_rules!` bodies are metadata,
   so the copies of each item inside the generated trampoline show up in the
-  definer's `.rmeta`. On the toolchain used (recent nightly cargo) rustc is run
+  definer's `.rmeta`. With a recent nightly cargo, rustc is run
   with `-C embed-metadata=no`, so the `.rlib` holds only compiled code, not
   metadata: it stays the size of an empty object for definitions without code,
-  and the on-disk size of a library is rlib + rmeta.
+  and the on-disk size of a library is rlib + rmeta. With stable cargo (1.99,
+  the toolchain of the latest run) the `.rlib` holds the metadata too, so it is
+  about the `.rmeta` plus the size of an empty object.
 - The executable mostly reflects runtime code (the dev-profile `std` and its
   debuginfo). Trampolines and definitions without functions are not in it, so
   it should not depend on S, K or `#[announce]`; it is reported to show that.
