@@ -351,7 +351,7 @@ pub mod derive {
     #[proc_macro]
     pub fn head_probe(input: TokenStream) -> TokenStream {
         use announce::check::CheckCall;
-        use announce::format::{Cont, OwnedAttrs};
+        use announce::format::Cont;
         match syn::parse::<CheckCall>(input) {
             Ok(CheckCall::Query(q)) => {
                 let is_me = matches!(
@@ -374,8 +374,7 @@ pub mod derive {
                         .to_compile_error()
                         .into();
                 }
-                q.answer(&OwnedAttrs::from_idents([syn::parse_quote!(probed)]))
-                    .into()
+                q.answer(&[syn::parse_quote!(probed)]).into()
             }
             Ok(CheckCall::Run(_)) => TokenStream::new(),
             Err(e) => e.to_compile_error().into(),
@@ -530,14 +529,18 @@ pub mod derive {
             let mut rows = Vec::new();
             for e in input.entries_in_order() {
                 let owned = e.owned_attrs();
-                let names: Vec<String> = owned.names().iter().map(|n| n.to_string()).collect();
-                let item = e.item()?;
-                let stripped = e.item_without_owned_attrs()?;
+                let names: Vec<String> = owned.iter().map(|n| n.to_string()).collect();
+                // The owned attributes that are left in the stripped item.
+                let left = announce::check::CheckInput {
+                    args: Default::default(),
+                    item: e.item_without_owned_attrs()?,
+                    owned_attrs: owned,
+                };
                 rows.push(format!(
                     "{}|{}|{}",
                     names.join(","),
-                    owned.find(&item).len(),
-                    owned.find(&stripped).len()
+                    e.owned_attributes()?.len(),
+                    left.owned_attributes().len()
                 ));
             }
             Ok(quote! { pub const #name: &[&str] = &[ #(#rows),* ]; })
@@ -562,12 +565,7 @@ pub mod derive {
             let mut owned = Vec::new();
             let mut metas = Vec::new();
             for e in input.entries_in_order() {
-                let names: Vec<String> = e
-                    .owned_attrs()
-                    .names()
-                    .iter()
-                    .map(|n| n.to_string())
-                    .collect();
+                let names: Vec<String> = e.owned_attrs().iter().map(|n| n.to_string()).collect();
                 owned.push(names.join(","));
                 metas.push(
                     e.meta
@@ -1006,7 +1004,6 @@ pub mod derive {
     #[proc_macro]
     pub fn count_query(input: TokenStream) -> TokenStream {
         use announce::check::CheckCall;
-        use announce::format::OwnedAttrs;
         match syn::parse::<CheckCall>(input) {
             Ok(CheckCall::Query(q)) => {
                 let item = queried_item(&q.state);
@@ -1016,10 +1013,10 @@ pub mod derive {
                     *n += 1;
                     *n - 1
                 });
-                q.answer(&OwnedAttrs::from_idents([syn::Ident::new(
+                q.answer(&[syn::Ident::new(
                     &format!("queried_{}", n),
                     proc_macro2::Span::call_site(),
-                )]))
+                )])
                 .into()
             }
             Ok(CheckCall::Run(_)) => TokenStream::new(),

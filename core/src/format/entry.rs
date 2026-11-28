@@ -1,12 +1,12 @@
 //! An entry of a chain, [`Entry`], and the elements of its `META`, [`Meta`].
 
 use crate::format::owned::owned_from_metas;
-use crate::format::{Cont, OwnedAttrs, TypeLeak};
+use crate::format::{Cont, TypeLeak};
 use crate::same_context::Call;
-use proc_macro2::TokenStream;
+use proc_macro2::{Ident, TokenStream};
 use syn::parse::{Parse, ParseStream};
 use syn::punctuated::Punctuated;
-use syn::{Path, Result, Token};
+use syn::{Attribute, Path, Result, Token};
 use template_quote::{quote, ToTokens};
 use type_leak::ErrorItem;
 
@@ -113,8 +113,8 @@ impl Entry {
     /// error if the table has errors of type-leak that remain; without a table, the item as
     /// written.
     ///
-    /// A callback that needs the owned attributes reads them first, from [`item`](Self::item)
-    /// with [`owned_attrs`](Self::owned_attrs) and [`OwnedAttrs::find`].
+    /// A callback that needs the owned attributes reads them first, with
+    /// [`owned_attributes`](Self::owned_attributes).
     ///
     /// Each such type is a call of the macro of the repeater module, as
     /// [`Projection::of`](type_leak::Projection::of) writes it: its docs say what the call
@@ -271,16 +271,25 @@ impl Entry {
     }
 
     /// The attribute names that the definition's checks own: the `attrs(..)` META
-    /// element (empty without one). The definer removed these attributes from the
-    /// item it emitted, but they are still in [`item`](Self::item), where a
-    /// callback can read them ([`OwnedAttrs::find`]).
+    /// element (empty without one). A name is listed once, in the order of first use. The
+    /// definer removed the attributes with these names from the item it emitted, but they are
+    /// still in [`item`](Self::item), where [`owned_attributes`](Self::owned_attributes) reads
+    /// them. [What a name matches](crate::check#what-an-owned-name-matches) is in the docs of
+    /// `announce::check`.
     ///
     /// A callback that emits the item itself must remove them first, because rustc
     /// rejects an attribute that no macro declares. Use
     /// [`item_resolved`](Self::item_resolved), which also writes the types through the
     /// repeater, or [`item_without_owned_attrs`](Self::item_without_owned_attrs).
-    pub fn owned_attrs(&self) -> OwnedAttrs {
-        owned_from_metas(&self.meta)
+    pub fn owned_attrs(&self) -> Vec<Ident> {
+        owned_from_metas(&self.meta).names().to_vec()
+    }
+
+    /// The owned attributes in the item ([`item`](Self::item)), in source order: what a
+    /// callback reads. Read what they contain with syn (`Attribute::parse_nested_meta`). It is
+    /// an error if the payload is not an item. Empty if the definition owns no names.
+    pub fn owned_attributes(&self) -> Result<Vec<Attribute>> {
+        Ok(owned_from_metas(&self.meta).find(&self.item()?))
     }
 
     /// The payload parsed as an item, without the owned attributes: the item as the
@@ -289,7 +298,7 @@ impl Entry {
     /// does this and writes them through the repeater.
     pub fn item_without_owned_attrs(&self) -> Result<syn::Item> {
         let mut item = self.item()?;
-        self.owned_attrs().strip(&mut item)?;
+        owned_from_metas(&self.meta).strip(&mut item)?;
         Ok(item)
     }
 }
@@ -334,14 +343,18 @@ mod tests {
             }
             a::G! => [] { pub struct G; }
         };
-        let owned = input.entries[0].owned_attrs();
-        let names: Vec<String> = owned.names().iter().map(|n| n.to_string()).collect();
+        let names: Vec<String> = input.entries[0]
+            .owned_attrs()
+            .iter()
+            .map(|n| n.to_string())
+            .collect();
         assert_eq!(names, ["my_lib", "other", "third"]);
-        assert_eq!(owned.find(&input.entries[0].item().unwrap()).len(), 3);
+        assert_eq!(input.entries[0].owned_attributes().unwrap().len(), 3);
         let stripped = input.entries[0].item_without_owned_attrs().unwrap();
         assert_eq!(s(&stripped), "pubstructF{puba:u8,#[doc=\"d\"]pubb:u8}");
         // Without `attrs(..)` there is nothing to strip.
         assert!(input.entries[1].owned_attrs().is_empty());
+        assert!(input.entries[1].owned_attributes().unwrap().is_empty());
         assert_eq!(
             s(input.entries[1].item_without_owned_attrs().unwrap()),
             "pubstructG;"
@@ -365,7 +378,7 @@ mod tests {
         let resolved = s(entry.item_resolved().unwrap());
         assert_eq!(resolved, s(entry.item_without_owned_attrs().unwrap()));
         assert_eq!(resolved, "#[derive(Debug)]pubstructS{puba:u8,pubb:Local}");
-        assert_eq!(entry.owned_attrs().find(&entry.item().unwrap()).len(), 2);
+        assert_eq!(entry.owned_attributes().unwrap().len(), 2);
 
         let meta = {
             let mut leaker = type_leak::Leaker::new();

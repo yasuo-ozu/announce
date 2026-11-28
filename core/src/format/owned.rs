@@ -1,4 +1,5 @@
-//! [`OwnedAttrs`]: the attribute names that checks own.
+//! `OwnedAttrs`: the attribute names that checks own. It is private: the public API reads and
+//! gives the names as `Ident`s (`Query::answer`, `Entry::owned_attrs`).
 
 use crate::format::Meta;
 use proc_macro2::{Ident, Span, TokenStream};
@@ -144,54 +145,16 @@ fn reserved(name: &str) -> Option<&'static str> {
 ///
 /// An announced item may carry attributes with these names (`#[my_lib(skip)]`).
 /// `#[announce]` removes them from the item it emits, so rustc never sees them, and keeps
-/// them in the payload that callbacks receive. What the definer writes and gets is
-/// described in [`#[announce]`][announce-checks].
+/// them in the payload that callbacks receive. [What a name matches](crate::check#what-an-owned-name-matches)
+/// is in the docs of `announce::check`.
 ///
-/// - Names are identifiers: [`from_idents`](Self::from_idents) makes the set.
-/// - A check owns names by answering the attribute query with them
-///   ([`Query::answer`](crate::check::Query::answer); [`checker()`](crate::check::checker)
-///   does it for a proc-macro check).
-/// - The `META` of an entry lists them as one element, `attrs(my_lib, other)` ([the wire
-///   format](crate::format)). [`Entry::owned_attrs`](crate::format::Entry::owned_attrs) reads
-///   it.
 /// - [`find`](Self::find) finds the owned attributes in an item, and
-///   [`strip`](Self::strip) removes them (as
-///   [`Entry::item_without_owned_attrs`](crate::format::Entry::item_without_owned_attrs)
-///   does for the payload of an entry).
-///
-/// A name must not be one that rustc, a standard tool or announce uses (`cfg`, `derive`,
-/// `doc`, `repr`, `clippy`, `announce`, any `rustc_*` and any `__announce*`): the item would
-/// lose an attribute that rustc needs. A reserved name is a `compile_error!` where a check
-/// answers the query with it, and where `finish!` reads it.
-///
-/// # What is matched
-///
-/// An owned name `my_lib` matches an attribute `#[my_lib]`, `#[my_lib(..)]`,
-/// `#[my_lib = ..]` and `#[my_lib::..]` (the first segment of its path, with no
-/// leading `::`: `#[::my_lib::x]` names a crate and is rustc's business). Both outer
-/// (`#[..]`) and inner (`#![..]`) attributes match, wherever syn parses attributes in
-/// the item: on the item, its fields, variants, generic parameters, trait and impl
-/// items, the function parameters and statements of the bodies, and on everything
-/// inside an inline `mod`. Attributes inside macro invocations and `macro_rules!`
-/// bodies are token trees, which are not looked at.
-///
-/// ```
-/// # use announce_core as announce;
-/// use announce::format::OwnedAttrs;
-/// let owned = OwnedAttrs::from_idents([syn::parse_quote!(my_lib)]);
-/// let mut item: syn::Item = syn::parse_quote! {
-///     #[derive(Debug)]
-///     struct S { #[my_lib(skip)] a: u8, #[my_lib::tag = "x"] #[doc = "kept"] b: u8 }
-/// };
-/// assert_eq!(owned.find(&item).len(), 2);
-/// assert!(owned.strip(&mut item).unwrap());
-/// let out = template_quote::ToTokens::to_token_stream(&item).to_string();
-/// assert!(out.contains("derive (Debug)") && out.contains("doc") && !out.contains("my_lib"));
-/// ```
-///
-/// [announce-checks]: https://docs.rs/announce/latest/announce/attr.announce.html#checks-and-attributes-of-your-own
+///   [`strip`](Self::strip) removes them.
+/// - A name must not be one that rustc, a standard tool or announce uses (`cfg`, `derive`,
+///   `doc`, `repr`, `clippy`, `announce`, any `rustc_*` and any `__announce*`): the item would
+///   lose an attribute that rustc needs. [`check_names`](Self::check_names) finds such a name.
 #[derive(Clone, Debug, Default)]
-pub struct OwnedAttrs {
+pub(crate) struct OwnedAttrs {
     names: Vec<Ident>,
 }
 
@@ -204,26 +167,13 @@ impl Eq for OwnedAttrs {}
 
 impl OwnedAttrs {
     /// No names.
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::default()
     }
 
     /// From identifiers. A repeated name is kept once, in the order of first use. A raw
     /// identifier (`r#type`) is its plain name.
-    ///
-    /// ```
-    /// # use announce_core as announce;
-    /// use announce::format::OwnedAttrs;
-    /// let owned = OwnedAttrs::from_idents([
-    ///     syn::parse_quote!(b),
-    ///     syn::parse_quote!(a),
-    ///     syn::parse_quote!(b),
-    ///     syn::parse_quote!(r#a),
-    /// ]);
-    /// assert_eq!(owned.names().len(), 2);
-    /// assert!(owned.contains("a") && owned.contains("b"));
-    /// ```
-    pub fn from_idents(names: impl IntoIterator<Item = Ident>) -> Self {
+    pub(crate) fn from_idents(names: impl IntoIterator<Item = Ident>) -> Self {
         let mut out = OwnedAttrs::new();
         out.extend(names);
         out
@@ -231,11 +181,7 @@ impl OwnedAttrs {
 
     #[cfg(test)]
     pub(crate) fn from_strs(names: &[&str]) -> Self {
-        Self::from_idents(
-            names
-                .iter()
-                .map(|n| Ident::new(n.strip_prefix("r#").unwrap_or(n), Span::call_site())),
-        )
+        Self::from_idents(crate::test_util::idents(names))
     }
 
     /// Adds names; a name that is already present is skipped. A raw identifier is added
@@ -250,17 +196,17 @@ impl OwnedAttrs {
     }
 
     /// The names, in the order they were added.
-    pub fn names(&self) -> &[Ident] {
+    pub(crate) fn names(&self) -> &[Ident] {
         &self.names
     }
 
     /// Whether there are no names.
-    pub fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.names.is_empty()
     }
 
     /// Whether `name` is one of the names.
-    pub fn contains(&self, name: &str) -> bool {
+    pub(crate) fn contains(&self, name: &str) -> bool {
         self.names.iter().any(|n| n.unraw() == name)
     }
 
@@ -270,7 +216,7 @@ impl OwnedAttrs {
 
     /// Whether `attr` is owned: the first segment of its path (without a leading
     /// `::`) is one of the names.
-    pub fn owns(&self, attr: &Attribute) -> bool {
+    pub(crate) fn owns(&self, attr: &Attribute) -> bool {
         let path = attr.path();
         path.leading_colon.is_none()
             && path
@@ -280,8 +226,8 @@ impl OwnedAttrs {
     }
 
     /// The owned attributes of `item`, in source order, wherever syn parses them
-    /// (see [what is matched](OwnedAttrs#what-is-matched)).
-    pub fn find(&self, item: &Item) -> Vec<Attribute> {
+    /// (see [what a name matches](crate::check#what-an-owned-name-matches)).
+    pub(crate) fn find(&self, item: &Item) -> Vec<Attribute> {
         struct V<'a>(&'a OwnedAttrs, Vec<Attribute>);
         impl<'a, 'ast> Visit<'ast> for V<'a> {
             fn visit_attribute(&mut self, a: &'ast Attribute) {
@@ -296,7 +242,7 @@ impl OwnedAttrs {
     }
 
     /// Removes the owned attributes from `item`. Returns whether there were any.
-    pub fn strip(&self, item: &mut Item) -> Result<bool> {
+    pub(crate) fn strip(&self, item: &mut Item) -> Result<bool> {
         if self.is_empty() {
             return Ok(false);
         }

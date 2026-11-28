@@ -17,9 +17,9 @@
 //!   the check's own input, [`CheckInput`].
 //! - To do this by hand, use [`CheckCall`]. It is what a check receives: a [`Query`], or the
 //!   check's own input. [`Query::answer`] answers a query.
-//! - [`OwnedAttrs`](crate::format::OwnedAttrs), in [`announce::format`](crate::format), is a set
-//!   of owned attribute names. It finds and removes these attributes in an item. Its docs say
-//!   what a name matches.
+//! - [What an owned name matches](#what-an-owned-name-matches) says which attributes of an item a
+//!   check owns. [`CheckInput::owned_attributes`] gives them to a check, and
+//!   [`Entry::owned_attributes`](crate::format::Entry::owned_attributes) to a callback.
 //!
 //! # Writing a check
 //!
@@ -76,6 +76,49 @@
 //!   owned attributes, with `#[cfg]` and `#[cfg_attr]` evaluated. The check validates them and
 //!   returns a `compile_error!` at the offending attribute.
 //!
+//! # What an owned name matches
+//!
+//! A check owns names, as identifiers: `my_lib`, `other`. An attribute is owned when the first
+//! segment of its path is one of the names. An owned name `my_lib` matches `#[my_lib]`,
+//! `#[my_lib(..)]`, `#[my_lib = ..]` and `#[my_lib::..]`. A leading `::` has no match:
+//! `#[::my_lib::x]` names a crate, and is rustc's business. Neither have `#[my_libs]` and
+//! `#[a::my_lib]`.
+//!
+//! Both outer (`#[..]`) and inner (`#![..]`) attributes match, wherever syn parses attributes in
+//! the item: on the item, its fields, variants, generic parameters, trait and impl items, the
+//! function parameters and statements of the bodies, and on everything inside an inline `mod`.
+//! Attributes inside macro invocations and `macro_rules!` bodies are token trees, which are not
+//! looked at.
+//!
+//! - A check reads the owned attributes with [`CheckInput::owned_attributes`].
+//! - A callback reads them with
+//!   [`Entry::owned_attributes`](crate::format::Entry::owned_attributes), and gets the item
+//!   without them from
+//!   [`Entry::item_without_owned_attrs`](crate::format::Entry::item_without_owned_attrs).
+//!   `#[announce]` removes the same attributes from the item it emits.
+//!
+//! ```
+//! # use announce_core as announce;
+//! use announce::format::Input;
+//! // The check owns `my_lib`, so the `META` of the definition has `attrs(my_lib)`.
+//! let input: Input = syn::parse_quote! {
+//!     [cb!] a::S! => [attrs(my_lib)] {
+//!         #[derive(Debug)]
+//!         struct S { #[my_lib(skip)] a: u8, #[my_lib::tag = "x"] #[doc = "kept"] b: u8 }
+//!     }
+//! };
+//! let entry = &input.entries[0];
+//! assert_eq!(entry.owned_attributes().unwrap().len(), 2);
+//! let item = entry.item_without_owned_attrs().unwrap();
+//! let out = template_quote::ToTokens::to_token_stream(&item).to_string();
+//! assert!(out.contains("derive (Debug)") && out.contains("doc") && !out.contains("my_lib"));
+//! ```
+//!
+//! A name must not be one that rustc, a standard tool or announce uses (`cfg`, `derive`, `doc`,
+//! `repr`, `clippy`, `announce`, any `rustc_*` and any `__announce*`): the item would lose an
+//! attribute that rustc needs. A reserved name is a `compile_error!` where a check answers the
+//! query with it, and where `finish!` reads it.
+//!
 //! # The query
 //!
 //! The query is the protocol between `#[announce]` and the checks.
@@ -115,7 +158,8 @@
 //! standard tool or announce uses). Then it expands to what `#[announce]` expands to without
 //! checks. The only difference: the item it emits has no attribute with an owned name. The `META`
 //! of the trampoline is the list of extra data that callbacks get next to the item. It has the
-//! names in one element, `attrs(my_lib, other)` ([`OwnedAttrs`](crate::format::OwnedAttrs)).
+//! names in one element, `attrs(my_lib, other)`
+//! ([`Entry::owned_attrs`](crate::format::Entry::owned_attrs) reads it).
 //!
 //! ## Every check must answer
 //!

@@ -18,9 +18,9 @@ use syn::{Attribute, Result, Token};
 ///   or with `Ident::new("my_lib", Span::call_site())` or `quote::format_ident!`. A raw
 ///   identifier (`r#type`) is its plain name. The list may be empty, for a check that
 ///   owns none: the check still answers the query. See the [module docs](crate::check) for the query,
-///   and [`OwnedAttrs`] for what a name matches.
+///   and [what a name matches](crate::check#what-an-owned-name-matches).
 /// - `f` is the check itself. It gets the parsed [`CheckInput`] (`args`, `item` with
-///   the owned attributes, and `owned`, which is `attributes`) and returns the tokens
+///   the owned attributes, and `owned_attrs`, the names in `attributes`) and returns the tokens
 ///   to emit, or a `syn::Error`. A check usually returns nothing, or an `Err`.
 ///
 /// The query is answered with `attributes` ([`Query::answer`](crate::check::Query::answer)) and `f` is not called.
@@ -88,11 +88,11 @@ pub fn checker(
     f: impl FnOnce(&mut CheckInput) -> Result<TokenStream>,
 ) -> TokenStream {
     let run = || -> Result<TokenStream> {
-        let owned = OwnedAttrs::from_idents(attributes.iter().cloned());
         match syn::parse2::<CheckCall>(input)? {
             // `answer` reports a reserved name where the check answers.
-            CheckCall::Query(q) => Ok(q.answer(&owned)),
+            CheckCall::Query(q) => Ok(q.answer(attributes)),
             CheckCall::Run(c) => {
+                let owned = OwnedAttrs::from_idents(attributes.iter().cloned());
                 owned.check_names()?;
                 f(&mut c.with_owned(owned))
             }
@@ -105,29 +105,76 @@ pub fn checker(
 /// announce calls the check (a call by hand has no prefix, and parses as well).
 ///
 /// The item has its `#[cfg]` evaluated, and it still has the attributes that the
-/// checks own (see [`OwnedAttrs`]), so the check can validate them. [`checker`] parses
+/// checks own ([what a name matches](crate::check#what-an-owned-name-matches)), so the check can
+/// validate them. [`checker`] parses
 /// this and also answers the attribute query. Parsing a `CheckInput` by hand fails
 /// with an error that says so when `#[announce]` sends the query.
+///
+/// [`owned_attributes`](Self::owned_attributes) gives the owned attributes of the item in source
+/// order. Read what they contain with syn: `Attribute::parse_nested_meta` reads a list such as
+/// `#[my_lib(rename = "x", skip)]`. To know which field an attribute is on, walk
+/// [`item`](Self::item) instead.
+///
+/// ```
+/// # use announce_core as announce;
+/// # use proc_macro2 as proc_macro;
+/// /// Takes `#[my_lib(rename = "..")]` and `#[my_lib(skip)]`.
+/// # const _: &str = stringify! {
+/// #[proc_macro]
+/// # };
+/// pub fn my_check(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
+///     announce::check::checker(input.into(), &[syn::parse_quote!(my_lib)], |c| {
+///         // `c.owned_attrs` is `[my_lib]`, the names given above.
+///         for attr in c.owned_attributes() {
+///             attr.parse_nested_meta(|meta| {
+///                 if meta.path.is_ident("rename") {
+///                     let name: syn::LitStr = meta.value()?.parse()?;
+///                     if name.value().is_empty() {
+///                         return Err(syn::Error::new_spanned(name, "the name is empty"));
+///                     }
+///                     Ok(())
+///                 } else if meta.path.is_ident("skip") {
+///                     Ok(())
+///                 } else {
+///                     Err(meta.error("expected `rename = \"..\"` or `skip`"))
+///                 }
+///             })?;
+///         }
+///         Ok(proc_macro2::TokenStream::new())
+///     })
+///     .into()
+/// }
+/// #
+/// # let run = |input: proc_macro::TokenStream| my_check(input).to_string();
+/// # let ok = run(syn::parse_quote! { (), struct S { #[my_lib(rename = "b", skip)] a: u8 } });
+/// # assert_eq!(ok, "");
+/// # let empty = run(syn::parse_quote! { (), struct S { #[my_lib(rename = "")] a: u8 } });
+/// # assert!(empty.contains("the name is empty"), "{}", empty);
+/// # let unknown = run(syn::parse_quote! { (), struct S { #[my_lib(oops)] a: u8 } });
+/// # assert!(unknown.contains("expected `rename"), "{}", unknown);
+/// ```
 pub struct CheckInput {
     /// The check's arguments, `(ARGS)`.
     pub args: TokenStream,
     /// The cfg-evaluated item, with the owned attributes.
     pub item: syn::Item,
-    /// The attribute names that the check declared with `attributes` in
-    /// [`checker`]. Empty when the input was parsed by hand.
-    pub owned: OwnedAttrs,
+    /// The names of the attributes that the check owns: the `attributes` given to
+    /// [`checker`], in that order (a repeated name once, a raw identifier as its plain name).
+    /// An attribute is owned when the first name of its path is one of them
+    /// ([what a name matches](crate::check#what-an-owned-name-matches)). Empty when the input
+    /// was parsed by hand.
+    pub owned_attrs: Vec<Ident>,
 }
 
 impl CheckInput {
     pub(crate) fn with_owned(mut self, owned: OwnedAttrs) -> Self {
-        self.owned = owned;
+        self.owned_attrs = owned.names().to_vec();
         self
     }
 
-    /// The owned attributes in the item, in source order: what the check
-    /// validates ([`OwnedAttrs::find`]).
+    /// The owned attributes in the item, in source order: what the check validates.
     pub fn owned_attributes(&self) -> Vec<Attribute> {
-        self.owned.find(&self.item)
+        OwnedAttrs::from_idents(self.owned_attrs.iter().cloned()).find(&self.item)
     }
 }
 
@@ -150,7 +197,7 @@ impl Parse for CheckInput {
         Ok(CheckInput {
             args,
             item: input.parse()?,
-            owned: OwnedAttrs::new(),
+            owned_attrs: Vec::new(),
         })
     }
 }
@@ -177,9 +224,9 @@ mod tests {
             e
         );
         let ok: CheckInput = syn::parse_quote! { (x, y), struct S; };
-        assert!(ok.owned.is_empty() && ok.owned_attributes().is_empty());
+        assert!(ok.owned_attrs.is_empty() && ok.owned_attributes().is_empty());
         let ok = ok.with_owned(OwnedAttrs::from_idents([parse_quote!(a)]));
-        assert!(ok.owned.contains("a"));
+        assert!(ok.owned_attrs.iter().any(|name| name == "a"));
     }
 
     #[test]
@@ -243,11 +290,10 @@ mod tests {
                 seen = Some((
                     s(&c.args),
                     s(&c.item),
-                    c.owned
-                        .names()
+                    c.owned_attrs
                         .iter()
                         .map(|n| n.to_string())
-                        .collect::<Vec<_>>(),
+                        .collect::<Vec<String>>(),
                     c.owned_attributes().len(),
                 ));
                 Ok(quote! { pub const SEEN: u8 = 1; })
@@ -264,7 +310,7 @@ mod tests {
         assert_eq!(owned, ["my_lib", "other"]);
         assert_eq!(found, 2);
         let out = checker(syn::parse_quote! { (), struct S; }, &[], |c| {
-            assert!(c.owned.is_empty());
+            assert!(c.owned_attrs.is_empty());
             c.args = quote! { changed };
             Ok(c.args.clone())
         });

@@ -26,7 +26,6 @@ use announce::format::{
     Gather,
     Input,
     Meta,
-    OwnedAttrs,
     TypeLeak,
     // Constants.
     ANNOUNCE_FORMAT,
@@ -73,7 +72,8 @@ fn input_entries_and_conts() {
     let entry: &Entry = &input.entries[0];
     assert!(entry.find_meta("check").is_some());
     assert!(entry.mock().is_some());
-    assert!(entry.owned_attrs().contains("my_lib"));
+    assert_eq!(entry.owned_attrs(), ["my_lib"]);
+    assert!(entry.owned_attributes().unwrap().is_empty());
     assert!(entry.type_leak().unwrap().is_none());
     let meta: &Meta = entry.find_meta("info").unwrap();
     let pairs = meta
@@ -195,24 +195,42 @@ fn checks_and_attributes() {
         CheckCall::Run(_) => panic!("a query"),
     };
     assert_eq!(query.list.0.len(), 2);
-    let owned = OwnedAttrs::from_idents([syn::parse_quote!(my_lib)]);
-    assert!(
-        squash(query.answer(&owned)).starts_with("next!{@announce_format\"2\"@__announce_attrs")
-    );
+    assert!(squash(query.answer(&[syn::parse_quote!(my_lib)]))
+        .starts_with("next!{@announce_format\"2\"@__announce_attrs"));
     let call: CheckCall = syn::parse_quote! { (a), struct S; };
     let input: CheckInput = match call {
         CheckCall::Run(i) => i,
         CheckCall::Query(_) => panic!("the check's own input"),
     };
-    assert!(input.owned.is_empty());
+    assert!(input.owned_attrs.is_empty());
 
-    let owned = OwnedAttrs::from_idents([syn::parse_quote!(my_lib)]);
-    assert!(!owned.is_empty());
-    assert_eq!(owned.names().len(), 1);
-    let mut item: syn::Item = syn::parse_quote! { struct S { #[my_lib(skip)] a: u8 } };
-    assert_eq!(owned.find(&item).len(), 1);
-    assert!(owned.owns(&owned.find(&item)[0]));
-    assert!(owned.strip(&mut item).unwrap());
+    // The owned names and attributes of an item, through `CheckInput` and `Entry`.
+    let attributes: [syn::Ident; 1] = [syn::parse_quote!(my_lib)];
+    let mut found = 0;
+    checker(
+        syn::parse_quote! { (), struct S { #[my_lib(skip)] a: u8, #[other] b: u8 } },
+        &attributes,
+        |c| {
+            assert_eq!(c.owned_attrs, attributes);
+            let owned = c.owned_attributes();
+            found = owned.len();
+            assert!(owned[0].path().is_ident("my_lib"));
+            Ok(TokenStream::new())
+        },
+    );
+    assert_eq!(found, 1);
+    let input: Input = syn::parse_quote! {
+        [cb!] a::S! => [attrs(my_lib)] { struct S { #[my_lib(skip)] a: u8, #[other] b: u8 } }
+    };
+    let entry = &input.entries[0];
+    assert_eq!(entry.owned_attrs(), attributes);
+    let owned = entry.owned_attributes().unwrap();
+    assert_eq!(owned.len(), 1);
+    assert!(owned[0].path().is_ident("my_lib"));
+    assert_eq!(
+        squash(entry.item_without_owned_attrs().unwrap()),
+        "structS{a:u8,#[other]b:u8}"
+    );
 }
 
 #[test]

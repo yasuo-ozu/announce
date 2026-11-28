@@ -210,16 +210,25 @@
   the same fields (`path`, `args`) and the same `ToTokens` as before. As they are one type, a trait
   cannot be implemented for both.
 - Breaking: `announce::helper` is gone. `announce::format` has `ANNOUNCE_FORMAT`,
-  `format_prefix`, `Input`, `Gather`, `Entry`, `Meta`, `OwnedAttrs`, `Cont`, `ContList`,
+  `format_prefix`, `Input`, `Gather`, `Entry`, `Meta`, `Cont`, `ContList`,
   `TypeLeak`, `callback`, `redirect` and `is_expression_position`, and the description of the
   wire format, which was in the docs of `announce::helper::Input`. `announce::check` has `checker` (0.2.0's `check`),
   `CheckInput`, `Query` and `CheckCall`, with the docs of the
   attribute query (`announce::helper::attrs`, which is gone). `announce::transform` has
   `transformer` and `signature_only`.
+- Breaking: `OwnedAttrs` is no longer public. The names are `Ident`s now:
+  - `Query::answer` takes the names as `&[Ident]` (`q.answer(&[syn::parse_quote!(my_lib)])`),
+    where 0.2.0 took an `OwnedAttrs`.
+  - `Entry::owned_attrs()` returns a `Vec<Ident>`, the names of the `attrs(..)` element.
+  - The new `Entry::owned_attributes()` gives the owned attributes of the item, in source order.
+    Where 0.2.0 wrote `entry.owned_attrs().find(&item)`, write `entry.owned_attributes()?`.
+  - `CheckInput::owned` (an `OwnedAttrs`) is `CheckInput::owned_attrs`, a `Vec<Ident>` of the
+    names that the check owns, in the order given to `checker`. `CheckInput::owned_attributes()`
+    still gives the owned attributes of the item, in source order.
+  - What a name matches is in the docs of `announce::check`.
 - Breaking: `check::checker` takes the names of the attributes it owns as `&[Ident]`
   (`&[syn::parse_quote!(my_lib)]`), where 0.2.0's `announce::helper::check` took `&[&str]`. A name
-  that is not an identifier (`"a²"`) can no longer reach it and panic. `OwnedAttrs::from_strs` is
-  replaced by `OwnedAttrs::from_idents`.
+  that is not an identifier (`"a²"`) can no longer reach it and panic.
 - A `$` in the META of a trampoline no longer breaks the macro. The META is escaped like the item
   is: a `meta = my_lib::p($r:expr)` of the author, and a `$` in an error of type-leak in the
   `type_leak(..)` of an item with a `repeater`, come out as written. Before, they were read as
@@ -272,9 +281,8 @@
 - `announce::helper::type_leak`. Use `announce::type_leak` (a crate that depends on
   `announce-core` alone adds `type-leak` itself).
 - These are not public any more: `announce::helper::gensym`, `payload` and `remove_attributes`,
-  `ContList::name_dummies`, `Input::option_items`, `newest` and `forward_transformed`,
-  `CheckInput::with_owned`, and `OwnedAttrs::extend`, `parse_names` and `check_names`. The rest
-  of `OwnedAttrs` stays, except `from_strs` (see Changed).
+  `ContList::name_dummies`, `Input::option_items`, `newest` and `forward_transformed`, and
+  `CheckInput::with_owned`. `OwnedAttrs` is no longer public (see Changed).
 - `announce::machinery::finish`, `try_finish` and `SINGLE_COPY_THRESHOLD`. `finish` is the code
   behind the hidden `finish!` macro, which a library does not call. `layout = auto` holds an item
   once when it has more than 300 tokens with its `META`.

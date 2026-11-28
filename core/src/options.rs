@@ -105,7 +105,7 @@ impl Default for Options {
 
 /// The bare names of the elements that announce writes in `META` itself: `mock(..)`,
 /// `type_leak(..)` and `attrs(..)`. The readers of `META` (`Entry::mock`, `Entry::type_leak` and
-/// `OwnedAttrs`) take an element with one of these names, with no path, for announce's own, so a
+/// `Entry::owned_attrs`) take an element with one of these names, with no path, for announce's own, so a
 /// check or `meta` entry of the definer cannot have them.
 const RESERVED_META: [&str; 3] = ["mock", "type_leak", META_NAME];
 

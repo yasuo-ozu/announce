@@ -64,8 +64,7 @@
 //! - `path(args)`: a `meta = path(args)` entry, as the definer wrote it. Announce never calls it
 //!   ([`Entry::find_meta`]).
 //! - `mock(path)`: the item stands in for the item at `path` ([`Entry::mock`]).
-//! - `attrs(a, b)`: the attribute names that checks own ([`OwnedAttrs`], read by
-//!   [`Entry::owned_attrs`]).
+//! - `attrs(a, b)`: the attribute names that checks own (read by [`Entry::owned_attrs`]).
 //! - `type_leak(repeater = .., id = .., context = .., referrer = [..])`: the type table of a
 //!   *repeater* ([`Entry::type_leak`]). A repeater is a module of the defining crate that carries
 //!   the types that do not resolve in other crates (the option `repeater = ..` of `#[announce]`).
@@ -120,9 +119,9 @@
 //!   owns the name of the item.
 //! - **Read META.** [`Entry::find_meta`] finds an element. [`Meta::parse_args_with`] parses its
 //!   args. A check can *own* attribute names: then the item can have attributes of your own, such
-//!   as `#[my_lib(skip)]`. [`OwnedAttrs`] is the set of these names. It finds and removes the
-//!   attributes in an item. [`Entry::owned_attrs`] and [`Entry::item_without_owned_attrs`] read
-//!   the owned attributes.
+//!   as `#[my_lib(skip)]` ([what a name matches](crate::check#what-an-owned-name-matches)).
+//!   [`Entry::owned_attrs`] gives the names, [`Entry::owned_attributes`] the attributes in the
+//!   item, and [`Entry::item_without_owned_attrs`] the item without them.
 //! - **Resolve relative types.** A *relative* type depends on where it is written, so it can mean
 //!   something else in another crate.
 //!   - [`Entry::type_leak`] reads the [`TypeLeak`] table of a definition announced with
@@ -221,8 +220,7 @@ pub use cont::{is_expression_position, Cont, ContList};
 pub use derive_route::redirect;
 pub use entry::{Entry, Meta};
 pub use input::{Gather, Input};
-pub use owned::OwnedAttrs;
-pub(crate) use owned::META_NAME;
+pub(crate) use owned::{OwnedAttrs, META_NAME};
 pub use typeleak::TypeLeak;
 
 use proc_macro2::{Ident, Span, TokenStream};
@@ -317,6 +315,7 @@ mod tests {
     use super::*;
     use crate::check::{checker, CheckCall, CheckInput, Query};
     use crate::format::derive_route::payload;
+    use crate::test_util::idents;
     use crate::transform::transformer;
     use proc_macro2::{Punct, Spacing};
     use syn::Path;
@@ -456,9 +455,9 @@ mod tests {
             ));
             // The answer has the prefix, whatever the query had.
             assert!(
-                s(q.answer(&OwnedAttrs::new())).starts_with(&format!("f!{{{}", PREFIX)),
+                s(q.answer(&[])).starts_with(&format!("f!{{{}", PREFIX)),
                 "{}",
-                s(q.answer(&OwnedAttrs::new()))
+                s(q.answer(&[]))
             );
         }
         for tokens in [
@@ -532,7 +531,7 @@ mod tests {
             PREFIX
         )));
         let q: Query = syn::parse_quote! { @__announce_attrs [ me!, f! ] { st } };
-        starts(q.answer(&OwnedAttrs::new()));
+        starts(q.answer(&[]));
         starts(checker(
             template_quote::quote! { @__announce_attrs [ me!, f! ] { st } },
             &[syn::parse_quote!(a)],
@@ -616,10 +615,7 @@ mod tests {
         let query = template_quote::quote! { @__announce_attrs [ me!, f! ] { st } };
         let own = template_quote::quote! { (a), struct S; };
         let q: Query = syn::parse2(query.clone()).unwrap();
-        no_error(
-            "Query::answer",
-            &s(q.answer(&OwnedAttrs::from_strs(&["x"]))),
-        );
+        no_error("Query::answer", &s(q.answer(&idents(&["x"]))));
         assert!(matches!(
             syn::parse2::<CheckCall>(query.clone()).unwrap(),
             CheckCall::Query(_)

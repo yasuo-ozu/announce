@@ -180,9 +180,10 @@
 /// - `#[announce]` **removes** the owned attributes from the item it emits, so rustc never
 ///   sees them.
 /// - The item that callbacks receive **keeps** them. `META` lists the names as
-///   `attrs(my_lib, other)`. A callback reads them with `announce::format::Entry::owned_attrs`
-///   (`OwnedAttrs::find` on `Entry::item`). A callback that emits the item itself must remove
-///   them first: `announce::format::Entry::item_resolved` and `item_without_owned_attrs` do.
+///   `attrs(my_lib, other)`. A callback reads the names with `announce::format::Entry::owned_attrs`
+///   and the attributes with `announce::format::Entry::owned_attributes`. A callback that emits
+///   the item itself must remove them first: `announce::format::Entry::item_resolved` and
+///   `item_without_owned_attrs` do.
 /// - The check gets the item **with** them. It can validate them, and its `compile_error!`
 ///   points at the attribute.
 ///

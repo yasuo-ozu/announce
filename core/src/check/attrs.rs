@@ -52,11 +52,14 @@ impl Parse for Query {
 }
 
 impl Query {
-    /// The call that answers the query for a check that owns `owned` ([`OwnedAttrs`]). It calls the
+    /// The call that answers the query for a check that owns the names `owned`. It calls the
     /// element after the head, with the prefix `@announce_format "2"`, the list from there on and
-    /// the state plus `attrs(..)` (the state unchanged if `owned` is empty). A reserved name gives
-    /// a `compile_error!`, and so does a list that is empty or has no element after its head.
-    pub fn answer(&self, owned: &OwnedAttrs) -> TokenStream {
+    /// the state plus `attrs(..)` with the names, in the order given (the state unchanged if
+    /// `owned` is empty). A repeated name is kept once, and a raw identifier (`r#type`) is its
+    /// plain name. A reserved name gives a `compile_error!`, and so does a list that is empty or
+    /// has no element after its head.
+    pub fn answer(&self, owned: &[Ident]) -> TokenStream {
+        let owned = OwnedAttrs::from_idents(owned.iter().cloned());
         if let Err(e) = owned.check_names() {
             return e.to_compile_error();
         }
@@ -111,6 +114,7 @@ impl Parse for CheckCall {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_util::idents;
     use template_quote::ToTokens;
 
     fn s(ts: impl ToTokens) -> String {
@@ -126,37 +130,37 @@ mod tests {
             @__announce_attrs [ a::check!, b::check!, ::announce::__private::finish! ] { [1u64; attr (x) { struct S; }] }
         };
         assert_eq!(q.list.0.len(), 3);
-        let answered = q.answer(&OwnedAttrs::from_strs(&["a", "c"]));
+        let answered = q.answer(&idents(&["a", "c"]));
         assert_eq!(
             s(&answered),
             "b::check!{@announce_format\"2\"@__announce_attrs[b::check!,::announce::__private::finish!]{[1u64;attr(x){structS;}]attrs(a,c)}}"
         );
         assert_eq!(
-            s(q.answer(&OwnedAttrs::new())),
+            s(q.answer(&[])),
             "b::check!{@announce_format\"2\"@__announce_attrs[b::check!,::announce::__private::finish!]{[1u64;attr(x){structS;}]}}"
         );
         // The answer is a query again, headed by the macro it calls.
         let q2: Query = syn::parse2(syn::parse2::<syn::Macro>(answered).unwrap().tokens).unwrap();
         assert_eq!(s(&q2.list), "[b::check!,::announce::__private::finish!]");
         assert_eq!(
-            s(q2.answer(&OwnedAttrs::from_strs(&["b"]))),
+            s(q2.answer(&idents(&["b"]))),
             "::announce::__private::finish!{@announce_format\"2\"@__announce_attrs[::announce::__private::finish!]{[1u64;attr(x){structS;}]attrs(a,c)attrs(b)}}"
         );
         let q: Query = syn::parse_quote! {
             @__announce_attrs [ crate::a!, ::x::b!, self::d!, e!, f::finish! ] { st }
         };
         assert_eq!(
-            s(q.answer(&OwnedAttrs::new())),
+            s(q.answer(&[])),
             "::x::b!{@announce_format\"2\"@__announce_attrs[::x::b!,self::d!,e!,f::finish!]{st}}"
         );
         let q: Query = syn::parse_quote! { @__announce_attrs [ a!, a!, f::finish! ] { st } };
         assert_eq!(
-            s(q.answer(&OwnedAttrs::new())),
+            s(q.answer(&[])),
             "a!{@announce_format\"2\"@__announce_attrs[a!,f::finish!]{st}}"
         );
         let q: Query = syn::parse_quote! { @__announce_attrs [ b!, f::finish! ] { st } };
         assert_eq!(
-            s(q.answer(&OwnedAttrs::from_strs(&["a"]))),
+            s(q.answer(&idents(&["a"]))),
             "f::finish!{@announce_format\"2\"@__announce_attrs[f::finish!]{stattrs(a)}}"
         );
     }
@@ -165,14 +169,14 @@ mod tests {
     fn a_list_that_does_not_fit_is_an_error_not_a_panic() {
         // Nothing at all: a check before this one dropped the whole list.
         let q: Query = syn::parse_quote! { @__announce_attrs [] { st } };
-        let out = s(q.answer(&OwnedAttrs::new()));
+        let out = s(q.answer(&[]));
         assert!(
             out.contains("compile_error") && out.contains("muststartwiththemacrothatiscalled"),
             "{}",
             out
         );
         let q: Query = syn::parse_quote! { @__announce_attrs [ b::check! ] { st } };
-        let out = s(q.answer(&OwnedAttrs::new()));
+        let out = s(q.answer(&[]));
         assert!(
             out.contains("compile_error") && out.contains("nomacrotocallafterthischeck"),
             "{}",
@@ -180,11 +184,11 @@ mod tests {
         );
         // An attribute continuation is not a macro that can be called.
         let q: Query = syn::parse_quote! { @__announce_attrs [ #[derive(A)] ] { st } };
-        assert!(s(q.answer(&OwnedAttrs::new())).contains("compile_error"));
+        assert!(s(q.answer(&[])).contains("compile_error"));
         let q: Query = syn::parse_quote! { @__announce_attrs [ b!, #[derive(A)] ] { st } };
-        assert!(s(q.answer(&OwnedAttrs::new())).contains("compile_error"));
+        assert!(s(q.answer(&[])).contains("compile_error"));
         let q: Query = syn::parse_quote! { @__announce_attrs [ b!, f::finish! ] { st } };
-        let out = s(q.answer(&OwnedAttrs::from_strs(&["doc"])));
+        let out = s(q.answer(&idents(&["doc"])));
         assert!(
             out.contains("compile_error") && out.contains("cannotbeanownedattributename"),
             "{}",

@@ -1,4 +1,4 @@
-use proc_macro2::TokenStream;
+use proc_macro2::{Ident, Span, TokenStream};
 use template_quote::ToTokens;
 
 /// The tokens as text, without whitespace.
@@ -6,6 +6,14 @@ pub(crate) fn s(ts: impl ToTokens) -> String {
     ts.to_token_stream()
         .to_string()
         .split_whitespace()
+        .collect()
+}
+
+/// The names as identifiers: `&["a", "r#b"]` is `a` and `b` (a raw identifier is made plain).
+pub(crate) fn idents(names: &[&str]) -> Vec<Ident> {
+    names
+        .iter()
+        .map(|n| Ident::new(n.strip_prefix("r#").unwrap_or(n), Span::call_site()))
         .collect()
 }
 
