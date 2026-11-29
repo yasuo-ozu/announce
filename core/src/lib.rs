@@ -165,13 +165,16 @@ pub fn try_announce(attr: TokenStream, item: TokenStream) -> syn::Result<TokenSt
 /// timer `t`: what [`try_announce`] does next. It fails if the item is not one that `#[announce]`
 /// takes.
 fn announce_item(
-    opts: Options,
+    mut opts: Options,
     item: TokenStream,
     mut t: timing::Timer,
 ) -> syn::Result<TokenStream> {
     let head = scan::head(&item)?;
     t.subject(|| format!("{:?} {}", head.kind, head.ident));
     t.step("scan");
+    // A check that an announcement above listed too ran in its query: it is not run again. The
+    // runner merges the checks of both, so META lists it once all the same.
+    opts.drop_checks(&runner::checks_run(&item));
     let attr = opts.to_token_stream();
     let random = tokens::random_u64();
     let out = if opts.checks.is_empty() {

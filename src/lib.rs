@@ -109,8 +109,8 @@
 ///   macros left it, without its `#[derive(..)]`. A later `#[announce(..)]` merges its
 ///   options into the runner.
 /// - **Merging.** Announce adds up the checks and `meta` entries, without duplicates. Each
-///   announcement runs its own checks when it expands, so a check that two of them list runs
-///   twice (and is listed once in `META`). `allow_primitive`, `allow_std_prelude` and `docs` are
+///   announcement runs its checks when it expands, but not one that an announcement above
+///   listed too (the same tokens): that one ran already, and runs once. `allow_primitive`, `allow_std_prelude` and `docs` are
 ///   on if any announcement turns them on. `emit_item` is off if any announcement turns it off.
 ///   `announce` is the first announcement's, else the other's. `mock`, `repeater` and `layout`
 ///   take the value that is set. Two different values are an error. So are two different names

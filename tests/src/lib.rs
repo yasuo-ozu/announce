@@ -2309,11 +2309,9 @@ pub mod defs {
 
         // ---- checks run once each --------------------------------------------------
 
-        /// Each announcement runs its checks, once. (A check that both of them list would run
-        /// twice, and a `tick` would define its constant twice: see `SameCheckTwice` in
-        /// `runner`, and `QueriedTwice` in `paths`, for such a check.)
+        /// Both announcements list `tick(shared)`: an exact duplicate, run once.
         #[announce(tick(left), tick(shared), meta = merge::a)]
-        #[::announce::announce(tick(right), meta = merge::b)]
+        #[::announce::announce(tick(shared), tick(right), meta = merge::b)]
         pub struct Ticked(pub u8);
 
         /// The query for the owned attributes comes before the announcement can move.
@@ -2920,7 +2918,8 @@ pub mod defs {
         #[::announce::announce(count_query)]
         pub struct QueriedOnceNoAttributes(pub u8);
 
-        /// Two announcements, two queries: `queried_0` and `queried_1`, and no more.
+        /// Two announcements with one check: it runs in the query of the first, and the second
+        /// sends none.
         #[::announce::announce(count_query)]
         #[::announce::announce(count_query, meta = paths::b)]
         #[passthrough]
@@ -3392,9 +3391,9 @@ pub mod defs {
         #[announce(meta = runner::b)]
         pub struct RunQueriedWithDerive(pub u8);
 
-        /// Each announcement runs its checks, once.
+        /// Both announcements list `tick(shared)`: an exact duplicate, run once.
         #[ann(tick(left), tick(shared), meta = runner::a)]
-        #[ann(tick(right), meta = runner::b)]
+        #[ann(tick(shared), tick(right), meta = runner::b)]
         pub struct Ticked(pub u8);
 
         // ---- the other items -----------------------------------------------------------------

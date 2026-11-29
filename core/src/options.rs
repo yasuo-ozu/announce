@@ -215,6 +215,12 @@ fn union(target: &[Check], folder: &[Check]) -> Vec<Check> {
 }
 
 impl Options {
+    /// Drops the checks that are in `done` (the same tokens, as in [`merge`](Self::merge)).
+    pub(crate) fn drop_checks(&mut self, done: &[Check]) {
+        self.checks
+            .retain(|c| !done.iter().any(|d| tokens_text(d) == tokens_text(c)));
+    }
+
     /// The name of the trampoline: `macro_name`, else the name of the item (`item`).
     /// A raw identifier names the same macro as the plain one.
     fn trampoline_name(&self, item: &Ident) -> String {

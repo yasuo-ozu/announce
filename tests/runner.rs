@@ -145,7 +145,7 @@ fn a_bare_attribute_and_an_attribute_with_a_check() {
     );
     is_announce::<d::BareThenCheck>();
     let _ = d::BareThenCheck(0);
-    // The same check twice: it runs once for each announcement, and is listed once.
+    // The same check twice: it runs in the first announcement only, and is listed once.
     let m = meta(rows, "SameCheckTwice");
     assert_eq!(m.matches("lib_check").count(), 1, "{}", m);
     assert!(m.contains("attrs(my_lib)"), "{}", m);
@@ -277,14 +277,14 @@ fn the_query_is_sent_once_for_each_announcement() {
     assert_eq!(queried("RunQueriedOnce"), ["queried_0"]);
     assert_eq!(queried("RunQueriedAfterPass"), ["queried_0"]);
     assert_eq!(queried("RunQueriedWithDerive"), ["queried_0"]);
-    // Two announcements, two queries: the names of both are there, and no third.
-    assert_eq!(queried("RunQueriedTwice"), ["queried_0", "queried_1"]);
+    // Two announcements with one check: the second does not run it again, so one query.
+    assert_eq!(queried("RunQueriedTwice"), ["queried_0"]);
     // The query of the one that records the attributes is also one query.
     let m = meta(rows_b::ALL, "RecordsCfgAttr");
     assert_eq!(m.matches("count_query").count(), 1, "{}", m);
     assert_eq!(queried("RecordsCfgAttr"), ["queried_0"]);
-    // Each announcement runs its checks once (a second run of a `tick` would define its
-    // constant twice).
+    // Each check runs once, whatever the number of announcements that list it (a second run
+    // of a `tick` would define its constant twice).
     assert_eq!(d::TICK_TICKED_LEFT, 0);
     assert_eq!(d::TICK_TICKED_SHARED, 0);
     assert_eq!(d::TICK_TICKED_RIGHT, 0);

@@ -263,9 +263,9 @@ fn the_query_is_sent_once_for_each_announcement() {
     assert_eq!(queried("QueriedOnce"), ["queried_0"]);
     assert_eq!(queried("QueriedOnceNoAttributes"), ["queried_0"]);
     assert_eq!(queried("QueriedWithDerive"), ["queried_0"]);
-    // Two announcements, two queries: the names of both are there, and no third.
-    assert_eq!(queried("QueriedTwice"), ["queried_0", "queried_1"]);
-    assert_eq!(queried("QueriedEmitted"), ["queried_0", "queried_1"]);
+    // Two announcements with one check: the second does not run it again, so one query.
+    assert_eq!(queried("QueriedTwice"), ["queried_0"]);
+    assert_eq!(queried("QueriedEmitted"), ["queried_0"]);
     assert_eq!(queried("QueriedAndOwned"), ["queried_0"]);
     // The check is listed once for an item, whatever the number of announcements.
     for key in ["QueriedTwice", "QueriedEmitted"] {

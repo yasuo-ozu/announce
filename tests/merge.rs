@@ -172,9 +172,9 @@ fn macros_that_keep_announcing_end() {
 }
 
 #[test]
-fn each_announcement_runs_its_checks_once() {
-    // Each `tick` leaves a constant; a check that ran twice for one announcement would
-    // not compile.
+fn checks_run_once_each() {
+    // Each `tick` leaves a constant; a check that ran twice for an item would
+    // not compile. `tick(shared)` is in both announcements and runs once.
     assert_eq!(merge::TICK_TICKED_LEFT, 0);
     assert_eq!(merge::TICK_TICKED_SHARED, 0);
     assert_eq!(merge::TICK_TICKED_RIGHT, 0);
@@ -184,7 +184,8 @@ fn each_announcement_runs_its_checks_once() {
     assert_eq!(merge::TICK_TICKEDAROUNDDERIVE_FIRST, 0);
     assert_eq!(merge::TICK_TICKEDAROUNDDERIVE_SECOND, 0);
     let rows = rows_b::ALL;
-    // A check is listed in META like a `meta` entry, the target's first.
+    // A check is listed in META like a `meta` entry, the target's first, the
+    // duplicate once.
     let m = meta(rows, "Ticked");
     let order = ["tick(left)", "tick(shared)", "tick(right)"];
     let at: Vec<usize> = order.iter().map(|o| m.find(o).unwrap()).collect();

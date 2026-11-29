@@ -60,8 +60,9 @@
 //! # `#[announce(ARGS)]`
 //!
 //! 1. If it has checks, it asks them which attributes they own (the query; it runs once for an
-//!    announcement), and they run on the item as written, in the same call. See
-//!    [`crate::check::finish`].
+//!    announcement), and they run on the item as written, in the same call. A check that a
+//!    runner on the item lists already ran in the query of an announcement above, and is left
+//!    out. See [`crate::check::finish`].
 //! 2. An item that has no other outer attribute that could expand has nothing to wait for: the
 //!    trampoline is generated at once, and no runner is put on the item. Documentation (`///` is
 //!    the attribute `doc`), `#[repr(..)]` and the like cannot expand (see [`INERT`]: built-in
@@ -213,7 +214,7 @@
 //! so by their own expansions, which the argument does not cover.
 
 use crate::format::OwnedAttrs;
-use crate::options::{MergeConflict, Options};
+use crate::options::{Check, MergeConflict, Options};
 use crate::scan::{self, Outer, OuterAttr};
 use crate::sentinel::Sentinel;
 use crate::tokens::{contains_ident, error_with_item, split_commas};
@@ -380,6 +381,20 @@ impl RunnerArgs {
 
 fn is_runner(a: &OuterAttr) -> bool {
     a.segments.last().map_or(false, |s| s == RUNNER)
+}
+
+/// The checks in the runners on `item`: those that the announcements above ran in their queries.
+/// A runner that cannot be read adds none; the runner reports it.
+pub(crate) fn checks_run(item: &TokenStream) -> Vec<Check> {
+    let outer = scan::outer(item);
+    runners_of(&outer)
+        .into_iter()
+        .filter_map(|k| {
+            let args = outer.attrs[k].args.as_ref().map(|g| g.stream());
+            RunnerArgs::read(args.unwrap_or_default()).ok()
+        })
+        .flat_map(|runner| runner.opts.checks)
+        .collect()
 }
 
 fn runners_of(outer: &Outer) -> Vec<usize> {
