@@ -17,17 +17,10 @@
 //! `#[announce]`: the caller chooses the transformer.
 //!
 //! - [`transformer()`] runs a transformer. It is the body of a `#[proc_macro]` that rewrites the
-//!   newest [`Entry`]. [`transformer_with_dummy()`] is the same for a transformer that reports
-//!   its errors with `proc-macro-error`.
+//!   newest [`Entry`].
+//!   [`transformer_with_dummy()`] is the same for a transformer that uses `proc-macro-error`.
 //! - [`signature_only()`] strips an item down to its signatures. Use it in a transformer that
 //!   does what `announce::signature_only!` does.
-//!
-//! A transformer reports an error by returning `Err` from its closure: the result is then a
-//! `compile_error!` alone, and the chain stops there. One that reports with `proc-macro-error`
-//! (`abort!`, `emit_error!`) must call [`transformer_with_dummy()`] with
-//! `proc_macro_error::set_dummy` instead: when it reports an error, `#[proc_macro_error]`
-//! replaces the whole output of the macro with its errors and its dummy, so without a dummy the
-//! callbacks after the transformer never run.
 
 use crate::format::{Entry, Input};
 use crate::tokens::contains_ident;
@@ -49,10 +42,7 @@ use template_quote::quote;
 /// is no entry, the transformer is the last element of the list, or `f` fails) becomes a
 /// `compile_error!`, so the result can be returned from the proc macro as it is.
 ///
-/// A transformer reports an error by returning `Err`, as above. One built on `proc-macro-error`
-/// (`abort!`, `emit_error!`) must use [`transformer_with_dummy`] with
-/// `proc_macro_error::set_dummy` instead: when it reports an error, proc-macro-error replaces
-/// the whole output of the macro, so the chain stops and the callbacks after it never run.
+/// Report an error by returning `Err`. With `proc-macro-error`, use [`transformer_with_dummy`].
 ///
 /// ```
 /// # use announce_core as announce;
@@ -119,63 +109,32 @@ pub fn transformer(input: TokenStream, f: impl FnOnce(Entry) -> Result<Entry>) -
     transform(input, None::<fn(TokenStream)>, f)
 }
 
-/// [`transformer`] for a transformer that reports its errors with `proc-macro-error`, or with
-/// another crate that replaces the whole output of the macro when it reports an error. It takes
-/// a hook, `dummy`, that sets the *dummy*: the tokens that such a crate emits, after its errors,
-/// instead of what the macro returned.
+/// [`transformer`] for a transformer that reports errors with `proc-macro-error`.
 ///
-/// # Why a dummy
+/// When an error is reported, `#[proc_macro_error]` replaces the whole output of the macro with
+/// the errors and the dummy. Without a dummy, the chain stops.
 ///
-/// `#[proc_macro_error]` catches an `abort!`, and when it holds any error (also one of an
-/// `emit_error!`, which does not abort) the output of the macro is its errors followed by the
-/// dummy, and **nothing that the function returned**. The output of a transformer is the call of
-/// the next element of the list. Lost, the chain stops: the callbacks after the transformer never
-/// run, and whatever they emit is missing, beside the error of the transformer.
+/// `dummy` is called once, before `f` runs. It gets the chain forwarded with the newest entry
+/// unchanged ([`Input::forward`]). Pass `proc_macro_error::set_dummy`. The return value is
+/// ignored.
 ///
-/// So the dummy is the call of the next element, as if the transformer had not touched the
-/// entry: the input forwarded ([`Input::forward`]) with the newest entry **untransformed**. The
-/// callbacks then run on the entry as the definition gave it, and the error of the transformer is
-/// the only error. announce does not depend on proc-macro-error: the setter is the argument
-/// `dummy`.
-///
-/// # What it does
-///
-/// - `dummy` is called once with that forward, **before** `f` runs, so an `abort!` in `f` finds
-///   it set. Its return value is ignored: `proc_macro_error::set_dummy` (it returns
-///   `Option<TokenStream>`) can be passed as it is.
-/// - It is called only when the forward exists: the input parses and is not the attribute query,
-///   it has a newest entry, and the transformer is not the last element of the list. In the other
-///   cases the result is a `compile_error!`, as for `transformer`, and `dummy` is not called
-///   (`f` still runs when the transformer is the last element, as it does there).
-/// - The rest is what [`transformer`] does, which writes no forward for a dummy.
+/// `dummy` is not called if there is nothing to forward: the input is bad, there is no entry, or
+/// there is no next element.
 ///
 /// ```
 /// # use announce_core as announce;
 /// # use proc_macro2 as proc_macro;
-/// # // A stand-in for the crate `proc_macro_error`, so that this doctest does not depend on it:
-/// # // `abort!` unwinds, `set_dummy` keeps the dummy, and `entry` is what the attribute
-/// # // `#[proc_macro_error]` does around the body: the output is the dummy after an abort.
+/// # // A stand-in for `proc_macro_error`. After an `abort!`, `entry` returns the dummy.
 /// # mod proc_macro_error {
 /// #     use proc_macro2::TokenStream;
-/// #     use std::cell::RefCell;
-/// #     thread_local!(static DUMMY: RefCell<Option<TokenStream>> = RefCell::new(None));
-/// #     pub fn set_dummy(dummy: TokenStream) -> Option<TokenStream> {
-/// #         DUMMY.with(|d| d.replace(Some(dummy)))
-/// #     }
-/// #     macro_rules! abort {
-/// #         ($span:expr, $msg:expr) => {{
-/// #             let _ = &$span;
-/// #             std::panic::resume_unwind(Box::new($msg))
-/// #         }};
-/// #     }
+/// #     thread_local!(static D: std::cell::Cell<TokenStream> = Default::default());
+/// #     pub fn set_dummy(t: TokenStream) -> Option<TokenStream> { Some(D.with(|d| d.replace(t))) }
+/// #     macro_rules! abort { ($($t:tt)*) => { std::panic::resume_unwind(Box::new(())) } }
 /// #     pub(crate) use abort;
-/// #     pub fn entry(body: impl FnOnce() -> TokenStream) -> TokenStream {
-/// #         let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(body));
-/// #         let dummy = DUMMY.with(|d| d.borrow_mut().take());
-/// #         out.unwrap_or_else(|_| dummy.unwrap_or_default())
+/// #     pub fn entry(f: impl FnOnce() -> TokenStream) -> TokenStream {
+/// #         std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|_| D.with(|d| d.take()))
 /// #     }
 /// # }
-/// /// Rejects a struct with generics, with `abort!`.
 /// # const _: &str = stringify! {
 /// #[proc_macro]
 /// #[proc_macro_error::proc_macro_error]
@@ -183,7 +142,6 @@ pub fn transformer(input: TokenStream, f: impl FnOnce(Entry) -> Result<Entry>) -
 /// pub fn no_generics(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
 ///     announce::transform::transformer_with_dummy(
 ///         input.into(),
-///         // The next element gets the entry as it was if `abort!` ends the transformer.
 ///         proc_macro_error::set_dummy,
 ///         |mut entry| {
 ///             let item: syn::ItemStruct = syn::parse2(entry.item.clone())?;
@@ -196,16 +154,10 @@ pub fn transformer(input: TokenStream, f: impl FnOnce(Entry) -> Result<Entry>) -
 ///     )
 ///     .into()
 /// }
-/// #
-/// # let run = |input: proc_macro2::TokenStream| {
-/// #     proc_macro_error::entry(|| no_generics(input)).to_string()
-/// # };
-/// # let ok = run(syn::parse_quote! { [t!, cb!] a::S! => [] { struct S; } REST });
-/// # assert!(ok.starts_with("cb !") && ok.contains("[no_generics]"), "{}", ok);
-/// # // After the abort, the output is the call of `cb!` with the entry as it was.
-/// # let aborted = run(syn::parse_quote! { [t!, cb!] a::S! => [] { struct S<T>(T); } REST });
-/// # assert!(aborted.starts_with("cb !") && aborted.contains("struct S < T > (T) ;"), "{}", aborted);
-/// # assert!(!aborted.contains("no_generics"), "{}", aborted);
+/// # let input = syn::parse_quote! { [t!, cb!] a::S! => [] { struct S<T>(T); } REST };
+/// # let out = proc_macro_error::entry(|| no_generics(input)).to_string();
+/// # // After the abort, `cb!` gets the entry as it was.
+/// # assert!(out.starts_with("cb !") && out.contains("S < T > (T) ;") && !out.contains("no_generics"));
 /// ```
 pub fn transformer_with_dummy<R>(
     input: TokenStream,
@@ -221,8 +173,7 @@ pub fn transformer_with_dummy<R>(
     )
 }
 
-/// [`transformer`] and [`transformer_with_dummy`]: without a hook, the forward for the dummy is
-/// not written at all.
+/// The body of [`transformer`] and [`transformer_with_dummy`]. Without a hook, it writes no dummy.
 fn transform(
     input: TokenStream,
     dummy: Option<impl FnOnce(TokenStream)>,

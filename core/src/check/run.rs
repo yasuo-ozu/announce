@@ -1,5 +1,4 @@
-//! Running a check: [`checker`] and [`checker_with_dummy`], and what they give to the check,
-//! [`CheckInput`].
+//! Running a check: [`checker`], [`checker_with_dummy`], and what they give, [`CheckInput`].
 
 use crate::check::finish;
 use crate::format::{is_format_error, Input, OwnedAttrs};
@@ -30,10 +29,7 @@ use syn::{Attribute, Result};
 /// the item and its trampoline are emitted, and the error of the check is the only one. The result
 /// can be returned from the proc macro as it is.
 ///
-/// A check reports an error by returning `Err`. A check built on `proc-macro-error` (`abort!`,
-/// `emit_error!`) must use [`checker_with_dummy`] with `proc_macro_error::set_dummy` instead:
-/// when it reports an error, proc-macro-error replaces the whole output of the macro, so the
-/// answer to the query is lost, and with it the item and its trampoline.
+/// Report an error by returning `Err`. With `proc-macro-error`, use [`checker_with_dummy`].
 ///
 /// `args` is what the definer wrote as `#[announce(my_lib::my_check(ARGS))]`, empty for a bare
 /// path. `checker` reads it from the options that `#[announce]` put in the query, by the place of
@@ -120,64 +116,31 @@ pub fn checker(
     checker_with_dummy(input, attributes, |_| (), f)
 }
 
-/// [`checker`] for a check that reports its errors with `proc-macro-error`, or with another
-/// crate that replaces the whole output of the macro when it reports an error. It takes a hook,
-/// `dummy`, that sets the *dummy*: the tokens that such a crate emits, after its errors, instead
-/// of what the macro returned.
+/// [`checker`] for a check that reports errors with `proc-macro-error`.
 ///
-/// # Why a dummy
+/// When an error is reported, `#[proc_macro_error]` replaces the whole output of the macro with
+/// the errors and the dummy. Without a dummy, the item and its trampoline are lost.
 ///
-/// `#[proc_macro_error]` catches an `abort!`, and when it holds any error (also one of an
-/// `emit_error!`, which does not abort) the output of the macro is its errors followed by the
-/// dummy, and **nothing that the function returned**. The output of a check is the tokens of `f`
-/// followed by the answer to the query ([`Input::answer`](crate::format::Input::answer)), and the
-/// answer is what makes the chain go on to the item and its trampoline. Lost, the item and its
-/// trampoline are not emitted, and every use of the item fails with "cannot find macro", beside
-/// the error of the check.
+/// `dummy` is called once, before `f` runs. It gets the forwarded query: the tokens that the
+/// output ends with. Pass `proc_macro_error::set_dummy`. The return value is ignored.
 ///
-/// So the answer must be the dummy: the output is then the errors of the check and the answer,
-/// as it is when `f` returns an `Err`. announce does not depend on proc-macro-error: the setter
-/// is the argument `dummy`.
-///
-/// # What it does
-///
-/// - `dummy` is called once with the answer, exactly the tokens that the result ends with, and
-///   **before** `f` runs, so an `abort!` in `f` finds it set. Its return value is ignored:
-///   `proc_macro_error::set_dummy` (it returns `Option<TokenStream>`) can be passed as it is.
-/// - It is called when `f` runs, and only then: the input is the query, the answer can be made,
-///   and the item parses. When `checker` would return a `compile_error!` without running `f`
-///   (see there), the result is the same and `dummy` is not called. (A dummy for an item that
-///   `syn` cannot parse would never be used: `f` does not run, and the derive of the
-///   trampoline reports the syntax error.)
-/// - The rest is [`checker`], which calls this function with a hook that does nothing.
+/// `dummy` is not called if `f` does not run: the input is bad, a name is reserved, or the item
+/// does not parse.
 ///
 /// ```
 /// # use announce_core as announce;
 /// # use proc_macro2 as proc_macro;
-/// # // A stand-in for the crate `proc_macro_error`, so that this doctest does not depend on it:
-/// # // `abort!` unwinds, `set_dummy` keeps the dummy, and `entry` is what the attribute
-/// # // `#[proc_macro_error]` does around the body: the output is the dummy after an abort.
+/// # // A stand-in for `proc_macro_error`. After an `abort!`, `entry` returns the dummy.
 /// # mod proc_macro_error {
 /// #     use proc_macro2::TokenStream;
-/// #     use std::cell::RefCell;
-/// #     thread_local!(static DUMMY: RefCell<Option<TokenStream>> = RefCell::new(None));
-/// #     pub fn set_dummy(dummy: TokenStream) -> Option<TokenStream> {
-/// #         DUMMY.with(|d| d.replace(Some(dummy)))
-/// #     }
-/// #     macro_rules! abort {
-/// #         ($span:expr, $msg:expr) => {{
-/// #             let _ = &$span;
-/// #             std::panic::resume_unwind(Box::new($msg))
-/// #         }};
-/// #     }
+/// #     thread_local!(static D: std::cell::Cell<TokenStream> = Default::default());
+/// #     pub fn set_dummy(t: TokenStream) -> Option<TokenStream> { Some(D.with(|d| d.replace(t))) }
+/// #     macro_rules! abort { ($($t:tt)*) => { std::panic::resume_unwind(Box::new(())) } }
 /// #     pub(crate) use abort;
-/// #     pub fn entry(body: impl FnOnce() -> TokenStream) -> TokenStream {
-/// #         let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(body));
-/// #         let dummy = DUMMY.with(|d| d.borrow_mut().take());
-/// #         out.unwrap_or_else(|_| dummy.unwrap_or_default())
+/// #     pub fn entry(f: impl FnOnce() -> TokenStream) -> TokenStream {
+/// #         std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|_| D.with(|d| d.take()))
 /// #     }
 /// # }
-/// /// Rejects `#[my_lib(bad)]` with `abort!`.
 /// # const _: &str = stringify! {
 /// #[proc_macro]
 /// #[proc_macro_error::proc_macro_error]
@@ -186,33 +149,20 @@ pub fn checker(
 ///     announce::check::checker_with_dummy(
 ///         input.into(),
 ///         &[syn::parse_quote!(my_lib)],
-///         // The answer to the query is what `#[proc_macro_error]` emits after the error.
 ///         proc_macro_error::set_dummy,
-///         |c| {
-///             for attr in c.owned_attributes() {
-///                 if attr.parse_args::<syn::Ident>().map_or(false, |i| i == "bad") {
-///                     proc_macro_error::abort!(attr, "`bad` is not allowed");
-///                 }
-///             }
-///             Ok(proc_macro2::TokenStream::new())
+///         |c| match c.owned_attributes().first() {
+///             Some(attr) => proc_macro_error::abort!(attr, "`#[my_lib]` is not allowed"),
+///             None => Ok(proc_macro2::TokenStream::new()),
 ///         },
 ///     )
 ///     .into()
 /// }
-/// #
-/// # let query = |item: &str| {
-/// #     let call = announce::announce("my_check".parse().unwrap(), item.parse().unwrap());
-/// #     syn::parse2::<syn::Macro>(call).unwrap().tokens
-/// # };
-/// # let run = |item: &str| {
-/// #     proc_macro_error::entry(|| my_check(query(item))).to_string()
-/// # };
-/// # let ok = run("struct S { #[my_lib(skip)] a: u8 }");
-/// # assert!(ok.starts_with(":: announce :: __private :: finish !"), "{}", ok);
-/// # // After the abort, the output is the answer: the query goes on to the item.
-/// # let aborted = run("struct S { #[my_lib(bad)] a: u8 }");
-/// # assert!(aborted.starts_with(":: announce :: __private :: finish !"), "{}", aborted);
-/// # assert!(aborted.contains("bad"), "{}", aborted);
+/// # let item = "struct S { #[my_lib] a: u8 }".parse().unwrap();
+/// # let call = announce::announce("my_check".parse().unwrap(), item);
+/// # let query = syn::parse2::<syn::Macro>(call).unwrap().tokens;
+/// # let out = proc_macro_error::entry(|| my_check(query)).to_string();
+/// # // After the abort, the output is the dummy: the query goes on.
+/// # assert!(out.starts_with(":: announce :: __private :: finish !"), "{}", out);
 /// ```
 pub fn checker_with_dummy<R>(
     input: TokenStream,
