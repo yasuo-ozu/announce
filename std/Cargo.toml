@@ -1,7 +1,7 @@
 [package]
 name = "announce-std"
 description = "announce trampolines for std/core traits"
-version = "0.3.0"
+version = "0.3.1"
 edition = "2021"
 rust-version = "1.57"
 license = "MIT"
@@ -20,4 +20,4 @@ rustdoc-args = ["--cfg", "docsrs"]
 # A definer crate: it needs only the macros and `announce::Announce`, not the `proc-macro-api`
 # feature of announce (proc-macro2 and syn), so with its own `std` feature off it builds for
 # targets without std.
-announce = { path = "..", version = "0.3.0", default-features = false }
+announce = { path = "..", version = "0.3.1", default-features = false }
