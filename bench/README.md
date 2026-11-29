@@ -40,7 +40,7 @@ the command line, so the grid is configured with environment variables:
 
 The default grid is traits only, S in {1, 10, 100, 200} and K in {1, 2, 4, 8,
 16, 32, 48, 64, 96}: 36 points, each with four timed crates, 10 samples per
-benchmark. It takes about 14 minutes. The large
+benchmark. It takes about 13 minutes. The large
 grid in the example above (structs too, S up to 1000, K up to 128) takes about
 30 minutes; the points with S = 1000 and K >= 64 are more than half of that.
 Everything runs offline against the cargo cache; the generated crates depend on
