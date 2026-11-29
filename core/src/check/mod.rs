@@ -15,6 +15,7 @@
 //!
 //! - [`checker()`] is the body of a `#[proc_macro]` check. It answers the query, and runs the
 //!   check on the item, which it gives as a [`CheckInput`].
+//!   [`checker_with_dummy()`] is the same for a check that uses `proc-macro-error`.
 //! - To answer by hand, use [`Input`](crate::format::Input), which a query parses as, and
 //!   [`Input::answer`](crate::format::Input::answer).
 //! - [What an owned name matches](#what-an-owned-name-matches) says which attributes of an item a
@@ -259,4 +260,4 @@
 pub(crate) mod finish;
 mod run;
 
-pub use run::{checker, owns, CheckInput};
+pub use run::{checker, checker_with_dummy, owns, CheckInput};

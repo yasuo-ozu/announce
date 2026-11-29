@@ -1,4 +1,4 @@
-//! Running a check: [`checker`] and what it gives to the check, [`CheckInput`].
+//! Running a check: [`checker`], [`checker_with_dummy`], and what they give, [`CheckInput`].
 
 use crate::check::finish;
 use crate::format::{is_format_error, Input, OwnedAttrs};
@@ -28,6 +28,8 @@ use syn::{Attribute, Result};
 /// with the owned names added to the entry. So the query goes on whether the check fails or not:
 /// the item and its trampoline are emitted, and the error of the check is the only one. The result
 /// can be returned from the proc macro as it is.
+///
+/// Report an error by returning `Err`. With `proc-macro-error`, use [`checker_with_dummy`].
 ///
 /// `args` is what the definer wrote as `#[announce(my_lib::my_check(ARGS))]`, empty for a bare
 /// path. `checker` reads it from the options that `#[announce]` put in the query, by the place of
@@ -111,6 +113,63 @@ pub fn checker(
     attributes: &[Ident],
     f: impl FnOnce(&mut CheckInput) -> Result<TokenStream>,
 ) -> TokenStream {
+    checker_with_dummy(input, attributes, |_| (), f)
+}
+
+/// [`checker`] for a check that reports errors with `proc-macro-error`.
+///
+/// When an error is reported, `#[proc_macro_error]` replaces the whole output of the macro with
+/// the errors and the dummy. Without a dummy, the item and its trampoline are lost.
+///
+/// `dummy` is called once, before `f` runs. It gets the forwarded query: the tokens that the
+/// output ends with. Pass `proc_macro_error::set_dummy`. The return value is ignored.
+///
+/// `dummy` is not called if `f` does not run: the input is bad, a name is reserved, or the item
+/// does not parse.
+///
+/// ```
+/// # use announce_core as announce;
+/// # use proc_macro2 as proc_macro;
+/// # // A stand-in for `proc_macro_error`. After an `abort!`, `entry` returns the dummy.
+/// # mod proc_macro_error {
+/// #     use proc_macro2::TokenStream;
+/// #     thread_local!(static D: std::cell::Cell<TokenStream> = Default::default());
+/// #     pub fn set_dummy(t: TokenStream) -> Option<TokenStream> { Some(D.with(|d| d.replace(t))) }
+/// #     macro_rules! abort { ($($t:tt)*) => { std::panic::resume_unwind(Box::new(())) } }
+/// #     pub(crate) use abort;
+/// #     pub fn entry(f: impl FnOnce() -> TokenStream) -> TokenStream {
+/// #         std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|_| D.with(|d| d.take()))
+/// #     }
+/// # }
+/// # const _: &str = stringify! {
+/// #[proc_macro]
+/// #[proc_macro_error::proc_macro_error]
+/// # };
+/// pub fn my_check(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
+///     announce::check::checker_with_dummy(
+///         input.into(),
+///         &[syn::parse_quote!(my_lib)],
+///         proc_macro_error::set_dummy,
+///         |c| match c.owned_attributes().first() {
+///             Some(attr) => proc_macro_error::abort!(attr, "`#[my_lib]` is not allowed"),
+///             None => Ok(proc_macro2::TokenStream::new()),
+///         },
+///     )
+///     .into()
+/// }
+/// # let item = "struct S { #[my_lib] a: u8 }".parse().unwrap();
+/// # let call = announce::announce("my_check".parse().unwrap(), item);
+/// # let query = syn::parse2::<syn::Macro>(call).unwrap().tokens;
+/// # let out = proc_macro_error::entry(|| my_check(query)).to_string();
+/// # // After the abort, the output is the dummy: the query goes on.
+/// # assert!(out.starts_with(":: announce :: __private :: finish !"), "{}", out);
+/// ```
+pub fn checker_with_dummy<R>(
+    input: TokenStream,
+    attributes: &[Ident],
+    dummy: impl FnOnce(TokenStream) -> R,
+    f: impl FnOnce(&mut CheckInput) -> Result<TokenStream>,
+) -> TokenStream {
     let run = || -> Result<TokenStream> {
         let query = parse_query(input)?;
         // The answer first: it reports a reserved name, and a list or an entry that does not
@@ -121,6 +180,9 @@ pub fn checker(
         // The item that `#[announce]` got. One that syn cannot parse is left to the derive that
         // makes the trampoline, which reports it once.
         if let Some(Ok(item)) = query.entries.first().map(|entry| entry.item()) {
+            // What the output ends with, set before `f` runs: if `f` aborts, it is all that the
+            // check emits besides its errors.
+            dummy(answer.clone());
             let owned = OwnedAttrs::from_idents(attributes.iter().cloned());
             let mut input = CheckInput::new(args, item, &owned);
             out.extend([f(&mut input).unwrap_or_else(|e| e.to_compile_error())]);
@@ -461,6 +523,186 @@ mod tests {
                 && !out.contains("compile_error"),
             "{}",
             out
+        );
+    }
+
+    /// The log of a run: what the hook got and when, and when the check ran.
+    type Log = std::cell::RefCell<Vec<String>>;
+
+    /// `checker_with_dummy` for `input` with a hook that logs `dummy: TOKENS` and a check that
+    /// logs `check` and returns `RAN`. The result is the tokens, as printed.
+    fn run_logged(input: TokenStream, names: &[Ident], log: &Log) -> String {
+        s(checker_with_dummy(
+            input,
+            names,
+            |dummy| log.borrow_mut().push(format!("dummy: {}", s(dummy))),
+            |_| {
+                log.borrow_mut().push("check".to_string());
+                Ok(quote! { pub const RAN: u8 = 1; })
+            },
+        ))
+    }
+
+    #[test]
+    fn the_dummy_is_the_forwarded_query_set_once_before_the_check() {
+        let names: [Ident; 1] = [parse_quote!(my_lib)];
+        let log = Log::default();
+        let out = run_logged(query("c(1), d", "struct S;"), &names, &log);
+        // The query that the normal output ends with: what `Input::answer` gives.
+        let answer = s(syn::parse2::<Input>(query("c(1), d", "struct S;"))
+            .unwrap()
+            .answer(&names));
+        assert!(answer.starts_with("d!{@announce_format\"2\""), "{}", answer);
+        // Once, before the check, with exactly that.
+        assert_eq!(
+            *log.borrow(),
+            [format!("dummy: {}", answer), "check".into()]
+        );
+        // The output is what the check returned, then the dummy.
+        assert_eq!(out, format!("pubconstRAN:u8=1;{}", answer));
+    }
+
+    #[test]
+    fn the_dummy_is_what_the_output_ends_with_when_the_check_fails() {
+        let log = Log::default();
+        let out = s(checker_with_dummy(
+            query("c", "struct S;"),
+            &[],
+            |dummy| log.borrow_mut().push(s(dummy)),
+            |_| Err(syn::Error::new(proc_macro2::Span::call_site(), "no good")),
+        ));
+        let dummy = log.borrow()[0].clone();
+        assert!(out.starts_with("::core::compile_error!"), "{}", out);
+        assert!(out.contains("nogood") && out.ends_with(&dummy), "{}", out);
+        assert!(
+            dummy.starts_with("::l::announce::__private::finish!{"),
+            "{}",
+            dummy
+        );
+        assert_eq!(log.borrow().len(), 1);
+    }
+
+    #[test]
+    fn the_dummy_is_not_set_when_the_check_does_not_run() {
+        let never = |_: TokenStream| unreachable!("the dummy must not be set");
+        let names: [Ident; 1] = [parse_quote!(my_lib)];
+        let finish = "::l::announce::__private::finish!";
+        let reserved: [Ident; 1] = [parse_quote!(doc)];
+        let cases: Vec<(&str, TokenStream, &[Ident], &str)> = vec![
+            // Not the query: the call of an earlier version of announce, and nothing.
+            (
+                "not the query",
+                ts("@announce_format \"2\" (x), struct S;"),
+                &names,
+                "cannotbecalledbyhand",
+            ),
+            ("empty", TokenStream::new(), &names, "cannotbecalledbyhand"),
+            // The answer fails: a reserved name.
+            (
+                "reserved name",
+                query("c", "struct S;"),
+                &reserved,
+                "`doc`cannotbeanownedattributename",
+            ),
+            // The answer fails: no macro to call after this check.
+            (
+                "last element",
+                ts("@announce_format \"2\" [ a! ] S! => [] { struct S; } { a }"),
+                &names,
+                "nomacrotocallafterthischeck",
+            ),
+            // The options were changed by a check.
+            (
+                "changed options",
+                by_hand("a!, b!,", "", "struct S;", "a, b, c"),
+                &names,
+                STATE,
+            ),
+            (
+                "another check",
+                ts(&format!(
+                    "@announce_format \"2\" [ a!, {} ] S! => [] {{ struct S; }} {{ b }}",
+                    finish
+                )),
+                &names,
+                STATE,
+            ),
+        ];
+        for (what, input, attributes, wanted) in cases {
+            let plain = s(checker(input.clone(), attributes, |_| {
+                unreachable!("no check")
+            }));
+            let out = s(checker_with_dummy(input, attributes, never, |_| {
+                unreachable!("the check must not run")
+            }));
+            // The same compile_error! as `checker`, and no more.
+            assert_eq!(out, plain, "{}", what);
+            assert!(
+                out.starts_with("::core::compile_error!"),
+                "{}: {}",
+                what,
+                out
+            );
+            assert!(out.contains(wanted), "{}: {}", what, out);
+        }
+    }
+
+    #[test]
+    fn the_dummy_is_not_set_for_an_item_that_does_not_parse() {
+        // `f` does not run for it (the derive of the trampoline reports the syntax error), so
+        // nothing could abort, and no dummy is set. The query goes on as with `checker`.
+        let input = query("c", "pub struct S { pub a: }");
+        let out = s(checker_with_dummy(
+            input.clone(),
+            &[],
+            |_| unreachable!("the dummy must not be set"),
+            |_| unreachable!("the item does not parse"),
+        ));
+        assert_eq!(
+            out,
+            s(checker(input, &[], |_| unreachable!(
+                "the item does not parse"
+            )))
+        );
+        assert!(
+            out.starts_with("::l::announce::__private::finish!{"),
+            "{}",
+            out
+        );
+    }
+
+    #[test]
+    fn checker_is_checker_with_a_hook_that_does_nothing() {
+        let names: [Ident; 1] = [parse_quote!(my_lib)];
+        let input = || query("c(1), d::e(2)", "struct S { #[my_lib(a)] x: u8 }");
+        let ok = |_: &mut CheckInput| Ok(quote! { pub const RAN: u8 = 1; });
+        let err = |c: &mut CheckInput| -> Result<TokenStream> {
+            Err(syn::Error::new_spanned(&c.item, format!("bad {}", c.args)))
+        };
+        let (a, b) = (
+            s(checker(input(), &names, ok)),
+            s(checker_with_dummy(input(), &names, |_| (), ok)),
+        );
+        assert_eq!(a, b);
+        assert!(
+            a.starts_with("pubconstRAN:u8=1;d::e!{@announce_format\"2\""),
+            "{}",
+            a
+        );
+        let (a, b) = (
+            s(checker(input(), &names, err)),
+            s(checker_with_dummy(input(), &names, |_| (), err)),
+        );
+        assert_eq!(a, b);
+        assert!(
+            a.starts_with("::core::compile_error!") && a.contains("bad1"),
+            "{}",
+            a
+        );
+        assert!(
+            a.contains("d::e!{@announce_format\"2\"") && !a.contains("RAN"),
+            "{}",
+            a
         );
     }
 }
