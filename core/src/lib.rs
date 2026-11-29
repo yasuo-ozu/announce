@@ -40,6 +40,7 @@ use proc_macro2::{TokenStream, TokenTree};
 use template_quote::{quote, ToTokens};
 use type_leak::{DigitRepeater, Repeater};
 
+use options::Parsed;
 pub use options::{Check, Layout, Options};
 
 // The bodies of the hidden macros of announce-macros (`finish!`, the `Capture` derive) and of
@@ -89,20 +90,45 @@ pub use transform::macro_entry::signature_only_macro;
 /// and no sentinel. See [Several announcements on one
 /// item](https://docs.rs/announce/latest/announce/attr.announce.html#several-announcements-on-one-item).
 ///
-/// On an error in the options, the item is emitted after the `compile_error!`, so that its uses
-/// compile and the error is the only one. With `mock = ..` or `emit_item = false` it is not, as
-/// then the item is never emitted. An item that `#[announce]` does not take is not emitted either.
+/// On an error in the options, the result starts with the `compile_error!`s, and goes on with the
+/// announcement of the item with the options that could be read, so that the trampoline exists,
+/// its uses compile, and the errors of the options are the only ones. The old `crate = path` is an
+/// error, and is read as `announce = path` if `announce` is not given.
+///
+/// It is not announced, and the result is the `compile_error!`s and the item as written, when an
+/// error is in `mock`, `emit_item`, `repeater` or `macro_name` (a key given twice with different values
+/// included), or when a check or a `meta` entry has a name that announce uses in `META` (`mock`,
+/// `type_leak`, `attrs`). There the output that the options mean is not known: a mock with a path
+/// that cannot be read cannot be written, an item with relative types and no `repeater` has an
+/// error at each of them, and a trampoline with the item's name may clash with the macro that
+/// `macro_name` avoids. The item is left out too if the options ask for `mock = ..` or
+/// `emit_item = false`. An item that `#[announce]` does not take is neither announced nor emitted:
+/// the result is the errors of the options.
+///
+/// [`try_announce`] does not recover: it returns the error of the options.
 pub fn announce(attr: TokenStream, item: TokenStream) -> TokenStream {
-    let keep = !drops_item(&attr);
-    try_announce(attr, item.clone()).unwrap_or_else(|e| {
-        let mut out = e.to_compile_error();
-        // The options and the kind of the item are all that can fail: when the item is one that
-        // `#[announce]` takes, the error is one of the options.
-        if keep && scan::head(&item).is_ok() {
+    let mut t = timing::Timer::new("attribute");
+    let parsed = Parsed::of(attr.clone());
+    t.step("options");
+    let error = match parsed.error {
+        None => {
+            return announce_item(parsed.options, item, t).unwrap_or_else(|e| e.to_compile_error())
+        }
+        Some(error) => error,
+    };
+    let mut out = error.to_compile_error();
+    // The options and the kind of the item are all that can fail: when the item is one that
+    // `#[announce]` takes, the error is one of the options.
+    if scan::head(&item).is_ok() {
+        if parsed.recovers {
+            if let Ok(announced) = announce_item(parsed.options, item, t) {
+                out.extend([announced]);
+            }
+        } else if !drops_item(&attr) {
             out.extend([item]);
         }
-        out
-    })
+    }
+    out
 }
 
 /// Whether the options ask for an item that is not emitted: `mock = ..` or `emit_item = false`.
@@ -120,6 +146,8 @@ fn drops_item(attr: &TokenStream) -> bool {
 
 /// [`announce()`] with the error returned as a [`syn::Error`].
 ///
+/// An error in the options is returned: the item is not announced.
+///
 /// The item is not parsed here: only its kind and name are read (`scan`), to
 /// refuse what is not supported at once. Its syntax is validated once, by the parse of
 /// the `Capture` derive that the runner (or this attribute, when it announces at once)
@@ -128,6 +156,17 @@ pub fn try_announce(attr: TokenStream, item: TokenStream) -> syn::Result<TokenSt
     let mut t = timing::Timer::new("attribute");
     let opts: Options = syn::parse2(attr)?;
     t.step("options");
+    announce_item(opts, item, t)
+}
+
+/// The announcement of `item` with the `opts` that were read, after the step `options` of the
+/// timer `t`: what [`try_announce`] does next. It fails if the item is not one that `#[announce]`
+/// takes.
+fn announce_item(
+    opts: Options,
+    item: TokenStream,
+    mut t: timing::Timer,
+) -> syn::Result<TokenStream> {
     let head = scan::head(&item)?;
     t.subject(|| format!("{:?} {}", head.kind, head.ident));
     t.step("scan");
@@ -264,39 +303,178 @@ mod tests {
     use super::*;
     use crate::test_util::{derive_input, norm, ts};
 
+    /// Whether the output announces the item: it has the derive that makes the trampoline, or the
+    /// runner that will (an item with other attributes), or the call of the first check.
+    fn announced(out: &str) -> bool {
+        out.contains("__private::Capture")
+            || out.contains("__announce_runner")
+            || out.contains("@announce_format")
+    }
+
     #[test]
-    fn an_error_keeps_the_item_unless_it_is_not_emitted() {
+    fn an_error_in_the_options_announces_the_item_with_the_options_that_were_read() {
         let item = ts("pub struct S { pub a: u8 }");
-        let out = norm(&announce(ts("bogus = 1"), item.clone()));
-        assert!(
-            out.contains("compile_error") && out.ends_with("pubstructS{puba:u8}"),
-            "{}",
-            out
-        );
-        // The renamed option is an error too, and keeps the item.
-        let out = norm(&announce(ts("crate = ::a"), item.clone()));
-        assert!(
-            out.contains("isrenamed") && out.ends_with("pubstructS{puba:u8}"),
-            "{}",
-            out
-        );
-        for attr in ["mock = x::Y, bogus = 1", "bogus = 1, emit_item = false"] {
+        let with_item = |out: &str| out.contains("pubstructS{puba:u8}");
+        for attr in [
+            "bogus = 1",
+            "layout = fast",
+            "docs = maybe",
+            "announce = 1",
+            "meta = 1",
+            "my_lib::check x",
+            "docs = true, docs = false",
+            "emit_item = true, bogus = 1",
+        ] {
             let out = norm(&announce(ts(attr), item.clone()));
             assert!(
-                out.contains("compile_error") && !out.contains("pubstructS"),
-                "{}",
+                out.starts_with("::core::compile_error!")
+                    && with_item(&out)
+                    && announced(&out)
+                    && !out.ends_with("pubstructS{puba:u8}"),
+                "{}: {}",
+                attr,
                 out
             );
         }
-        // `emit_item = true` emits it.
-        let out = norm(&announce(ts("emit_item = true, bogus = 1"), item));
-        assert!(out.ends_with("pubstructS{puba:u8}"), "{}", out);
-        // An item that `#[announce]` does not take is not emitted (`mod m;` would look for a file).
+        // The options that were read are in the announcement; the others are not.
+        let out = norm(&announce(ts("layout = single, docs = maybe"), item.clone()));
+        assert!(
+            out.contains("layout=single") && !out.contains("docs="),
+            "{}",
+            out
+        );
+        // The renamed option is an error too, and the announcement takes it for `announce`.
+        for (attr, crate_name) in [
+            ("crate = ::a", "::a"),
+            ("crate = crate::spy, bogus = 1", "crate::spy"),
+            ("crate = ::a, announce = ::b", "::b"),
+            ("announce = ::b, crate = ::a", "::b"),
+        ] {
+            let out = norm(&announce(ts(attr), item.clone()));
+            assert!(
+                out.contains("isrenamed") && announced(&out),
+                "{}: {}",
+                attr,
+                out
+            );
+            let capture = format!("#[derive({}::__private::Capture)]", crate_name);
+            assert!(out.contains(&capture), "{}: {}", attr, out);
+        }
+        // `crate = ..` with no path in it is an error, and the default path is used.
+        let out = norm(&announce(ts("crate = 1"), item.clone()));
+        assert!(
+            out.contains("isrenamed") && out.contains("#[derive(::announce::__private::Capture)]"),
+            "{}",
+            out
+        );
+        // With another attribute on the item: the runner is there, after the errors.
+        let out = norm(&announce(
+            ts("bogus = 1, layout = single"),
+            ts("#[x] pub struct S { pub a: u8 }"),
+        ));
+        assert!(
+            out.starts_with("::core::compile_error!")
+                && out.contains("#[::announce::__private::__announce_runner(")
+                && out.contains("layout=single"),
+            "{}",
+            out
+        );
+        // With no error there is nothing in front of the announcement.
+        let out = norm(&announce(ts("layout = single"), item));
+        assert!(!out.contains("compile_error") && announced(&out), "{}", out);
+    }
+
+    #[test]
+    fn an_error_in_mock_emit_item_repeater_macro_name_or_a_reserved_name_is_not_recovered() {
+        let item = ts("pub struct S { pub a: u8 }");
+        // The item as written after the error, as before, and not announced.
+        for attr in [
+            "repeater = ::other::__repeater",
+            "repeater = 1",
+            "repeater = crate::A, repeater = crate::B",
+            "macro_name = 1",
+            "macro_name = A, macro_name = B",
+            "emit_item = maybe",
+            "mock",
+            "meta = mock(x), docs = true",
+            "my_lib::check, type_leak, bogus = 1",
+        ] {
+            let out = norm(&announce(ts(attr), item.clone()));
+            assert!(
+                out.starts_with("::core::compile_error!")
+                    && out.ends_with("pubstructS{puba:u8}")
+                    && !announced(&out),
+                "{}: {}",
+                attr,
+                out
+            );
+        }
+        // A mock, or no emitted item, drops the item: the errors only. Nothing is announced.
+        for attr in [
+            "mock = 1",
+            "mock = a::A, mock = a::B",
+            "emit_item = false, emit_item = true, docs = true",
+            "emit_item = false, repeater = ::other::R",
+        ] {
+            let out = norm(&announce(ts(attr), item.clone()));
+            assert!(
+                out.contains("compile_error") && !out.contains("pubstructS") && !announced(&out),
+                "{}: {}",
+                attr,
+                out
+            );
+        }
+        // A mock, or `emit_item = false`, that is right is announced, and the item is not emitted.
+        for attr in ["mock = x::Y, bogus = 1", "bogus = 1, emit_item = false"] {
+            let out = norm(&announce(ts(attr), item.clone()));
+            assert!(
+                out.starts_with("::core::compile_error!")
+                    && announced(&out)
+                    && !out.contains("}pubstructS"),
+                "{}: {}",
+                attr,
+                out
+            );
+        }
+        // `emit_item = true` is not a drop.
+        let out = norm(&announce(
+            ts("emit_item = true, repeater = 1"),
+            item.clone(),
+        ));
+        assert!(
+            out.ends_with("pubstructS{puba:u8}") && !announced(&out),
+            "{}",
+            out
+        );
+        // An item that `#[announce]` does not take is not emitted (`mod m;` would look for a file),
+        // and is not announced, with an error in the options or none.
         for item in ["fn f() {}", "mod m;"] {
             let out = norm(&announce(ts(""), ts(item)));
             assert!(out.starts_with("::core::compile_error!"), "{}", out);
             assert!(out.ends_with("\"}"), "{}", out);
+            for attr in ["bogus = 1", "crate = ::a", "repeater = 1"] {
+                let out = norm(&announce(ts(attr), ts(item)));
+                assert!(
+                    out.starts_with("::core::compile_error!")
+                        && out.ends_with("\"}")
+                        && out.matches("compile_error").count() == 1
+                        && out.contains("announce:")
+                        && !announced(&out),
+                    "{}: {}",
+                    attr,
+                    out
+                );
+            }
         }
+    }
+
+    #[test]
+    fn try_announce_returns_the_error_of_the_options() {
+        let item = ts("pub struct S { pub a: u8 }");
+        for attr in ["bogus = 1", "crate = ::a", "layout = fast", "mock = 1"] {
+            assert!(try_announce(ts(attr), item.clone()).is_err(), "{}", attr);
+        }
+        assert!(try_announce(ts("layout = single"), item).is_ok());
     }
     use template_quote::ToTokens;
 

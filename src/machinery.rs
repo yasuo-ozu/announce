@@ -167,6 +167,11 @@
 //! error with others, or to report it with another span. The API uses the types of `proc-macro2`
 //! 1 and `syn` 2.
 //!
+//! On an error in the options, [`announce`] still announces the item with the options that could
+//! be read, after the `compile_error!`: its uses compile, and the errors of the options are the
+//! only ones (see its docs for what it does not recover from). [`try_announce`] returns the error
+//! and nothing else.
+//!
 //! Errors in the item itself are reported later, where the generated code expands (the derive, or
 //! the runner), as they are for the attribute. Without a `repeater`, these are:
 //!

@@ -107,9 +107,9 @@ pub(crate) fn check_repeater(repeater: &Path) -> Result<()> {
     } else {
         Err(syn::Error::new_spanned(
             repeater,
-            "`repeater` must be a module of this crate defined by define_repeater!, written \
-             `crate::path::to::__repeater` (callers resolve it through `$crate`, and the table \
-             implements its traits for `()` or a type parameter, which the orphan rule only \
+            "announce: `repeater` must be a module of this crate defined by define_repeater!, \
+             written `crate::path::to::__repeater` (callers resolve it through `$crate`, and the \
+             table implements its traits for `()` or a type parameter, which the orphan rule only \
              allows for a local trait)",
         ))
     }

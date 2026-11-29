@@ -345,6 +345,13 @@
 ///
 /// `#[announce]` reports these, all at once.
 ///
+/// - Every error in the options, each starting with `announce:` (and naming the option when its
+///   value is wrong). The item is announced with the options that could be read, so that the
+///   trampoline exists and its uses compile: the errors of the options are the only ones. The old
+///   `crate = path` is read as `announce = path`. Not so with an error in `mock`, `emit_item`,
+///   `repeater` or `macro_name`, or a check or `meta` entry with a reserved name: the output is not known then,
+///   and the result is the errors, with the item as written (not emitted with `mock` or
+///   `emit_item = false`).
 /// - Without a `repeater`, an item with relative types gets one error at each of them, once for
 ///   the same text. It starts with `announce:` and says why, and that the fix is an absolute path
 ///   or a `repeater` (and how to define it). A type alias takes no `repeater`: write

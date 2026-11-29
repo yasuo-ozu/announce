@@ -297,7 +297,7 @@ pub mod gather_transformer {
     announce_test_defs = defs,
     should_error = "a transformer cannot be the last element of the continuation list",
     should_spanned = "announce_test_defs::kinds::Greet! { [announce_test_defs::kinds::Greet!, ::announce::signature_only!] }",
-    should_error = "unknown announce option",
+    should_error = "announce: unknown option `signature_only`",
     should_spanned = "signature_only",
     should_error = "aborting due to 2 previous errors\n"
 )]

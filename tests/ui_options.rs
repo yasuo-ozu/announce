@@ -7,7 +7,7 @@ use subcrate::subcrate;
     ::announce,
     should_error = "announce: `u8` is relative to this crate, so it may not resolve where a callback copies the item: write it with an absolute path, or add `repeater = crate::__repeater` to the `#[announce]` (define the module with `announce::define_repeater!(crate::__repeater)`)",
     should_spanned = "u8",
-    should_error = "expected boolean literal",
+    should_error = "announce: `allow_std_prelude` takes `true` or `false`",
     should_spanned = "yes",
     should_error = "aborting due to 2 previous errors\n"
 )]
@@ -33,7 +33,7 @@ pub mod allow_options {
     ::announce,
     should_error = "#[announce] supports struct, enum, union, trait, type alias and inline mod items",
     should_spanned = "fn f() {}",
-    should_error = "unknown announce option",
+    should_error = "announce: unknown option `macro_nam`",
     should_spanned = "macro_nam",
     should_error = "#[announce] supports only inline modules",
     should_spanned = "mod m;",
@@ -93,9 +93,9 @@ pub mod item_syntax {
 
 #[subcrate(
     ::announce,
-    should_error = "unknown announce option",
+    should_error = "announce: unknown option `export_name`",
     should_spanned = "export_name",
-    should_error = "unknown announce option",
+    should_error = "announce: unknown option `marker`",
     should_spanned = "marker",
     should_error = "aborting due to 2 previous errors\n"
 )]
@@ -118,6 +118,33 @@ pub mod removed_options {
 pub mod crate_option_renamed {
     #[announce::announce(crate = ::announce)]
     pub struct S;
+}
+
+// The renamed option is the only error. The item is announced with `announce = ..` taken from it,
+// so its trampoline is there: a use of it from another module compiles, and is no "cannot find macro
+// `S`" at each use (as with an item that is not announced).
+#[subcrate(
+    ::announce,
+    should_error = "announce: `crate = ..` is renamed: write `announce = ..`",
+    should_spanned = "crate",
+    should_error = "aborting due to 1 previous error\n"
+)]
+pub mod crate_option_renamed_uses {
+    macro_rules! cb {
+        ($($t:tt)*) => {};
+    }
+
+    pub mod defs {
+        #[announce::announce(crate = ::announce)]
+        pub struct S;
+    }
+
+    pub mod user {
+        // The item is there, and so is the trampoline.
+        pub fn f(_: super::defs::S) {}
+
+        super::defs::S! { [super::defs::S!, cb!] }
+    }
 }
 
 // The path to `announce` is `::announce` unless `announce = ..` says otherwise: `Cargo.toml` is not
@@ -156,9 +183,9 @@ pub mod key_given_twice {
 // see that it is there. Every error in the options is reported at once, each at its own tokens.
 #[subcrate(
     ::announce,
-    should_error = "unknown announce option",
+    should_error = "announce: unknown option `bogus`",
     should_spanned = "bogus",
-    should_error = "`layout` is `auto`, `single` or `direct`",
+    should_error = "announce: `layout` is `auto`, `single` or `direct`",
     should_spanned = "fast",
     should_error = "aborting due to 2 previous errors\n"
 )]
@@ -202,7 +229,7 @@ pub mod reserved_meta_names {
 // Errors of `announce::machinery` come back as `compile_error!` tokens.
 #[subcrate(
     announce_test_machinery_lib = machinery_lib,
-    should_error = "unknown announce option",
+    should_error = "announce: unknown option `macro_nam`",
     should_spanned = "macro_nam",
     should_error = "expected `struct`",
     should_spanned = "fn",
