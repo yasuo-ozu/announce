@@ -23,17 +23,23 @@
 # of a recent cargo makes (`fallback`), and its sources vendored. (`unicode-width`
 # declares no `rust-version`, so that resolver cannot know that 0.1.14 needs rustc
 # 1.66: announce-core caps it below 0.1.13 itself.)
+#
+# `type-leak` is a path dependency next to the repository (`../type-leak`). The copy keeps that
+# layout: `$scratch/ozu` and `$scratch/type-leak`. Set TYPE_LEAK_DIR for another checkout.
 set -eu
 
 root=$(cd "$(dirname "$0")/.." && pwd)
+type_leak=$(cd "${TYPE_LEAK_DIR:-$root/../type-leak}" && pwd)
 scratch=$(mktemp -d)
 work=$scratch/ozu
 trap 'rm -rf "$scratch"' EXIT
-echo "msrv: working in $work"
+echo "msrv: working in $work (type-leak from $type_leak)"
 
-mkdir "$work"
+mkdir "$work" "$scratch/type-leak"
 (cd "$root" && tar cf - --exclude=target --exclude=.git --exclude=bench --exclude=Cargo.lock .) |
     (cd "$work" && tar xf -)
+(cd "$type_leak" && tar cf - --exclude=target --exclude=.git --exclude=.scratch --exclude=.claude --exclude=Cargo.lock .) |
+    (cd "$scratch/type-leak" && tar xf -)
 cd "$work"
 
 CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=fallback cargo +stable generate-lockfile
@@ -208,7 +214,7 @@ if cargo +1.78.0 build --offline --manifest-path texts/Cargo.toml -p texts-fail 
     echo "msrv: the failing check built" >&2
     exit 1
 fi
-grep -q "use absolute path: 'Base'" texts/stderr || { cat texts/stderr; echo "msrv: no texts on 1.78" >&2; exit 1; }
+grep -q '`Base` is a trait path, and a Repeater carries types only' texts/stderr || { cat texts/stderr; echo "msrv: no texts on 1.78" >&2; exit 1; }
 grep -q "relative path: resolves only in the module of" texts/stderr || { cat texts/stderr; echo "msrv: no label on 1.78" >&2; exit 1; }
 grep -q "is used outside its module" texts/stderr || { cat texts/stderr; echo "msrv: no way in on 1.78" >&2; exit 1; }
 ! grep -q "^warning" texts/stderr || { cat texts/stderr; echo "msrv: a warning on 1.78" >&2; exit 1; }

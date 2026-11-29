@@ -79,11 +79,16 @@ fn mask(n: &str, prefix: &str, suffix: &str, with: &str) -> (String, String) {
 /// may change (the docs show the one of the checked-in `Cargo.lock`).
 const TAG: &str = "\"type-leak-format-";
 
-/// `id = <digits>u64` (random for each build) becomes `id = ID`, as in the docs;
-/// the version of the format tag becomes `N` (and is the current one).
+/// `id = <digits>u64` (random for each build) becomes `id = ID`, as in the docs; so do the
+/// numbers that come from it, the class of the trait of the entry (`Repeater<class>`) and the
+/// `KEY` of the entry (`<(), <digits>u128>`), which become `C` and `KEY`. The version of the
+/// format tag becomes `N` (and is the current one).
 fn masked_chain(s: &str) -> String {
     let (n, _) = mask(&norm(s), "id=", "u64", "ID");
     let n = n.replacen("id=IDu64", "id=ID", 1);
+    let (n, _) = mask(&n, "__repeater::Repeater", "<(),", "C");
+    let (n, _) = mask(&n, "<(),", "u128>", "KEY");
+    let n = n.replacen("<(),KEYu128>", "<(),KEY>", 1);
     let (n, version) = mask(&n, TAG, "\"", "N");
     assert_eq!(
         version,

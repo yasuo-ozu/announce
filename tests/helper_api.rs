@@ -255,20 +255,19 @@ fn type_leak_and_transformers() {
     let referrer = leaker.into_referrer();
 
     // `TypeLeak`: build, write as META, read back, and use type-leak's API on its fields.
-    let projection = type_leak::Projection::new(syn::parse_quote!(::my::__repeater), 7);
-    let tl = TypeLeak::new(projection, context, referrer);
+    let tl = TypeLeak::new(syn::parse_quote!(::my::__repeater), 7, context, referrer);
     let back: TypeLeak = syn::parse2(tl.meta()).unwrap();
-    assert_eq!(back.projection.id, 7);
+    assert_eq!(back.id, 7);
     // The visitor of the `Referrer` writes the entries, `complete_args` the use site's arguments.
     // `finish()` comes after the visit.
-    let projection = &back.projection;
+    let projection = &back.projection();
     let referrer = back.referrer.clone();
     let mut applied = syn::Item::Struct(item.clone());
     referrer
         .visitor(back.context, projection)
         .visit_item_mut(&mut applied);
     assert!(
-        squash(&applied).contains("::my::__repeater_proj!"),
+        squash(&applied).contains("as::my::__repeater::Repeater"),
         "{}",
         squash(&applied)
     );

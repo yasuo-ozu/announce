@@ -177,6 +177,7 @@ fn the_payload_keeps_the_attributes_and_meta_lists_them() {
         out
     );
     assert!(!out.contains("#[cfg"), "{}", out);
+    assert!(out.contains(",pube:u8"), "{}", out);
     assert!(out.ends_with("REST"), "{}", out);
 }
 

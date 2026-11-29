@@ -20,7 +20,8 @@
 //!   [`Input::answer`](crate::format::Input::answer) answers a query.
 //! - [What an owned name matches](#what-an-owned-name-matches) says which attributes of an item a
 //!   check owns. [`CheckInput::owned_attributes`] gives them to a check, and
-//!   [`Entry::owned_attributes`](crate::format::Entry::owned_attributes) to a callback.
+//!   [`Entry::owned_attributes`](crate::format::Entry::owned_attributes) to a callback. [`owns`]
+//!   tests one attribute, for both.
 //!
 //! # Writing a check
 //!
@@ -99,7 +100,9 @@
 //! Attributes inside macro invocations and `macro_rules!` bodies are token trees, which are not
 //! looked at.
 //!
-//! - A check reads the owned attributes with [`CheckInput::owned_attributes`].
+//! - A check reads the owned attributes with [`CheckInput::owned_attributes`]. [`owns`] tests one
+//!   attribute where it is written (`owns(&c.owned_attrs, attr)`; a callback passes
+//!   `entry.owned_attrs()`).
 //! - A callback reads them with
 //!   [`Entry::owned_attributes`](crate::format::Entry::owned_attributes), and gets the item
 //!   without them from
@@ -221,4 +224,4 @@ pub(crate) mod finish;
 mod run;
 
 pub use attrs::CheckCall;
-pub use run::{checker, CheckInput};
+pub use run::{checker, owns, CheckInput};

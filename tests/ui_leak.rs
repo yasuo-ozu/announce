@@ -212,6 +212,57 @@ pub mod leak_not_carried {
     }
 }
 
+// A crate that copies its own item with a `repeater` needs no lint allow: the copy that
+// `Entry::item_resolved` makes has plain trait projections of the repeater's module, and no macro
+// in a type. The crate below has no `allow` and builds: it copies a struct and a trait, with a
+// type parameter and const parameters (the `bool` one is in a slot).
+#[subcrate(::announce, announce_test_derive = derive)]
+pub mod copy_in_the_defining_crate {
+    ::announce::define_repeater!(crate::__repeater);
+
+    pub mod inner {
+        pub struct Local;
+        pub struct Wrap<T, const B: bool>(pub T);
+        pub struct Cells<const N: usize, const U: u128>(pub [u8; N]);
+    }
+    use inner::{Cells, Local, Wrap};
+
+    #[announce::announce(repeater = crate::__repeater)]
+    pub struct Item<T, const B: bool, const N: usize, const U: u128> {
+        pub a: Wrap<T, B>,
+        pub b: Local,
+        pub c: Cells<N, U>,
+    }
+
+    #[announce::announce(repeater = crate::__repeater)]
+    pub trait Make<T> {
+        fn wrap(&self) -> Wrap<T, true>;
+        fn local(&self) -> Local;
+    }
+
+    Item! { [Item!, ::announce_test_derive::resolved_copy!] ItemCopy }
+    Make! { [Make!, ::announce_test_derive::resolved_copy!] MakeCopy }
+
+    pub fn main() {
+        let copy = ItemCopy::<u8, false, 2, 7> {
+            a: Wrap(1),
+            b: Local,
+            c: Cells([1, 2]),
+        };
+        let _ = (copy.a.0, copy.c.0);
+        struct Maker;
+        impl MakeCopy<u8> for Maker {
+            fn wrap(&self) -> Wrap<u8, true> {
+                Wrap(2)
+            }
+            fn local(&self) -> Local {
+                Local
+            }
+        }
+        let _ = (Maker.wrap().0, Maker.local());
+    }
+}
+
 // A callback copies a primitive name as written (`u8`: `allow_primitive`, or the type of a const
 // parameter), so it means the primitive wherever the callback writes it. The definition checks
 // that its module has not shadowed the name (type-leak's `Leaker::assertions()`): `struct u8;`
@@ -303,16 +354,16 @@ pub mod shadowed_primitive {
     announce_test_derive = derive,
     // A relative trait bound, a relative value path, a relative lifetime `'_` and a prelude name
     // (a trait in a bound) without `allow_std_prelude`.
-    should_error = "use absolute path: 'UiBase'",
+    should_error = "`UiBase` is a trait path, and a Repeater carries types only",
     should_spanned = "UiBase",
-    should_error = "use absolute path: 'UiWrap<'_>'",
+    should_error = "`UiWrap<'_>` cannot be leaked because of an elided lifetime, which a Repeater impl cannot name",
     should_spanned = "UiWrap<'_>",
-    should_error = "use absolute path: 'LEN'",
+    should_error = "`LEN` is a path in a value, and a Repeater carries types only",
     should_spanned = "LEN",
-    should_error = "use absolute path: 'Clone'",
+    should_error = "`Clone` is a trait path, and a Repeater carries types only",
     should_spanned = "Clone",
     // A const generic of a type that is no primitive: the type that uses it.
-    should_error = "use absolute path: 'UiArr<N>'",
+    should_error = "`UiArr<N>` cannot be leaked because of a const parameter of a non-primitive type, which a Repeater cannot pass",
     should_spanned = "UiArr<N>",
     should_error = "aborting due to 5 previous errors\n"
 )]
@@ -395,15 +446,15 @@ pub mod leak_at_the_consumer {
 // and the errors go to the callback (`leak_at_the_consumer`).
 #[subcrate(
     ::announce,
-    should_error = "use absolute path: 'UiBase'",
+    should_error = "`UiBase` is a trait path, and a Repeater carries types only",
     should_spanned = "UiBase",
     should_error = "announce: `UiLocal` is relative to this crate, so it may not resolve where a callback copies the item: write it with an absolute path, or add `repeater = crate::__repeater` to the `#[announce]` (define the module with `announce::define_repeater!(crate::__repeater)`)",
     should_spanned = "UiLocal",
-    should_error = "use absolute path: 'UiWrap<'_>'",
+    should_error = "`UiWrap<'_>` cannot be leaked because of an elided lifetime, which a Repeater impl cannot name",
     should_spanned = "UiWrap<'_>",
-    should_error = "use absolute path: 'LEN'",
+    should_error = "`LEN` is a path in a value, and a Repeater carries types only",
     should_spanned = "LEN",
-    should_error = "use absolute path: 'Clone'",
+    should_error = "`Clone` is a trait path, and a Repeater carries types only",
     should_spanned = "Clone",
     // `OnlyTrait` 1, `Mixed` 3, `RelativeValue` and `PreludeBound` 1 each.
     should_error = "aborting due to 6 previous errors\n"

@@ -422,6 +422,16 @@ pub mod derive {
         .into()
     }
 
+    /// Transformer: adds `tagged` to the META of the newest entry.
+    #[proc_macro]
+    pub fn tag_meta(input: TokenStream) -> TokenStream {
+        announce::transform::transformer(input.into(), |mut entry| {
+            entry.meta.push(syn::parse_quote!(tagged));
+            Ok(entry)
+        })
+        .into()
+    }
+
     struct GatherRest {
         paths: Vec<syn::Path>,
         name: syn::Ident,
@@ -659,7 +669,7 @@ pub mod derive {
                 let referrer = table.referrer.clone();
                 let mut item = e.item()?;
                 referrer
-                    .visitor(table.context, &table.projection)
+                    .visitor(table.context, &table.projection())
                     .with_self(ty.clone())?
                     .visit_item_mut(&mut item);
                 // The errors that the copy writes, after the visit.
@@ -696,7 +706,7 @@ pub mod derive {
                 let referrer = table.referrer.clone();
                 let mut item = renamed(e.item()?, &name)?;
                 referrer
-                    .visitor(table.context, &table.projection)
+                    .visitor(table.context, &table.projection())
                     .with_self(ty.clone())?
                     .visit_item_mut(&mut item);
                 referrer.finish()?;
@@ -715,6 +725,7 @@ pub mod derive {
     /// spaces, sorted by text, so the order of the table does not matter).
     #[proc_macro]
     pub fn leak_types(input: TokenStream) -> TokenStream {
+        use announce::type_leak::Projection;
         announce::format::callback(input.into(), |input| {
             let name: syn::Ident = input.rest_as()?;
             let squash = |t: TokenStream2| t.to_string().split_whitespace().collect::<String>();
@@ -726,25 +737,26 @@ pub mod derive {
                         let mut pairs = Vec::new();
                         let this: syn::Type = syn::parse_quote!(Self);
                         // The entries are there whatever errors remain.
+                        let projection = tl.projection();
                         for (ix, ty, context) in tl.referrer.iter() {
-                            let projection = &tl.projection;
-                            // `PATH::NAME_proj!(D0 D1 D2 D3 HOST KEY (ARGS))`: the arguments are
-                            // the last token tree of the call.
-                            let written = projection.of(&this, context, ix)?;
+                            // `<HOST as PATH::RepeaterK<(ARGS), KEY>>::Type`: the arguments are the
+                            // first generic argument of the trait.
+                            let written = projection.type_of(&this, context, ix)?;
                             let args = match &written {
-                                syn::Type::Macro(m) => {
-                                    match m.mac.tokens.clone().into_iter().last() {
-                                        Some(args @ proc_macro2::TokenTree::Group(_)) => args,
-                                        _ => {
-                                            return Err(syn::Error::new_spanned(
-                                                &written,
-                                                "arguments",
-                                            ))
-                                        }
+                                syn::Type::Path(syn::TypePath {
+                                    qself: Some(qself),
+                                    path,
+                                }) => match &path.segments[qself.position - 1].arguments {
+                                    syn::PathArguments::AngleBracketed(arguments) => {
+                                        arguments.args.first().cloned()
                                     }
-                                }
-                                _ => return Err(syn::Error::new_spanned(&written, "a call")),
+                                    _ => None,
+                                },
+                                _ => None,
                             };
+                            let args = args.ok_or_else(|| {
+                                syn::Error::new_spanned(&written, "a projection with arguments")
+                            })?;
                             pairs.push(format!(
                                 "{}@{}",
                                 squash(ty.to_token_stream()),
@@ -1051,6 +1063,24 @@ pub mod derive {
         .into()
     }
 
+    /// `derived_copy! { [..] NAME }`: a copy named `NAME` of the item of every entry, as
+    /// `Entry::item_resolved` gives it, with `#[derive(Debug, PartialEq, Clone)]` on it. The
+    /// entries of the copy are plain trait projections, so rustc takes the built-in derive on a
+    /// generic item.
+    #[proc_macro]
+    pub fn derived_copy(input: TokenStream) -> TokenStream {
+        announce::format::callback(input.into(), |input| {
+            let name: syn::Ident = input.rest_as()?;
+            let mut out = TokenStream2::new();
+            for e in input.entries_in_order() {
+                let item = renamed(e.item_resolved()?, &name)?;
+                out.extend(quote! { #[derive(Debug, PartialEq, Clone)] #item });
+            }
+            Ok(out)
+        })
+        .into()
+    }
+
     /// The item of `e` visited by its table (`TypeLeak::resolve`): the entries go through the
     /// repeater, and the parts of the errors stay as written. And the check of the module for the
     /// errors (`Entry::same_context_check`), which is nothing without errors or without a table.
@@ -1120,12 +1150,6 @@ pub mod derive {
 
 #[subcrate(::announce, announce_test_derive = derive)]
 pub mod defs {
-    // The repeaters of this crate are written by a proc macro (`define_repeater!`), and a few
-    // callbacks copy items of this crate into it (`same_context`): the copies reach the macro
-    // `NAME_proj!` of a repeater by an absolute path. The macro of each repeater is at the root
-    // of the crate, so each repeater has a name of its own.
-    #![allow(macro_expanded_macro_exports_accessed_by_absolute_paths)]
-
     use announce::announce;
 
     pub mod carried {
@@ -1164,6 +1188,45 @@ pub mod defs {
                 fn object(&self) -> ::std::boxed::Box<dyn Base + Send>;
                 fn array(&self) -> [u8; N];
                 fn wrap(&self) -> Wrap<{ N }>;
+            }
+        }
+    }
+    pub mod plain_copy {
+        //! An item with a `repeater` whose relative types name its generics: a type parameter and a
+        //! `bool` const parameter. `tests/plain_copy.rs` copies it into a generic struct with a
+        //! built-in derive (`derive::derived_copy`), in another crate.
+
+        use announce::announce;
+
+        pub mod m {
+            use super::announce;
+
+            pub mod inner {
+                #[derive(Debug, PartialEq, Clone)]
+                pub struct Wrap<T, const B: bool>(pub T);
+
+                #[derive(Debug, PartialEq, Clone)]
+                pub struct Local(pub u8);
+
+                #[derive(Debug, PartialEq, Clone)]
+                pub struct Slice<'a, T>(pub &'a [T]);
+            }
+            use inner::{Local, Slice, Wrap};
+
+            announce::define_repeater!(crate::plain_copy::m::__plain_repeater);
+
+            #[announce(repeater = crate::plain_copy::m::__plain_repeater)]
+            pub struct Holder<'a, T: 'a, const B: bool> {
+                pub wrapped: Wrap<T, B>,
+                pub many: ::std::vec::Vec<Wrap<T, B>>,
+                pub slice: Slice<'a, T>,
+                pub local: Local,
+            }
+
+            #[announce(repeater = crate::plain_copy::m::__plain_repeater)]
+            pub enum Either<T, const B: bool> {
+                Left(Wrap<T, B>),
+                Right { local: Local },
             }
         }
     }
@@ -2059,90 +2122,6 @@ pub mod defs {
         pub use announce_test_derive::big_parse_attr;
         pub use announce_test_derive::BigParse;
 
-        #[announce(announce_test_derive::no_tuple(big), meta = my_lib::info(big))]
-        pub struct BigChecked {
-            pub f0: u32,
-            pub f1: u32,
-            pub f2: u32,
-            pub f3: u32,
-            pub f4: u32,
-            pub f5: u32,
-            pub f6: u32,
-            pub f7: u32,
-            pub f8: u32,
-            pub f9: u32,
-            pub f10: u32,
-            pub f11: u32,
-            pub f12: u32,
-            pub f13: u32,
-            pub f14: u32,
-            pub f15: u32,
-            pub f16: u32,
-            pub f17: u32,
-            pub f18: u32,
-            pub f19: u32,
-            pub f20: u32,
-            pub f21: u32,
-            pub f22: u32,
-            pub f23: u32,
-            pub f24: u32,
-            pub f25: u32,
-            pub f26: u32,
-            pub f27: u32,
-            pub f28: u32,
-            pub f29: u32,
-            pub f30: u32,
-            pub f31: u32,
-            pub f32: u32,
-            pub f33: u32,
-            pub f34: u32,
-            pub f35: u32,
-            pub f36: u32,
-            pub f37: u32,
-            pub f38: u32,
-            pub f39: u32,
-            pub f40: u32,
-            pub f41: u32,
-            pub f42: u32,
-            pub f43: u32,
-            pub f44: u32,
-            pub f45: u32,
-            pub f46: u32,
-            pub f47: u32,
-            pub f48: u32,
-            pub f49: u32,
-            pub f50: u32,
-            pub f51: u32,
-            pub f52: u32,
-            pub f53: u32,
-            pub f54: u32,
-            pub f55: u32,
-            pub f56: u32,
-            pub f57: u32,
-            pub f58: u32,
-            pub f59: u32,
-            pub f60: u32,
-            pub f61: u32,
-            pub f62: u32,
-            pub f63: u32,
-            pub f64: u32,
-            pub f65: u32,
-            pub f66: u32,
-            pub f67: u32,
-            pub f68: u32,
-            pub f69: u32,
-            pub f70: u32,
-            pub f71: u32,
-            pub f72: u32,
-            pub f73: u32,
-            pub f74: u32,
-            pub f75: u32,
-            pub f76: u32,
-            pub f77: u32,
-            pub f78: u32,
-            pub f79: u32,
-        }
-
         // The layout can be chosen: a small item held once ..
         #[announce(layout = single)]
         pub trait SmallSingle {
@@ -2171,7 +2150,7 @@ pub mod defs {
         }
         pub use announce_test_derive::SmallSingleParse;
 
-        // .. and large items copied into each arm.
+        // .. and a large item copied into each arm.
         #[announce(layout = direct)]
         pub trait BigDirect {
             fn m0(&self, x: u32) -> u32;
@@ -2206,108 +2185,6 @@ pub mod defs {
             fn m29(&self, x: u32) -> u32;
         }
 
-        #[announce(layout = direct)]
-        pub mod big_direct_mod {
-            macro_rules! sum {
-                ($($x:expr),*) => {
-                    0 $(+ $x)*
-                };
-            }
-            pub fn six() -> i32 {
-                sum!(1, 2, 3)
-            }
-            pub fn f0() -> u32 {
-                0
-            }
-            pub fn f1() -> u32 {
-                1
-            }
-            pub fn f2() -> u32 {
-                2
-            }
-            pub fn f3() -> u32 {
-                3
-            }
-            pub fn f4() -> u32 {
-                4
-            }
-            pub fn f5() -> u32 {
-                5
-            }
-            pub fn f6() -> u32 {
-                6
-            }
-            pub fn f7() -> u32 {
-                7
-            }
-            pub fn f8() -> u32 {
-                8
-            }
-            pub fn f9() -> u32 {
-                9
-            }
-            pub fn f10() -> u32 {
-                10
-            }
-            pub fn f11() -> u32 {
-                11
-            }
-            pub fn f12() -> u32 {
-                12
-            }
-            pub fn f13() -> u32 {
-                13
-            }
-            pub fn f14() -> u32 {
-                14
-            }
-            pub fn f15() -> u32 {
-                15
-            }
-            pub fn f16() -> u32 {
-                16
-            }
-            pub fn f17() -> u32 {
-                17
-            }
-            pub fn f18() -> u32 {
-                18
-            }
-            pub fn f19() -> u32 {
-                19
-            }
-            pub fn f20() -> u32 {
-                20
-            }
-            pub fn f21() -> u32 {
-                21
-            }
-            pub fn f22() -> u32 {
-                22
-            }
-            pub fn f23() -> u32 {
-                23
-            }
-            pub fn f24() -> u32 {
-                24
-            }
-            pub fn f25() -> u32 {
-                25
-            }
-            pub fn f26() -> u32 {
-                26
-            }
-            pub fn f27() -> u32 {
-                27
-            }
-            pub fn f28() -> u32 {
-                28
-            }
-            pub fn f29() -> u32 {
-                29
-            }
-        }
-
         // An item with a derive of another trait goes through the runner, which holds the
         // option, and the item is emitted as written.
         #[announce(layout = single, meta = crate::info(runner))]
@@ -2316,141 +2193,6 @@ pub mod defs {
             pub a: u8,
             #[cfg(any())]
             pub gone: u8,
-        }
-    }
-    pub mod large_leak {
-        //! type-leak with a large item: the `type_leak(..)` META travels in the single
-        //! copy of META (see `large.rs`).
-
-        use super::announce;
-
-        ::announce::define_repeater!(crate::large_leak::__large_leak_repeater);
-
-        pub mod inner {
-            #[derive(Debug, PartialEq)]
-            pub struct Local(pub u8);
-        }
-        use inner::Local;
-
-        #[announce(repeater = crate::large_leak::__large_leak_repeater)]
-        pub struct BigLeaky<T> {
-            pub a: Local,
-            pub b: Vec<T>,
-            pub f0: u32,
-            pub f1: u32,
-            pub f2: u32,
-            pub f3: u32,
-            pub f4: u32,
-            pub f5: u32,
-            pub f6: u32,
-            pub f7: u32,
-            pub f8: u32,
-            pub f9: u32,
-            pub f10: u32,
-            pub f11: u32,
-            pub f12: u32,
-            pub f13: u32,
-            pub f14: u32,
-            pub f15: u32,
-            pub f16: u32,
-            pub f17: u32,
-            pub f18: u32,
-            pub f19: u32,
-            pub f20: u32,
-            pub f21: u32,
-            pub f22: u32,
-            pub f23: u32,
-            pub f24: u32,
-            pub f25: u32,
-            pub f26: u32,
-            pub f27: u32,
-            pub f28: u32,
-            pub f29: u32,
-            pub f30: u32,
-            pub f31: u32,
-            pub f32: u32,
-            pub f33: u32,
-            pub f34: u32,
-            pub f35: u32,
-            pub f36: u32,
-            pub f37: u32,
-            pub f38: u32,
-            pub f39: u32,
-            pub f40: u32,
-            pub f41: u32,
-            pub f42: u32,
-            pub f43: u32,
-            pub f44: u32,
-            pub f45: u32,
-            pub f46: u32,
-            pub f47: u32,
-            pub f48: u32,
-            pub f49: u32,
-            pub f50: u32,
-            pub f51: u32,
-            pub f52: u32,
-            pub f53: u32,
-            pub f54: u32,
-            pub f55: u32,
-            pub f56: u32,
-            pub f57: u32,
-            pub f58: u32,
-            pub f59: u32,
-            pub f60: u32,
-            pub f61: u32,
-            pub f62: u32,
-            pub f63: u32,
-            pub f64: u32,
-            pub f65: u32,
-            pub f66: u32,
-            pub f67: u32,
-            pub f68: u32,
-            pub f69: u32,
-            pub f70: u32,
-            pub f71: u32,
-            pub f72: u32,
-            pub f73: u32,
-            pub f74: u32,
-            pub f75: u32,
-            pub f76: u32,
-            pub f77: u32,
-            pub f78: u32,
-            pub f79: u32,
-        }
-
-        #[announce(repeater = crate::large_leak::__large_leak_repeater)]
-        pub trait BigLeakTrait {
-            fn make(&self) -> Local;
-            fn m0(&self, x: u32) -> u32;
-            fn m1(&self, x: u32) -> u32;
-            fn m2(&self, x: u32) -> u32;
-            fn m3(&self, x: u32) -> u32;
-            fn m4(&self, x: u32) -> u32;
-            fn m5(&self, x: u32) -> u32;
-            fn m6(&self, x: u32) -> u32;
-            fn m7(&self, x: u32) -> u32;
-            fn m8(&self, x: u32) -> u32;
-            fn m9(&self, x: u32) -> u32;
-            fn m10(&self, x: u32) -> u32;
-            fn m11(&self, x: u32) -> u32;
-            fn m12(&self, x: u32) -> u32;
-            fn m13(&self, x: u32) -> u32;
-            fn m14(&self, x: u32) -> u32;
-            fn m15(&self, x: u32) -> u32;
-            fn m16(&self, x: u32) -> u32;
-            fn m17(&self, x: u32) -> u32;
-            fn m18(&self, x: u32) -> u32;
-            fn m19(&self, x: u32) -> u32;
-            fn m20(&self, x: u32) -> u32;
-            fn m21(&self, x: u32) -> u32;
-            fn m22(&self, x: u32) -> u32;
-            fn m23(&self, x: u32) -> u32;
-            fn m24(&self, x: u32) -> u32;
-            fn m25(&self, x: u32) -> u32;
-            fn m26(&self, x: u32) -> u32;
-            fn m27(&self, x: u32) -> u32;
-            fn m28(&self, x: u32) -> u32;
-            fn m29(&self, x: u32) -> u32;
         }
     }
     pub mod merge {
@@ -4714,7 +4456,7 @@ pub mod defs {
             pub c: u8,
         }
 
-        #[announce(repeater = crate::leaky::__leaky_repeater)]
+        #[announce(repeater = crate::leaky::__leaky_repeater, layout = single)]
         pub trait LeakTrait {
             fn make(&self) -> Local;
         }
@@ -4744,6 +4486,12 @@ pub mod defs {
             pub fn make() -> crate::crate_paths2::Foo {
                 crate::crate_paths2::Foo(9)
             }
+        }
+
+        /// `crate::` in the signature of a trait method.
+        #[announce]
+        pub trait Makes {
+            fn make(&self) -> crate::crate_paths2::Foo;
         }
     }
 

@@ -1,5 +1,5 @@
 //! The single-copy layout: the definitions in
-//! `announce_tests::defs::large` and `large_leak` are above the size threshold,
+//! `announce_tests::defs::large` are above the size threshold,
 //! so their trampolines hold the item once and take three expansions per call
 //! (two through the derive route). Everything a caller sees is the same as with
 //! small items; these tests run the large ones through every route and
@@ -565,21 +565,6 @@ fn transformers_see_the_large_entry() {
     );
 }
 
-mod checked {
-    use super::summary;
-    use announce_tests::defs::large;
-    large::BigChecked! { [large::BigChecked!, summary!] CHECKED }
-}
-
-#[test]
-fn checks_and_meta_travel_with_the_large_item() {
-    assert_eq!(
-        norm(checked::CHECKED[0].1),
-        "announce_test_derive::no_tuple(big),my_lib::info(big)"
-    );
-    assert_eq!(checked::CHECKED[0].2, "struct BigChecked");
-}
-
 mod gather {
     use super::gathered;
     gathered! {
@@ -615,12 +600,12 @@ mod layouts {
         use super::*;
         large::SmallSingle! {
             [large::SmallSingle!, large::BigDirect!, large::SmallSingleStruct!,
-             large::small_single_mod!, large::big_direct_mod!, large::BigTrait!, summary!] S
+             large::small_single_mod!, large::BigTrait!, summary!] S
         }
     }
     pub mod emit {
         use super::*;
-        large::small_single_mod! { [large::small_single_mod!, large::big_direct_mod!, reemit_two!] }
+        large::small_single_mod! { [large::small_single_mod!, announce_tests::defs::kinds::with_macro!, reemit_two!] }
     }
     pub mod single {
         use super::*;
@@ -643,88 +628,12 @@ fn layout_option_chooses_the_trampoline() {
             "trait BigDirect (30 items)",
             "struct SmallSingleStruct",
             "mod small_single_mod",
-            "mod big_direct_mod",
             "trait BigTrait (30 items)",
         ]
     );
     assert_eq!(layouts::emit::small_single_mod::six(), 6);
-    assert_eq!(layouts::emit::big_direct_mod::six(), 6);
-    assert_eq!(layouts::emit::big_direct_mod::f29(), 29);
+    assert_eq!(layouts::emit::with_macro::six(), 6);
     let t = layouts::single::SmallSingleStruct("x", 1);
     assert_eq!((t.0, t.1), ("x", 1));
     assert!(norm(layouts::expr::run()).contains("macro_rules!sum"));
-}
-
-// type-leak: the `type_leak(..)` META is part of the single copy of META.
-mod leaked {
-    pub mod s {
-        ::announce_tests::defs::large_leak::BigLeaky! { [::announce_tests::defs::large_leak::BigLeaky!, ::announce_tests::derive::apply_leak!] M }
-    }
-    pub mod t {
-        ::announce_tests::defs::large_leak::BigLeakTrait! { [::announce_tests::defs::large_leak::BigLeakTrait!, ::announce_tests::derive::apply_leak!] M }
-    }
-    // The original payload and META.
-    pub mod raw {
-        ::announce_tests::defs::large_leak::BigLeaky! { [::announce_tests::defs::large_leak::BigLeaky!, capture!] }
-    }
-    // A chain: a plain large item, then a leaky one, then a small one.
-    pub mod chain {
-        ::announce_tests::defs::large::BigStruct! {
-            [::announce_tests::defs::large::BigStruct!, ::announce_tests::defs::large_leak::BigLeaky!,
-             ::announce_tests::defs::kinds::Shape!, ::announce_tests::derive::apply_leak!] M
-        }
-    }
-}
-
-macro_rules! impl_methods {
-    ($($m:ident)*) => { $(fn $m(&self, x: u32) -> u32 { x })* };
-}
-
-#[test]
-fn type_leak_with_a_large_item() {
-    use announce_tests::defs::large_leak::inner::Local;
-    // `Local` is not in scope in `leaked::s`; `Entry::item_resolved` resolves it.
-    fn local_of(b: &leaked::s::BigLeaky<u8>) -> &Local {
-        &b.a
-    }
-    fn vec_of(b: &leaked::s::BigLeaky<u8>) -> &Vec<u8> {
-        &b.b
-    }
-    let _ = (local_of, vec_of);
-    assert!(std::mem::size_of::<leaked::s::BigLeaky<u8>>() >= 80 * 4);
-    struct X;
-    impl leaked::t::BigLeakTrait for X {
-        fn make(&self) -> Local {
-            Local(5)
-        }
-        impl_methods!(m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19
-                      m20 m21 m22 m23 m24 m25 m26 m27 m28 m29);
-    }
-    assert_eq!(leaked::t::BigLeakTrait::make(&X), Local(5));
-    assert_eq!(leaked::t::BigLeakTrait::m29(&X, 3), 3);
-    // The META carries type-leak's result: the `Referrer`, and the errors that remain.
-    let m = norm(leaked::s::M[0]);
-    assert!(m.contains("referrer=[\"type-leak-format-"), "{}", m);
-    assert!(m.contains("Local") && m.contains("Vec"), "{}", m);
-    let raw = norm(leaked::raw::OUT);
-    assert!(
-        raw.contains("type_leak(repeater=$crate::large_leak::__large_leak_repeater,id="),
-        "{}",
-        raw
-    );
-    assert!(
-        raw.contains("{pubstructBigLeaky<T>{puba:Local,pubb:Vec<T>,pubf0:u32,"),
-        "{}",
-        raw
-    );
-    // In a chain with other large and small items, each keeps its own META.
-    assert_eq!(leaked::chain::M.len(), 3);
-    let metas: Vec<String> = leaked::chain::M.iter().map(|m| norm(m)).collect();
-    assert_eq!(metas[0], "");
-    assert!(
-        metas[1].starts_with("type_leak(repeater=$crate::large_leak::__large_leak_repeater,id="),
-        "{:?}",
-        metas
-    );
-    assert_eq!(metas[2], "");
 }

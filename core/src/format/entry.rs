@@ -116,11 +116,21 @@ impl Entry {
     /// A callback that needs the owned attributes reads them first, with
     /// [`owned_attributes`](Self::owned_attributes).
     ///
-    /// Each such type is a call of the macro of the repeater module, as
-    /// [`Projection::of`](type_leak::Projection::of) writes it: its docs say what the call
-    /// expands to and what `HOST` is, and those of [`SelfRequirement`](type_leak::SelfRequirement)
-    /// when a callback writes the definer's type for `Self` (type-leak's `Visitor::with_self` on
-    /// the table).
+    /// Each such type is a plain trait projection of the repeater module, as type-leak writes it:
+    /// `<HOST as $crate::__repeater::Repeater9<(ARGS,), KEY>>::Type`. The definer wrote it into the
+    /// table, with `Self` for `HOST` where the entry needs the host and `()` where it does not
+    /// ([`types`](TypeLeak::types)); the copy has its own `Self` there
+    /// ([`TableProjection`](crate::format::TableProjection)). The docs of
+    /// [`SelfRequirement`](type_leak::SelfRequirement) say when a callback writes the definer's
+    /// type for `Self` (type-leak's `Visitor::with_self` on the table).
+    ///
+    /// This matters to a callback that rewrites the copy:
+    ///
+    /// - The item's own generics are in the types of the copy
+    ///   (`<() as Repeater9<(T,), KEY>>::Type`), where a `syn` visitor looks.
+    /// - rustc takes a built-in derive (`Debug`, `PartialEq`, ..) on a generic copy: a type has no
+    ///   macro in it.
+    /// - A crate that copies its own items needs no lint allow: the copy calls no macro.
     ///
     /// The errors are those that the copy writes: it visits a copy of the item, then ends with
     /// type-leak's `Referrer::finish`.
@@ -172,8 +182,8 @@ impl Entry {
     /// #     let mut leaker = type_leak::Leaker::new();
     /// #     let item: syn::ItemStruct = syn::parse_quote! { struct S<T: Base>(T, Local); };
     /// #     let context = leaker.intern_struct(&item);
-    /// #     let projection = type_leak::Projection::new(syn::parse_quote!(crate::__repeater), 7);
-    /// #     announce::format::TypeLeak::new(projection, context, leaker.into_referrer()).meta()
+    /// #     let repeater = syn::parse_quote!(crate::__repeater);
+    /// #     announce::format::TypeLeak::new(repeater, 7, context, leaker.into_referrer()).meta()
     /// # };
     /// # let input: Input = syn::parse_quote! {
     /// #     [cb!] a::S! => [#meta] { struct S<T: Base>(T, Local); }
@@ -225,7 +235,7 @@ impl Entry {
     /// `m::Item!` outside `m`, where `Item<T: Base>` is the definition:
     ///
     /// ```text
-    /// error[E0277]: use absolute path: 'Base'
+    /// error[E0277]: `Base` is a trait path, and a Repeater carries types only
     ///   --> src/lib.rs:8:24
     ///    |
     ///  8 |     pub struct Item<T: Base>(pub T);
@@ -236,7 +246,7 @@ impl Entry {
     ///    |
     ///    = help: the trait `announce_check::InModuleOf_Item` is not implemented for `announce_check::Elsewhere`
     ///    = note: `m::Item` is used outside its module `m`
-    ///    = note: write `Base` with an absolute path (e.g. `::my_crate::Base`)
+    ///    = note: write `Base` with an absolute path (`crate::Base` for this crate, `::other::Base` for another crate)
     /// note: required by a bound in `announce_check::Check::used_outside_its_module`
     /// ```
     ///
@@ -384,8 +394,8 @@ mod tests {
             let mut leaker = type_leak::Leaker::new();
             let item: syn::ItemStruct = syn::parse_quote! { pub struct S { a: u8, b: Local } };
             let context = leaker.intern_struct(&item);
-            let projection = type_leak::Projection::new(syn::parse_quote!(crate::__repeater), 7);
-            TypeLeak::new(projection, context, leaker.into_referrer()).meta()
+            let repeater = syn::parse_quote!(crate::__repeater);
+            TypeLeak::new(repeater, 7, context, leaker.into_referrer()).meta()
         };
         let input: Input = syn::parse_quote! {
             [cb!] a::S! => [attrs(my_lib), #meta] {

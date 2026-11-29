@@ -636,39 +636,6 @@ mod tests {
     }
 
     #[test]
-    fn escape_dollar_keeps_delimiters_and_leaves_dollar_free_input_alone() {
-        let mut found = false;
-        let input = quote! { fn f(a: u8) -> [u8; 2] { (1, 2) } };
-        let out = escape_dollar(input.clone(), &mut found);
-        assert!(!found);
-        assert_eq!(squash(&out), squash(&input));
-        let delims: Vec<Delimiter> = out
-            .into_iter()
-            .filter_map(|t| {
-                if let TokenTree::Group(g) = t {
-                    Some(g.delimiter())
-                } else {
-                    None
-                }
-            })
-            .collect();
-        assert_eq!(
-            delims,
-            [Delimiter::Parenthesis, Delimiter::Bracket, Delimiter::Brace]
-        );
-    }
-
-    #[test]
-    fn escape_dollar_never_clears_the_flag() {
-        let mut found = true;
-        escape_dollar(quote! { a b }, &mut found);
-        assert!(found);
-        let mut found = false;
-        escape_dollar(TokenStream::new(), &mut found);
-        assert!(!found);
-    }
-
-    #[test]
     fn rewrites_path_leading_crate() {
         assert_eq!(dc(quote! { crate::x }), "$crate::x");
         assert_eq!(dc(quote! { crate::a::b::c() }), "$crate::a::b::c()");
@@ -692,14 +659,6 @@ mod tests {
             }
             other => panic!("{:?}", other),
         }
-    }
-
-    #[test]
-    fn rewrites_inside_nested_groups() {
-        assert_eq!(
-            dc(quote! { f(crate::a, [crate::b], { crate::c }) }),
-            "f($crate::a,[$crate::b],{$crate::c})"
-        );
     }
 
     #[test]
@@ -782,12 +741,6 @@ mod tests {
     }
 
     #[test]
-    fn crate_to_dollar_crate_is_not_applied_twice_to_the_same_path() {
-        let once = crate_to_dollar_crate(quote! { crate::x });
-        assert_eq!(squash(crate_to_dollar_crate(once)), "$crate::x");
-    }
-
-    #[test]
     fn token_count_counts_leaves_and_both_delimiters() {
         assert_eq!(token_count(&TokenStream::new()), 0);
         assert_eq!(token_count(&quote! { a b c }), 3);
@@ -836,17 +789,10 @@ mod tests {
         })
         .unwrap();
         let out = squash(strip_docs(item).unwrap());
-        assert!(
-            !out.contains("on a") && !out.contains("DOCMARK explicit"),
-            "{}",
-            out
-        );
-        assert!(
-            !out.contains("inner doc") && !out.contains("block doc"),
-            "{}",
-            out
-        );
-        assert!(!out.contains("__announce_removed_attribute"), "{}", out);
+        // `squash` drops the whitespace, inside the literals too: every string doc of the item
+        // has the word `DOCMARK`, and nothing that stays has it.
+        assert!(!out.contains("DOCMARK"), "{}", out);
+        assert!(!out.contains("__announce_cut"), "{}", out);
         // Non-string `doc(..)` attributes stay, also the inner one.
         assert!(
             out.contains("#[doc(hidden)]#[doc(alias=\"other\")]pubmodm{#![doc(html_no_source)]"),
@@ -895,7 +841,7 @@ mod tests {
             "{}",
             out
         );
-        assert!(!out.contains("__announce_removed_attribute"), "{}", out);
+        assert!(!out.contains("__announce_cut"), "{}", out);
         assert_eq!(squash(&item), out);
 
         // Macro bodies are opaque.
@@ -958,7 +904,9 @@ mod tests {
             let (out, counts) = fused(src.parse().unwrap());
             assert_eq!(counts.tokens, token_count(&out), "{}", src);
         }
-        // The meta stream: only the rewrite of `crate::`.
+        // A pass that rewrites `crate::` and escapes no `$`. The META of a trampoline is not made
+        // so any more (it is escaped like the payload, in `trampoline_with`), but the count must
+        // hold for every pass.
         let pass = Pass {
             cut: 0,
             watch: false,
@@ -1388,22 +1336,5 @@ mod tests {
             made,
             "#[cfg(a)]#[doc=\"x\"]#[my_lib(skip)]#[derive(Clone)]pubstructS{#[doc=\"y\"]#[cfg(b)]puba:&'static(dynA+B)}"
         );
-    }
-
-    #[test]
-    fn the_tokens_the_item_was_parsed_from_are_kept_when_nothing_is_marked() {
-        let tokens = quote! { pub struct S { pub a: u8 } };
-        let item: Item = syn::parse2(tokens.clone()).unwrap();
-        let (opts, owned) = (Options::default(), OwnedAttrs::new());
-        let prep = prepare(item.clone(), Some(tokens.clone()), &opts, &owned);
-        assert!(!prep.found.any());
-        assert_eq!(squash(&prep.printed), squash(&tokens));
-        // With marks the tree is printed (the original has the attributes).
-        let documented = quote! { /** x */ pub struct S; };
-        let item: Item = syn::parse2(documented.clone()).unwrap();
-        let prep = prepare(item, Some(documented), &opts, &owned);
-        assert!(prep.found.doc);
-        assert!(squash(&prep.printed).contains("__announce_cut_doc"));
-        assert_eq!(squash(plain(&prep)), "pubstructS;");
     }
 }

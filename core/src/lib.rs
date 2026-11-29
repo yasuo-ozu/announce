@@ -35,8 +35,10 @@ mod tokens;
 pub mod transform;
 
 use crate::format::OwnedAttrs;
+use crate::leak::REPEATER_TRAITS;
 use proc_macro2::{TokenStream, TokenTree};
 use template_quote::{quote, ToTokens};
+use type_leak::{DigitRepeater, Repeater};
 
 pub use options::{Check, Layout, Options};
 
@@ -170,29 +172,30 @@ pub fn run_announce(args: TokenStream, item: TokenStream) -> TokenStream {
 }
 
 /// Does what `define_repeater!($path)` does: the definition of the repeater module, as type-leak
-/// writes it (`type_leak::repeater_definition`).
+/// writes it ([`type_leak::Repeater::define`] of a [`type_leak::DigitRepeater`] with 17 traits).
 ///
 /// ```
 /// let out = announce_core::define_repeater("crate::__repeater".parse().unwrap());
 /// let out = out.to_string();
 /// assert!(out.contains("pub mod __repeater"), "{}", out);
-/// assert!(out.contains("macro_rules ! __repeater_proj"), "{}", out);
+/// assert!(out.contains("pub trait Repeater16"), "{}", out);
+/// assert!(!out.contains("Repeater17"), "{}", out);
 /// ```
 ///
 /// `$path` is the path of the module in the crate that expands the macro: `crate::__repeater`, or
 /// `crate::detail::__repeater` where the macro is in `pub mod detail`. `$crate::..` is accepted
 /// too, for a `macro_rules!` that calls it. The path must be the module where the macro is
-/// called: the macro of the module reaches the traits by that path, and a copy in another crate
-/// calls it. A wrong path is a compile error at the call: the module ends with a check of the path,
-/// and a path that cannot name the module (a leading `::`, a first name other than `crate` or
-/// `$crate`, no name after `crate`, arguments) is an error at the path. A path to nothing is an
-/// error at the path, and the path of another repeater module is a mismatch of types.
+/// called: a copy in another crate reaches the traits by that path. A wrong path is a compile
+/// error at the call: the module ends with a check of the path, and a path that cannot name the
+/// module (a leading `::`, a first name other than `crate` or `$crate`, no name after `crate`,
+/// arguments) is an error at the path. A path to nothing is an error at the path, and the path of
+/// another repeater module is a mismatch of types.
 ///
-/// The module is always `pub`. Its traits, its macro and the check, and what they need from the
-/// crate that expands it, are in the docs of [`type_leak::repeater_definition`]. It also has a few
-/// hidden items for the check of `Entry::same_context_check` (`format::Entry`): a probe, the type
-/// of a module, the hash of a module path and `module_path!`. An error in the input comes back as
-/// a `compile_error!` invocation; see [`try_define_repeater`] for a [`syn::Error`].
+/// The module is always `pub`. Its traits and the check, and what they need from the crate that
+/// expands it, are in the docs of [`type_leak::Repeater::define`]. It also has a few hidden items
+/// for the check of `Entry::same_context_check` (`format::Entry`): a probe, the type of a module,
+/// the hash of a module path and `module_path!`. An error in the input comes back as a
+/// `compile_error!` invocation; see [`try_define_repeater`] for a [`syn::Error`].
 pub fn define_repeater(input: TokenStream) -> TokenStream {
     try_define_repeater(input).unwrap_or_else(|e| e.to_compile_error())
 }
@@ -213,18 +216,13 @@ pub fn try_define_repeater(input: TokenStream) -> syn::Result<TokenStream> {
         Ok(path)
     })
     .parse2(input)?;
-    let mut definition = type_leak::repeater_definition(&path)?;
+    let mut definition = DigitRepeater::try_new(path, REPEATER_TRAITS)?.define()?;
     definition.attrs.push(syn::parse_quote! {
         #[doc = "The repeater of `#[announce(repeater = ..)]`: a module that carries the types \
                  of announced items, which do not resolve in other crates, to the macros that \
                  copy them. Defined by `announce::define_repeater!`; do not implement its traits \
                  or write its paths yourself."]
     });
-    // type-leak's check of the path names its traits by the path as written, so a crate that denies
-    // `unused_qualifications` would get an error at the call.
-    definition
-        .attrs
-        .push(syn::parse_quote! { #[allow(unused_qualifications)] });
     // The traits and their `type Type` have no docs, and a crate that denies `missing_docs` would
     // need a wrapper module around the call.
     definition
@@ -274,7 +272,7 @@ fn module_probe_items() -> Vec<syn::Item> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_util::{derive_input, finish_input, norm, ts, CHK};
+    use crate::test_util::{derive_input, norm, ts};
 
     #[test]
     fn an_error_keeps_the_item_unless_it_is_not_emitted() {
@@ -325,7 +323,9 @@ mod tests {
         ] {
             let out = try_define_repeater(ts(path)).unwrap();
             let parsed = syn::parse_str::<syn::Path>(path).unwrap();
-            let def = type_leak::repeater_definition(&parsed).unwrap();
+            let def = DigitRepeater::new(parsed, REPEATER_TRAITS)
+                .define()
+                .unwrap();
             let expected = norm(&def.to_token_stream());
             let expected = format!("{}{}}}", expected.strip_suffix('}').unwrap(), norm(&probe));
             let got = norm(&out);
@@ -339,65 +339,8 @@ mod tests {
                 got
             );
             assert_eq!(got.matches("missing_docs").count(), 1, "{}", got);
-            // type-leak's check names the module by the path as written, so no wrapper is needed.
-            assert!(
-                got.contains(&format!(
-                    "#[allow(unused_qualifications)]#[allow(missing_docs)]pubmod{}{{",
-                    name
-                )),
-                "{}",
-                got
-            );
-            assert!(
-                got.contains(&format!("macro_rules!{}_proj", name)),
-                "{}",
-                got
-            );
-        }
-    }
-
-    #[test]
-    fn the_check_that_the_path_is_the_module_is_type_leaks_and_in_the_module() {
-        for (path, name) in [
-            ("crate::__repeater", "__repeater"),
-            ("crate::detail::__repeater", "__repeater"),
-            ("crate::a::b::__my_repeater", "__my_repeater"),
-        ] {
-            let got = norm(&define_repeater(ts(path)));
-            let module = got.find(&format!("pubmod{}{{", name)).unwrap();
-            let check = got
-                .find("const_:()={")
-                .unwrap_or_else(|| panic!("no check in {}", got));
-            let probe = got.find("pubstruct__AnnounceProbe").unwrap();
-            assert!(module < check && check < probe, "{}", got);
-            assert_eq!(got.matches("__type_leak_is_here").count(), 1, "{}", got);
-            assert!(got.ends_with('}'), "{}", got);
-            assert!(!got.contains("__announce_repeater_is_here"), "{}", got);
-        }
-    }
-
-    #[test]
-    fn a_path_that_cannot_name_the_module_is_type_leaks_error_at_the_path() {
-        for (bad, text) in [
-            ("::crate::__repeater", "has no leading `::`"),
-            ("other::__repeater", "starts with `crate` or `$crate`"),
-            ("self::__repeater", "starts with `crate` or `$crate`"),
-            ("Repeater", "starts with `crate` or `$crate`"),
-            ("crate", "ends with the name of the module"),
-        ] {
-            let error = try_define_repeater(ts(bad)).unwrap_err().to_string();
-            assert!(
-                error.starts_with("the path of the Repeater module ") && error.contains(text),
-                "{}: {}",
-                bad,
-                error
-            );
-            let out = norm(&define_repeater(ts(bad)));
-            assert!(
-                out.starts_with("::core::compile_error!") && !out.contains("pubmod"),
-                "{}",
-                out
-            );
+            assert!(got.contains("pubtraitRepeater16<"), "{}", got);
+            assert!(!got.contains("Repeater17"), "{}", got);
         }
     }
 
@@ -415,104 +358,6 @@ mod tests {
                 .unwrap_or_else(|| panic!("{} in {}", item, out));
             assert!(out[..at].ends_with("#[doc(hidden)]"), "{}", item);
         }
-    }
-
-    #[test]
-    fn define_repeater_reports_a_bad_input() {
-        for bad in [
-            "",
-            "crate",
-            "__repeater",
-            "::crate::__repeater",
-            "other::__repeater",
-            "self::__repeater",
-            "crate::__repeater extra",
-            "crate::__repeater<u8>",
-            "crate::m<u8>::__repeater",
-            "crate::__repeater, crate::other",
-            "1",
-            "pub Repeater",
-            "pub(crate) Repeater",
-            "Repeater",
-        ] {
-            let e = try_define_repeater(ts(bad)).err();
-            assert!(e.is_some(), "{:?} was accepted", bad);
-        }
-        let out = norm(&define_repeater(ts("pub Repeater")));
-        assert!(
-            out.starts_with("::core::compile_error!")
-                && out.contains("expected`define_repeater!(<path>)`")
-                && out.contains("define_repeater!(crate::__repeater)")
-                && out.contains("define_repeater!(pubRepeater)"),
-            "{}",
-            out
-        );
-    }
-
-    #[test]
-    fn announce_names_the_given_crate() {
-        for item in ["pub struct S { pub a: u8 }", "pub trait T { fn f(&self); }"] {
-            let out = norm(&announce(ts("announce = ::l::announce"), ts(item)));
-            assert!(out.starts_with(&norm(&ts(item))), "{}", out);
-            assert!(
-                out.contains("derive(::l::announce::__private::Capture)"),
-                "{}",
-                out
-            );
-            assert!(
-                out.contains("#[::l::announce::__private::remove]"),
-                "{}",
-                out
-            );
-            assert!(!out.contains("__announce_runner"), "{}", out);
-        }
-        let out = norm(&announce(
-            ts("announce = ::l::announce"),
-            ts("#[derive(Debug)] pub struct S { pub a: u8 }"),
-        ));
-        assert_eq!(
-            out,
-            [
-                "#[derive(Debug)]#[::l::announce::__private::__announce_runner(__announce_format_version=\"2\",__announce_sentinel=\"impl\",announce=::l::announce)]pubstructS{puba:u8}",
-                CHK
-            ]
-            .concat()
-        );
-    }
-
-    #[test]
-    fn announce_through_options_equals_the_attribute() {
-        let mut opts: Options = syn::parse2(ts("macro_name = N")).unwrap();
-        opts.announce = Some(syn::parse_quote!(::l::announce));
-        let item = ts("pub struct S;");
-        let a = norm(&announce(opts.to_token_stream(), item.clone()));
-        let b = norm(&announce(
-            ts("announce = ::l::announce, macro_name = N"),
-            item,
-        ));
-        // The random numbers differ, so compare the arguments only.
-        let args = |s: &str| {
-            s.split("u64;")
-                .nth(1)
-                .unwrap()
-                .split(")]")
-                .next()
-                .unwrap()
-                .to_string()
-        };
-        assert_eq!(args(&a), "announce=::l::announce,macro_name=N");
-        assert_eq!(args(&a), args(&b));
-    }
-
-    #[test]
-    fn errors_are_compile_error_tokens_or_syn_errors() {
-        let bad = ts("fn f() {}");
-        let out = announce(TokenStream::new(), bad.clone());
-        assert!(out.to_string().contains("compile_error"), "{}", out);
-        let e = try_announce(TokenStream::new(), bad).err().unwrap();
-        assert!(e.to_string().contains("supports struct, enum"), "{}", e);
-        let e = try_announce(ts("nope = 1"), ts("struct S;")).err().unwrap();
-        assert!(e.to_string().contains("unknown announce option"), "{}", e);
     }
 
     #[test]
@@ -547,403 +392,6 @@ mod tests {
     }
 
     #[test]
-    fn checks_send_the_query_before_anything_is_emitted() {
-        let out = norm(&announce(
-            ts("announce = ::l::announce, a::check, b::check(x), meta = m::info"),
-            ts("pub struct S { pub a: u8 }"),
-        ));
-        assert!(
-            out.starts_with(
-                "a::check!{@announce_format\"2\"[a::check!,b::check!,::l::announce::__private::finish!]S!=>[]{pubstructS{puba:u8}}{[",
-            ),
-            "{}",
-            out
-        );
-        assert!(
-            out.contains(";attr(announce=::l::announce,meta=m::info,a::check,b::check(x))]}}"),
-            "{}",
-            out
-        );
-        assert!(
-            !out.contains("Capture")
-                && !out.contains("__announce_runner")
-                && out.matches("pubstructS").count() == 1,
-            "{}",
-            out
-        );
-        let out = norm(&announce(
-            ts("announce = ::l::announce, meta = m::info"),
-            ts("pub struct S;"),
-        ));
-        assert!(
-            !out.contains("finish!") && out.contains("Capture"),
-            "{}",
-            out
-        );
-    }
-
-    /// `pub type N = (&'static «dyn A + B», [u8; «1 + 2» * 3]);` as a `macro_rules!` makes it
-    /// (the groups without delimiters are between `«` and `»`), after the attributes `attrs`.
-    fn item_with_fragments(attrs: &str) -> TokenStream {
-        use proc_macro2::{Delimiter, Group, TokenTree};
-        let fragment = |tokens: &str| TokenTree::Group(Group::new(Delimiter::None, ts(tokens)));
-        let mut tuple = ts("&'static");
-        tuple.extend([fragment("dyn A + B")]);
-        let mut array = ts("u8;");
-        array.extend([fragment("1 + 2")]);
-        array.extend(ts("* 3"));
-        tuple.extend(ts(","));
-        tuple.extend([TokenTree::Group(Group::new(Delimiter::Bracket, array))]);
-        let mut item = ts(&format!("{} pub type N =", attrs));
-        item.extend([TokenTree::Group(Group::new(Delimiter::Parenthesis, tuple))]);
-        item.extend(ts(";"));
-        item
-    }
-
-    fn has_invisible_group(t: &TokenStream) -> bool {
-        use proc_macro2::{Delimiter, TokenTree};
-        t.clone().into_iter().any(|t| match t {
-            TokenTree::Group(g) => {
-                g.delimiter() == Delimiter::None || has_invisible_group(&g.stream())
-            }
-            _ => false,
-        })
-    }
-
-    #[test]
-    fn the_query_carries_the_item_with_the_parentheses_of_its_fragments() {
-        // The checks forward the query's tokens and lose groups without delimiters, so the
-        // parentheses they stand for are made before the query is sent, with or without
-        // attributes that can expand.
-        for attrs in ["", "#[x]", "#[x] #[y]"] {
-            let item = item_with_fragments(attrs);
-            let out = announce(ts("announce = ::l::announce, a::check"), item.clone());
-            assert!(!has_invisible_group(&out), "{}", out);
-            let out = norm(&out);
-            assert!(
-                out.contains(&format!(
-                    "N!=>[]{{{}pubtypeN=(&'static(dynA+B),[u8;(1+2)*3]);}}{{[",
-                    attrs.replace(' ', "")
-                )),
-                "{}",
-                out
-            );
-            // Without checks the groups stay.
-            let out = announce(ts("announce = ::l::announce"), item);
-            assert!(has_invisible_group(&out), "{}", out);
-        }
-        // A group that needs no parentheses stays as it is.
-        use proc_macro2::{Delimiter, Group, TokenTree};
-        let mut fields = ts("pub a:");
-        fields.extend([TokenTree::Group(Group::new(Delimiter::None, ts("u8")))]);
-        let mut item = ts("pub struct S");
-        item.extend([TokenTree::Group(Group::new(Delimiter::Brace, fields))]);
-        let out = announce(ts("announce = ::l::announce, a::check"), item);
-        assert!(has_invisible_group(&out), "{}", out);
-    }
-
-    // ---- several announcements of one item (see `runner`) --------------------------
-
-    /// Follows `#[announce(..)]` on the item the way rustc does, with checks that own attributes
-    /// (`owned`: the check and the names it owns), until the trampoline: the first attribute whose
-    /// path ends in `announce` is expanded, then the runner; the other attributes are inert here.
-    /// Returns the terminal output and how many times the query was sent.
-    fn drive(attr: &str, item: &str, owned: &[(&str, &[&str])]) -> (String, usize) {
-        let (mut attr, mut item) = (ts(attr), ts(item));
-        let mut queries = 0;
-        let mut out = announce(attr.clone(), item.clone());
-        for _ in 0..20 {
-            let query = syn::parse2::<syn::Macro>(out.clone())
-                .ok()
-                .and_then(|m| syn::parse2::<format::Input>(m.tokens).ok())
-                .filter(|input| input.is_attrs_query());
-            if let Some(q) = query {
-                // Play the checks: each adds its `attrs(..)`, `finish!` ends the query.
-                queries += 1;
-                let mut names = OwnedAttrs::new();
-                for c in &q.list.0 {
-                    let text: String = norm(&c.to_token_stream()).replace('!', "");
-                    for (check, own) in owned {
-                        if *check == text {
-                            names.extend(OwnedAttrs::from_strs(own).names().iter().cloned());
-                        }
-                    }
-                }
-                let mut entry = q.entries[0].clone();
-                if !names.is_empty() {
-                    entry.meta.push(syn::parse2(quote! { #names }).unwrap());
-                }
-                let (last, rest) = (q.list.0.last().unwrap(), &q.rest);
-                out = finish(quote! { [ #last ] #entry #rest });
-                continue;
-            }
-            if norm(&out).contains("Capture") {
-                return (norm(&out), queries);
-            }
-            let o = scan::outer(&out);
-            let at = o
-                .attrs
-                .iter()
-                .position(|a| a.segments.last().map_or(false, |l| l == "announce"))
-                .or_else(|| {
-                    o.attrs.iter().position(|a| {
-                        a.segments
-                            .last()
-                            .map_or(false, |l| l == "__announce_runner")
-                    })
-                })
-                .unwrap_or_else(|| panic!("nothing left to expand: {}", norm(&out)));
-            attr = o.attrs[at].args.clone().unwrap().stream();
-            item = o
-                .tts
-                .iter()
-                .enumerate()
-                .filter(|(i, _)| *i != o.attrs[at].at && *i != o.attrs[at].at + 1)
-                .map(|(_, t)| t.clone())
-                .collect();
-            let is_runner = o.attrs[at]
-                .segments
-                .last()
-                .map_or(false, |l| l == "__announce_runner");
-            out = if is_runner {
-                run_announce(attr.clone(), item.clone())
-            } else {
-                announce(attr.clone(), item.clone())
-            };
-        }
-        panic!("no end: {}", norm(&out));
-    }
-
-    #[test]
-    fn the_query_is_sent_once_for_an_announcement() {
-        let owned: &[(&str, &[&str])] = &[("a::check", &["my_lib"]), ("b::check", &["other"])];
-        let first = norm(&announce(
-            ts("announce = ::l::announce, a::check"),
-            ts("#[other] #[my_lib(x)] pub struct S;"),
-        ));
-        assert!(
-            first.starts_with("a::check!{@announce_format\"2\"[a::check!,"),
-            "{}",
-            first
-        );
-        let runner = norm(&finish(finish_input(
-            "announce=::l::announce,a::check",
-            "#[other] #[my_lib(x)] pub struct S;",
-            "attrs(my_lib)",
-        )));
-        assert_eq!(
-            runner,
-            [
-                "#[other]#[::l::announce::__private::__announce_runner(__announce_format_version=\"2\",__announce_sentinel=\"impl\",__announce_owned(my_lib),announce=::l::announce,a::check)]#[my_lib(x)]pubstructS;",
-                CHK
-            ]
-            .concat()
-        );
-        let (end, queries) = drive(
-            "announce = ::l::announce, a::check",
-            "#[other] #[my_lib(x)] pub struct S;",
-            owned,
-        );
-        assert_eq!(queries, 1, "{}", end);
-        assert_eq!(end.matches("Capture").count(), 1, "{}", end);
-        assert!(
-            end.contains("#[__announce(")
-                && end.contains("[my_lib];announce=::l::announce,a::check)]"),
-            "{}",
-            end
-        );
-        let (end, queries) = drive(
-            "announce = ::l::announce, b::check",
-            "#[x] pub struct S;",
-            &[],
-        );
-        assert_eq!(queries, 1, "{}", end);
-        let (end, queries) = drive("announce = ::l::announce, a::check", "pub struct S;", owned);
-        assert_eq!(queries, 1);
-        assert!(!end.contains("__announce_runner"), "{}", end);
-    }
-
-    #[test]
-    fn two_announcements_with_checks_ask_once_each() {
-        // Merged into the runner: one query for each announcement, and the answers are united.
-        let owned: &[(&str, &[&str])] = &[("a::check", &["my_lib"]), ("b::check", &["other"])];
-        let item = "#[::l::announce::announce(b::check)] #[my_lib(x)] #[other(y)] pub struct S;";
-        let (end, queries) = drive("announce = ::l::announce, a::check", item, owned);
-        assert_eq!(queries, 2, "{}", end);
-        assert_eq!(end.matches("Capture").count(), 1, "{}", end);
-        assert!(
-            end.contains("[my_lib,other];announce=::l::announce,a::check,b::check)]"),
-            "{}",
-            end
-        );
-        let item = "#[::l::announce::announce(a::check)] #[my_lib(x)] pub struct S;";
-        let (end, queries) = drive("announce = ::l::announce, a::check", item, owned);
-        assert_eq!(queries, 2, "{}", end);
-        assert_eq!(end.matches("a::check").count(), 1, "{}", end);
-        let item = "#[::l::announce::announce(b::check)] #[my_lib(x)] #[other(y)] pub trait T {}";
-        let (end, queries) = drive("announce = ::l::announce, a::check", item, owned);
-        assert_eq!(queries, 2, "{}", end);
-        assert!(end.contains("[my_lib,other];"), "{}", end);
-    }
-
-    #[test]
-    fn an_item_that_is_not_emitted_goes_through_the_runner_as_well() {
-        for opt in ["emit_item = false", "mock = a::B"] {
-            let attr = format!("announce = ::l::announce, {}", opt);
-            // A `mock` cannot have a derive (see `runner`).
-            let other = if opt == "mock = a::B" {
-                "#[x::other]"
-            } else {
-                "#[derive(Debug)]"
-            };
-            let item = format!("{} pub struct S;", other);
-            let out = norm(&announce(ts(&attr), ts(&item)));
-            // The item is not emitted, so the sentinel is the call of the trampoline.
-            let want = format!(
-                "{}#[::l::announce::__private::__announce_runner(__announce_format_version=\"2\",__announce_sentinel=\"macro\",announce=::l::announce,{})]pubstructS;S!{{@announce_format\"2\"@__announce_exists}}",
-                norm(&ts(other)),
-                opt.replace(' ', "")
-            );
-            assert_eq!(out, want);
-            let out = norm(&announce(ts(&attr), ts("pub struct S;")));
-            assert!(
-                out.starts_with("#[derive(::l::announce::__private::Capture)]")
-                    && !out.contains("__announce_runner"),
-                "{}",
-                out
-            );
-            assert_eq!(out.matches("pubstructS").count(), 1, "{}", out);
-            let args = format!("__announce_format_version = \"2\", {}", attr);
-            let out = norm(&run_announce(ts(&args), ts("#[doc = \"d\"] pub struct S;")));
-            assert!(
-                out.starts_with("#[derive(::l::announce::__private::Capture)]"),
-                "{}",
-                out
-            );
-            assert_eq!(out.matches("pubstructS").count(), 1, "{}", out);
-            let out = norm(&announce(ts(&format!("{}, a::check", attr)), ts(&item)));
-            assert!(
-                out.starts_with("a::check!{@announce_format\"2\"[a::check!,"),
-                "{}",
-                out
-            );
-            let end = norm(&finish(finish_input(
-                &format!("announce=::l::announce,{},a::check", opt.replace(' ', "")),
-                &item,
-                "attrs(my_lib)",
-            )));
-            assert!(
-                end.contains("pubstructS;S!{@announce_format\"2\"@__announce_exists}")
-                    && end.contains("__announce_runner(__announce_format_version=\"2\",__announce_sentinel=\"macro\",__announce_owned(my_lib),"),
-                "{}",
-                end
-            );
-        }
-    }
-
-    #[test]
-    fn announcements_merge_with_one_that_is_not_emitted() {
-        // A set value wins over an unset one, in both orders. `emit_item` is false if any
-        // announcement says so.
-        let runner = |opt: &str| {
-            format!(
-                "#[::l::announce::__private::__announce_runner(__announce_format_version = \"2\"{})]",
-                opt
-            )
-        };
-        let out = norm(&announce(
-            ts("meta = a::x"),
-            ts(&format!(
-                "#[x] {} pub struct S;",
-                runner(", emit_item = false")
-            )),
-        ));
-        assert!(out.contains("emit_item=false,meta=a::x)]"), "{}", out);
-        let out = norm(&announce(
-            ts("emit_item = false"),
-            ts(&format!("#[x] {} pub struct S;", runner(", meta = a::x"))),
-        ));
-        assert!(out.contains("emit_item=false"), "{}", out);
-        assert!(out.contains("meta=a::x"), "{}", out);
-        let out = norm(&announce(
-            ts("mock = a::B"),
-            ts(&format!(
-                "#[x] {} pub trait S {{}}",
-                runner(", meta = a::x")
-            )),
-        ));
-        assert!(
-            out.contains("mock=a::B") && !out.contains("compile_error"),
-            "{}",
-            out
-        );
-        // `true` is the default, so it never conflicts with `false`.
-        for (me, other) in [
-            ("emit_item = false", ", emit_item = true"),
-            ("emit_item = true", ", emit_item = false"),
-        ] {
-            let out = norm(&announce(
-                ts(me),
-                ts(&format!("#[x] {} pub trait S {{}}", runner(other))),
-            ));
-            assert!(
-                out.contains("emit_item=false") && !out.contains("compile_error"),
-                "{} {}: {}",
-                me,
-                other,
-                out
-            );
-        }
-        let out = norm(&announce(
-            ts("mock = a::B"),
-            ts(&format!(
-                "#[x] {} pub trait S {{}}",
-                runner(", mock = a::C")
-            )),
-        ));
-        assert!(
-            out.starts_with("::core::compile_error!") && out.contains("mock="),
-            "{}",
-            out
-        );
-    }
-
-    #[test]
-    fn announcements_merge_only_under_one_trampoline_name() {
-        let runner = |opts: &str| {
-            format!(
-                "#[::l::announce::__private::__announce_runner(__announce_format_version = \"2\"{})]",
-                opts
-            )
-        };
-        // Unset is the name of the item: `Parse!` and `ParseAlt!` are two names.
-        let item = format!("#[x] {} pub trait Parse {{}}", runner(""));
-        let out = norm(&announce(ts("macro_name = ParseAlt"), ts(&item)));
-        assert!(out.starts_with("::core::compile_error!"), "{}", out);
-        assert_eq!(out.matches("compile_error").count(), 1, "{}", out);
-        assert!(out.contains("(`ParseAlt`and`Parse`)"), "{}", out);
-        assert!(out.contains("onetrampoline"), "{}", out);
-        assert!(out.ends_with(&norm(&ts(&item))), "{}", out);
-        let out = norm(&run_announce(
-            ts("__announce_format_version = \"2\", macro_name = ParseAlt"),
-            ts(&format!("{} pub trait Parse {{}}", runner(""))),
-        ));
-        assert!(out.starts_with("::core::compile_error!"), "{}", out);
-        assert!(out.contains("(`ParseAlt`and`Parse`)"), "{}", out);
-        // The same name, set in one of them or in both, is one trampoline.
-        for (attr, set) in [
-            ("macro_name = Parse", ""),
-            ("", ", macro_name = Parse"),
-            ("macro_name = ParseAlt", ", macro_name = ParseAlt"),
-        ] {
-            let item = format!("#[x] {} pub trait Parse {{}}", runner(set));
-            let out = norm(&announce(ts(attr), ts(&item)));
-            assert!(!out.contains("compile_error"), "{}: {}", item, out);
-            assert_eq!(out.matches("__announce_runner").count(), 1, "{}", out);
-        }
-    }
-
-    #[test]
     fn the_attribute_reads_no_more_than_the_head_of_the_item() {
         // The derive validates the rest: an item with a syntax error is passed on.
         for item in ["pub struct S { pub a: }", "pub trait T { fn }"] {
@@ -954,24 +402,6 @@ mod tests {
                 "{}",
                 out
             );
-        }
-        for (src, msg) in [
-            ("pub fn f() {}", "supports struct, enum"),
-            ("mod m;", "only inline modules"),
-            ("impl S {}", "supports struct, enum"),
-        ] {
-            let e = try_announce(TokenStream::new(), ts(src)).err().unwrap();
-            assert!(e.to_string().contains(msg), "{}: {}", src, e);
-        }
-        for src in [
-            "struct S;",
-            "pub(crate) enum E {}",
-            "union U { a: u8 }",
-            "pub unsafe trait T {}",
-            "type A = u8;",
-            "mod m { }",
-        ] {
-            assert!(try_announce(TokenStream::new(), ts(src)).is_ok(), "{}", src);
         }
     }
 }

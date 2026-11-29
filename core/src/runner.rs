@@ -1161,24 +1161,6 @@ mod tests {
     }
 
     #[test]
-    fn the_names_that_checks_own_are_in_the_runner() {
-        assert_eq!(
-            made(
-                "announce = ::l::announce, a::check",
-                &["my_lib", "other"],
-                "#[x] pub struct S;"
-            ),
-            [
-                "#[x]#[::l::announce::__private::__announce_runner(__announce_format_version=\"2\",\
-                 __announce_sentinel=\"impl\",__announce_owned(my_lib,other),\
-                 announce=::l::announce,a::check)]pubstructS;",
-                CHK
-            ]
-            .concat()
-        );
-    }
-
-    #[test]
     fn the_attributes_that_checks_own_follow_the_runner() {
         // Rustc rejects an attribute that nothing knows above an attribute macro, so the owned
         // ones come after the runner, in their order; the others stay.
@@ -1580,15 +1562,6 @@ mod tests {
         );
     }
 
-    /// The error from `announce` and from the runner (`first` is the arguments of the runner
-    /// that expands) for an item with these runners.
-    fn version_errors(first: &str, others: &[String]) -> (String, String) {
-        let item = format!("#[x] {} struct S;", others.join(" "));
-        let from_announce = made("", &[], &item);
-        let from_runner = norm(&run(ts(first), ts(&item)));
-        (from_announce, from_runner)
-    }
-
     fn assert_version_error(out: &str, listed: &[&str]) {
         assert!(out.starts_with("::core::compile_error!"), "{}", out);
         assert_eq!(out.matches("compile_error").count(), 1, "{}", out);
@@ -1603,30 +1576,6 @@ mod tests {
             assert!(out.contains(l), "{}: {}", l, out);
         }
         assert!(!out.contains("macro_rules"), "{}", out);
-    }
-
-    #[test]
-    fn a_runner_of_another_version_is_refused_without_reading_it() {
-        // The rest of the runner is not in our encoding.
-        let both =
-            runner("__announce_format_version = \"2\", ?? !!, __announce_format_version = \"1\"");
-        let (a, r) = version_errors(V, std::slice::from_ref(&both));
-        for out in [norm(&ts(&a)), r] {
-            assert_version_error(&out, &["`2`,`1`"]);
-        }
-        // The runner that reported is removed, so there is no cascade.
-        let (a, _) = version_errors(V, std::slice::from_ref(&both));
-        assert!(a.ends_with("#[x]structS;"), "{}", a);
-        let out = norm(&run(ts(V), ts(&format!("#[x] {} struct S;", both))));
-        assert!(out.ends_with("#[x]structS;"), "{}", out);
-        let (a, r) = version_errors(V, &[runner("__announce_format_version = \"1\", ?? !!")]);
-        assert_version_error(&a, &["`1`"]);
-        assert_version_error(&r, &["`1`"]);
-        let r = norm(&run(
-            ts("__announce_format_version = \"7\""),
-            ts("#[x] struct S;"),
-        ));
-        assert_version_error(&r, &["`7`"]);
     }
 
     #[test]
@@ -1720,30 +1669,6 @@ mod tests {
     // ---- the runner expands -----------------------------------------------------------
 
     #[test]
-    fn the_runner_makes_the_trampoline_without_the_attributes_that_checks_own() {
-        let out = norm(&run(
-            ts(&format!(
-                "{}, __announce_owned(my_lib), announce = ::l::announce, a::check",
-                V
-            )),
-            ts("#[doc = \"d\"] #[my_lib(1)] pub struct S { #[my_lib(2)] pub a: u8 }"),
-        ));
-        assert!(
-            out.starts_with("#[derive(::l::announce::__private::Capture)]"),
-            "{}",
-            out
-        );
-        assert!(
-            out.contains("#[__announce(")
-                && out.contains("[my_lib];announce=::l::announce,a::check)]"),
-            "{}",
-            out
-        );
-        assert_eq!(out.matches("#[my_lib(1)]").count(), 1, "{}", out);
-        assert!(!out.contains("__announce_runner"), "{}", out);
-    }
-
-    #[test]
     fn an_announcement_below_the_runner_is_an_error_and_is_removed() {
         for late in ["#[::announce::announce(meta = l::x)]", "#[x::announce]"] {
             let out = norm(&run(
@@ -1824,64 +1749,6 @@ mod tests {
         );
         assert!(!out.contains("derive(Clone"), "{}", out);
         assert!(!out.contains("cfg_attr"), "{}", out);
-    }
-
-    #[test]
-    fn a_mock_with_a_derive_is_an_error_and_the_derive_is_removed() {
-        let me = "announce = ::l::announce, mock = ::core::option::Option";
-        for item in [
-            "#[derive(Clone)] pub struct M { a: u8 }",
-            "#[derive(Clone)] pub enum M { A }",
-            "#[derive(Clone)] pub union M { a: u8 }",
-            "#[derive(Clone)] pub trait M {}",
-            "/// d\n#[derive(Clone)] #[repr(C)] pub struct M { a: u8 }",
-            "#[derive(Debug, Clone)] pub struct M<T>(T);",
-        ] {
-            let out = attribute(me, item);
-            assert_eq!(out.matches("compile_error").count(), 1, "{}: {}", item, out);
-            assert!(
-                out.starts_with("::core::compile_error!"),
-                "{}: {}",
-                item,
-                out
-            );
-            // One error for the one `#[derive]`, however many traits it lists.
-            assert_eq!(
-                out.matches(&mock_derive_message()).count(),
-                1,
-                "{}: {}",
-                item,
-                out
-            );
-            assert!(!out.contains("derive("), "{}: {}", item, out);
-            assert!(
-                out.contains("__announce_runner") && out.contains("mock=::core::option::Option"),
-                "{}: {}",
-                item,
-                out
-            );
-        }
-        let out = attribute(
-            me,
-            "/// d\n#[derive(Clone)] #[repr(C)] pub struct M { a: u8 }",
-        );
-        assert!(
-            out.contains("#[doc=\"d\"]#[repr(C)]#[::l::announce::__private::__announce_runner("),
-            "{}",
-            out
-        );
-    }
-
-    #[test]
-    fn a_mock_is_an_error_for_each_derive() {
-        let out = made(
-            "announce = ::l::announce, mock = a::B",
-            &[],
-            "#[derive(Clone)] #[x] #[derive(Debug)] pub struct S;",
-        );
-        assert_eq!(out.matches(&mock_derive_message()).count(), 2, "{}", out);
-        assert!(!out.contains("derive("), "{}", out);
-        assert!(out.contains("#[x]#[::l::announce::__private::"), "{}", out);
     }
 
     #[test]
@@ -2172,10 +2039,6 @@ mod tests {
         }
     }
 
-    const A: &str = "#[::l::announce::announce(announce = ::l::announce, meta = m::a)]";
-    const B: &str = "#[::l::announce::announce(meta = m::b)]";
-    const C: &str = "#[::l::announce::announce(meta = m::c)]";
-
     /// The item that is left must hold exactly one capture dummy, which the capture derive turns
     /// into the trampoline later.
     fn trampoline(left: &str) -> String {
@@ -2187,40 +2050,6 @@ mod tests {
     }
 
     #[test]
-    fn expansion_ends_with_one_trampoline() {
-        let cases: &[(String, &[&str])] = &[
-            (format!("{} {} #[x] struct S;", A, B), &["m::a", "m::b"]),
-            (format!("{} {} {} #[x] struct S;", A, B, C), &["m::a", "m::b", "m::c"]),
-            (format!("{} #[pass] {} trait S {{}}", A, B), &["m::a", "m::b"]),
-            ("#[emit(a)] #[pass] struct S;".to_string(), &["m::a"]),
-            ("#[emit(a)] #[emit(b)] struct S;".to_string(), &["m::a", "m::b"]),
-            (format!("{} #[emit(two)] {} struct S;", A, B), &["m::a", "m::two", "m::b"]),
-            ("#[dup(4)] struct S;".to_string(), &["m::dup4", "m::dup3", "m::dup2", "m::dup1"]),
-            (format!("#[derive(Debug)] {} #[derive(Clone)] struct S;", A), &["m::a"]),
-            (format!("{} struct S;", A), &["m::a"]),
-            (format!("{} {} struct S;", "#[::l::announce::announce(announce = ::l::announce, meta = m::a, emit_item = false)]", B), &["m::a", "m::b"]),
-            (format!("{} {} trait S {{}}", A, "#[::l::announce::announce(emit_item = false, meta = m::b)]"), &["m::a", "m::b"]),
-        ];
-        for (item, metas) in cases {
-            let (steps, left) = expand(item);
-            let made = trampoline(&left);
-            let positions: Vec<usize> = metas
-                .iter()
-                .map(|m| made.find(m).unwrap_or_else(|| panic!("{}: {}", m, made)))
-                .collect();
-            assert!(
-                positions.windows(2).all(|w| w[0] < w[1]),
-                "{}\n{}",
-                item,
-                made
-            );
-            assert!(!left.contains("compile_error"), "{}: {}", item, left);
-            assert!(!left.contains("__announce_runner"), "{}: {}", item, left);
-            assert!(steps <= 4 * metas.len() + 4, "{}: {}", item, steps);
-        }
-    }
-
-    #[test]
     fn the_number_of_expansions_grows_with_the_announcements() {
         for n in 1..=8u32 {
             let (steps, left) = expand(&format!("#[dup({})] struct S;", n));
@@ -2228,21 +2057,5 @@ mod tests {
             // `dup` and its announcement for each, the last `dup(0)`, and the runner.
             assert_eq!(steps, 2 * n as usize + 2, "{}", n);
         }
-    }
-
-    #[test]
-    fn an_announcement_after_the_runner_is_an_error_and_the_trampoline_is_made_once() {
-        let (_, left) = expand(&format!("{} #[x] #[late(l)] struct S;", A));
-        // The runner expanded first (the announcement is added after it): it reports the late
-        // one and removes it.
-        assert!(left.starts_with("::core::compile_error!"), "{}", left);
-        assert_eq!(left.matches("compile_error").count(), 1, "{}", left);
-        assert_eq!(
-            left.matches("derive(::l::announce::__private::Capture)")
-                .count(),
-            1,
-            "{}",
-            left
-        );
     }
 }

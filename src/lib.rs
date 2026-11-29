@@ -295,18 +295,23 @@
 /// with errors in it or without. Without a `repeater` it has none. A callback reads it with
 /// `announce::format::Entry::type_leak`. Its format is in [`announce::format::TypeLeak`].
 /// `Entry::item_resolved` is the item as a callback emits it: without the owned attributes, and
-/// with each relative type rewritten to a call of the macro of the repeater, as
-/// [`Projection::of`] writes it. Its docs say what the call expands to and what `HOST` is, and
-/// those of [`SelfRequirement`] say when a callback writes the definer's type for `Self`.
+/// with each relative type rewritten to a plain trait projection of the repeater,
+/// `<HOST as $crate::__repeater::Repeater9<(ARGS,), KEY>>::Type`, which type-leak writes
+/// ([`DigitProjection`]). The definer writes that type of each entry into the `types` of
+/// `type_leak(..)`, with `Self` for the host, and the copy writes its own `Self` there
+/// ([`announce::format::TableProjection`]). The copy has no macro in a type: a built-in derive on
+/// a generic copy works, a crate that copies its own items needs no `allow` for it, and a `syn`
+/// visitor sees the generics of the item in the types. The docs of [`Projection::type_of`] say
+/// what `HOST` is, and those of [`SelfRequirement`] say when a callback writes the definer's type
+/// for `Self`. A callback that rewrites the copy reads the notes of `Entry::item_resolved`.
 ///
 /// The impl is `pub`, so each relative type that the item names must be `pub` too. A private or
 /// `pub(crate)` `Local` is rustc's error E0446 (private type in public interface), at the type in
 /// the item. It is so also where the item itself is private. Make the type `pub`: a
 /// `pub struct Local` in a private module is enough.
 ///
-/// The repeater module is the one that [`type_leak::repeater_definition`] writes. Its docs say
-/// what the module holds, what its macro means for the names of the repeaters of one crate, and
-/// what a crate that calls the trampolines of its own items needs at its root.
+/// The repeater module is the one that [`DigitRepeater`] writes ([`Repeater::define`]). Its docs
+/// say what the module holds and where it can be.
 ///
 /// ## What a repeater does not carry
 ///
@@ -396,6 +401,7 @@
 /// [wire format]: mod@format
 /// [`announce::check`]: check
 /// [`announce::format::TypeLeak`]: format::TypeLeak
+/// [`announce::format::TableProjection`]: format::TableProjection
 /// [`announce::format`]: mod@format
 /// [`announce::machinery`]: machinery
 /// [`Rules`]: type_leak::Rules
@@ -411,9 +417,11 @@
 /// [`Referrer::finish`]: type_leak::Referrer::finish
 /// [`Reason::ConstWithoutSlot`]: type_leak::Reason::ConstWithoutSlot
 /// [`Referrer::repeater_impls`]: type_leak::Referrer::repeater_impls
-/// [`Projection::of`]: type_leak::Projection::of
+/// [`Projection::type_of`]: type_leak::Projection::type_of
 /// [`SelfRequirement`]: type_leak::SelfRequirement
-/// [`type_leak::repeater_definition`]: type_leak::repeater_definition
+/// [`DigitProjection`]: type_leak::DigitProjection
+/// [`DigitRepeater`]: type_leak::DigitRepeater
+/// [`Repeater::define`]: type_leak::Repeater::define
 pub use announce_macros::announce;
 
 /// Defines the repeater module that `#[announce(repeater = ..)]` needs.
@@ -433,9 +441,11 @@ pub use announce_macros::announce;
 /// or `crate::detail::__repeater` where the macro is in `pub mod detail`. A `$crate::..` path is
 /// accepted too, for a `macro_rules!` that calls this macro. The old form `define_repeater!(pub
 /// Repeater)`, which defined a trait, is an error. The output is the module that
-/// [`type_leak::repeater_definition()`] returns, always `pub`: its docs say what it holds, where
-/// it can be, and what it needs from the crate. Do not write or implement its items:
-/// `#[announce]` writes the impls, and callbacks in other crates call the macro.
+/// [`Repeater::define()`] of a [`DigitRepeater`] with 17 traits returns, always `pub`: its docs say
+/// what it holds, where it can be, and what it needs from the crate. Do not write or implement its
+/// items: `#[announce]` writes the impls, and the copies in other crates name its traits through
+/// the types that it writes into the `type_leak(..)` META (`types`, in
+/// [`announce::format::TypeLeak`]).
 ///
 /// The path must be the module where the macro is called. A wrong path would fail in a callback
 /// in another crate, far from the cause, so the module has a check where it is called: a path to
@@ -443,16 +453,18 @@ pub use announce_macros::announce;
 /// of types (E0308). type-leak writes the check, a hidden `const _` inside the module. A path
 /// that cannot name a module of the crate is its error at the path.
 ///
-/// This macro cannot be used in a proc-macro crate: rustc does not let such a crate export a
-/// `macro_rules!`, and `NAME_proj!` is exported. A repeater is of no use there.
+/// This macro cannot be used in a proc-macro crate: rustc lets such a crate export only its proc
+/// macros, and the module is `pub`. A repeater is of no use there.
 ///
-/// The crate that expands this macro needs the 2018 edition or later, and the Rust version of
-/// [`type_leak::repeater_definition()`]. A crate that only uses a repeater of another crate does
-/// not expand it.
+/// The crate that expands this macro needs the 2018 edition or later, and Rust 1.59: the traits
+/// of the module have defaults for const parameters (the docs of [`Repeater::define()`]). A crate
+/// that only uses a repeater of another crate does not expand it.
 ///
 /// See [Type context](macro@crate::announce#type-context) for what a `repeater` does.
 ///
-/// [`type_leak::repeater_definition()`]: crate::type_leak::repeater_definition
+/// [`Repeater::define()`]: crate::type_leak::Repeater::define
+/// [`DigitRepeater`]: crate::type_leak::DigitRepeater
+/// [`announce::format::TypeLeak`]: crate::format::TypeLeak
 pub use announce_macros::define_repeater;
 
 /// Transformer that strips the newest entry's item down to signatures.

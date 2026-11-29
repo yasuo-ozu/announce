@@ -95,6 +95,12 @@ fn repeater_table_keeps_bounds() {
     );
     assert!(m.contains(",referrer=[\"type-leak-format-"), "{}", m);
     assert!(!m.contains("Vec"), "{}", m);
+    // The type of each entry, in the repeater of the definer, as `$crate::` paths.
+    assert!(
+        m.contains(",types=[0=><()as$crate::table_bounds::__table_bounds_repeater::Repeater"),
+        "{}",
+        m
+    );
 }
 
 #[test]
@@ -195,9 +201,9 @@ fn the_errors_of_type_leak_are_in_the_table_for_the_consumer() {
 
 #[test]
 fn a_repeater_table_has_the_errors_and_the_entries() {
-    // The META of an item with a `repeater` always has the repeater and the `id`, the context and
-    // the referrer: with the error only (`OnlyErrors`), with the entry and the error (`Mixed`) and
-    // with the entry alone (`Clean`).
+    // The META of an item with a `repeater` always has the repeater, the `id`, the context and
+    // the referrer, and the `types` where there is an entry: with the error only (`OnlyErrors`),
+    // with the entry and the error (`Mixed`) and with the entry alone (`Clean`).
     let m = errors::meta::META;
     assert_eq!(m.len(), 4);
     let only = without_id(m[0]);
@@ -209,12 +215,18 @@ fn a_repeater_table_has_the_errors_and_the_entries() {
         only
     );
     assert!(only.contains(",referrer=[\"type-leak-format-"), "{}", only);
+    assert!(!only.contains(",types=["), "{}", only);
     assert!(!table_of(m[0]).referrer.errors().is_empty());
     let mixed = without_id(m[1]);
     assert!(
         mixed.starts_with(
             "type_leak(repeater=$crate::table_errors::__table_errors_repeater,id=ID,context="
         ),
+        "{}",
+        mixed
+    );
+    assert!(
+        mixed.contains(",types=[0=><()as$crate::table_errors::__table_errors_repeater::Repeater"),
         "{}",
         mixed
     );
@@ -237,11 +249,10 @@ fn without_a_repeater_and_with_nothing_to_report_there_is_no_type_leak_element()
 
 // An entry that names `Self`: its impl is for what `Self` means (the item itself for a struct, any
 // implementor for a trait), so the definition compiles (`defs::self_entries`). A copy resolves the
-// entry as a call of the macro of the repeater with the host `Self`, which expands to
-// `<Self as REPEATER::RepeaterN<..>>::Type` (`Entry::item_resolved`) and holds where `Self` is the
-// definer's type. The host of a `pub` struct is `()`: its impl names the type itself. In another
-// crate the copy is another type: the consumer writes the definer's type for `Self` (type-leak's
-// `Visitor::with_self`).
+// entry as the trait projection `<Self as REPEATER::RepeaterN<..>>::Type` (`Entry::item_resolved`),
+// which holds where `Self` is the definer's type. The host of a `pub` struct is `()`: its impl
+// names the type itself. In another crate the copy is another type: the consumer writes the
+// definer's type for `Self` (type-leak's `Visitor::with_self`).
 mod self_entries {
     pub mod text {
         ::announce_tests::defs::self_entries::Holder! {
@@ -270,21 +281,24 @@ mod self_entries {
 #[test]
 fn an_entry_that_names_self_resolves_with_self() {
     // The entries are written through the repeater: `Wrap<Self>` and `Wrap<u8>` are relative, and
-    // both are replaced by a call of the macro of the repeater.
+    // both are trait projections of it: `<HOST as Repeater<ARGS, KEY>>::Type`.
     let rows = self_entries::text::T;
     assert_eq!(rows.len(), 2, "{:?}", rows);
     // Newest first in the chain, oldest first in the rows: `Holder`, `Shape`.
-    let call = "__self_entries_repeater_proj!(";
+    let projection = "as$crate::self_entries::__self_entries_repeater::Repeater";
     let holder = rows[0];
     assert!(holder.starts_with("pubstructHolder{pub"), "{}", holder);
-    assert_eq!(holder.matches(call).count(), 2, "{}", holder);
+    assert_eq!(holder.matches(projection).count(), 2, "{}", holder);
+    assert_eq!(holder.matches(">::Type").count(), 2, "{}", holder);
     assert!(!holder.contains("Wrap"), "{}", holder);
-    // The struct is `pub`: its impl is for its own type, so no call has the host `Self`.
+    // The struct is `pub`: its impl is for its own type, so the host of no projection is `Self`.
     assert!(!holder.contains("Self"), "{}", holder);
+    assert_eq!(holder.matches("<()as").count(), 2, "{}", holder);
     let shape = rows[1];
-    assert_eq!(shape.matches(call).count(), 2, "{}", shape);
+    assert_eq!(shape.matches(projection).count(), 2, "{}", shape);
     assert!(!shape.contains("Wrap"), "{}", shape);
-    // The trait: both entries name `Self`, which is the host of each call.
+    // The trait: both entries name `Self`, which is the host of each projection.
+    assert_eq!(shape.matches("<Selfas").count(), 2, "{}", shape);
     assert_eq!(shape.matches("Self").count(), 2, "{}", shape);
     assert!(shape.contains("typeOut;"), "{}", shape);
 }

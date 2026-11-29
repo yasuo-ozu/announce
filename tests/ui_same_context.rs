@@ -16,7 +16,7 @@ use subcrate::subcrate;
     announce_test_derive = derive,
     announce_test_ui_lib = ui_lib,
     should_error = "`const` items in this context need a name",
-    should_error = "use absolute path: 'UiBase'",
+    should_error = "`UiBase` is a trait path, and a Repeater carries types only",
     should_error = "relative path: resolves only in the module of `Item`",
     // A submodule with `use super::*`: with a trait of its own in the place of `UiBase`, and
     // without; and in a function body of it.
@@ -30,7 +30,7 @@ use subcrate::subcrate;
     should_error = "the trait `without_the_names::in_fn::_::announce_check::InModuleOf_Item` is not implemented",
     // The parent module, with an error for the discriminant too.
     should_error = "`m::Item` is used outside its module `m`",
-    should_error = "use absolute path: 'ONE'",
+    should_error = "`ONE` is a path in a value, and a Repeater carries types only",
     should_error = "`m::Choice` is used outside its module `m`",
     // A sibling module, and a function body of another module.
     should_error = "the trait `sibling::_::announce_check::InModuleOf_Item` is not implemented",
@@ -50,9 +50,6 @@ use subcrate::subcrate;
     should_error = "aborting due to 18 previous errors\n",
 )]
 pub mod same_context {
-    // The copies of `context_copy!` reach the macro of the repeater by an absolute path.
-    #![allow(macro_expanded_macro_exports_accessed_by_absolute_paths)]
-
     ::announce::define_repeater!(crate::__repeater);
 
     #[macro_use]
@@ -198,11 +195,11 @@ pub mod same_context {
     ::announce,
     announce_test_derive = derive,
     should_error = "`m::Many` is used outside its module `m`",
-    should_error = "use absolute path: 'UiBase'",
-    should_error = "use absolute path: 'LEN'",
-    should_error = "use absolute path: 'UiWrap<'_>'",
+    should_error = "`UiBase` is a trait path, and a Repeater carries types only",
+    should_error = "`LEN` is a path in a value, and a Repeater carries types only",
+    should_error = "`UiWrap<'_>` cannot be leaked because of an elided lifetime, which a Repeater impl cannot name",
     should_error = "`m::InPrelude` is used outside its module `m`",
-    should_error = "use absolute path: 'Clone'",
+    should_error = "`Clone` is a trait path, and a Repeater carries types only",
     should_error = "`m::InWhere` is used outside its module `m`",
     should_error = "`m::Twice` is used outside its module `m`",
     should_spanned = "UiBase",
@@ -268,7 +265,7 @@ pub mod same_context_errors {
     ::announce,
     announce_test_derive = derive,
     should_error = "cannot find value `ONE` in this scope",
-    should_error = "use absolute path: 'ONE'",
+    should_error = "`ONE` is a path in a value, and a Repeater carries types only",
     should_error = "`m::Choice` is used outside its module `m`",
     should_spanned = "ONE",
     should_error = "aborting due to 2 previous errors"
