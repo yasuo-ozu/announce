@@ -23,7 +23,8 @@ use syn::{
     TypePath, TypeTraitObject,
 };
 use template_quote::quote;
-use type_leak::{Context, ContextId, EncodeError, EntryId, Projection, Referrer};
+use type_leak::repeater::{DigitProjectionError, Projection};
+use type_leak::{Context, ContextId, EntryId, Referrer};
 
 /// Type table of an entry announced with `#[announce(repeater = ..)]`, from
 /// [`Entry::type_leak`](crate::format::Entry::type_leak).
@@ -34,7 +35,7 @@ use type_leak::{Context, ContextId, EncodeError, EntryId, Projection, Referrer};
 ///
 /// type-leak writes the entry `ix` in a copy as a plain trait projection of the repeater module,
 /// `<HOST as $crate::__repeater::Repeater9<(ARGS), KEY>>::Type`
-/// ([`type_leak::DigitProjection`], [`type_leak::Projection::type_of`]). It resolves from any
+/// ([`type_leak::repeater::DigitProjection`], [`type_leak::repeater::Projection::type_of`]). It resolves from any
 /// crate. The definer writes that type of each entry into the META, with `Self` for the host
 /// ([`types`](Self::types)), and the [`projection`](Self::projection) of the table writes it in a
 /// copy with the `Self` of the copy. The bodies of provided trait methods are not analysed, so
@@ -232,7 +233,7 @@ impl TypeLeak {
 /// as the host is the only place where `Self` stands in that type (and in `&'a Self`).
 ///
 /// A trait object `self_ty` is written in parentheses. One with no lifetime bound (`dyn Tr`) is
-/// an [`EncodeError::UnboundedTraitObject`] where `Self` is the referent of a reference
+/// an [`DigitProjectionError::UnboundedTraitObject`] where `Self` is the referent of a reference
 /// (`&'a Self`), as in type-leak: the reference would give the object its own lifetime.
 ///
 /// The table only names the types: [`impl_of`](Projection::impl_of) panics, as the definer writes
@@ -243,7 +244,7 @@ pub struct TableProjection<'a> {
 }
 
 impl Projection for TableProjection<'_> {
-    type Error = EncodeError;
+    type Error = DigitProjectionError;
 
     /// The type of `entry` with `self_ty` written for each `Self`.
     ///
@@ -256,7 +257,7 @@ impl Projection for TableProjection<'_> {
         self_ty: &Type,
         _context: &Context,
         entry: EntryId,
-    ) -> std::result::Result<Type, EncodeError> {
+    ) -> std::result::Result<Type, DigitProjectionError> {
         let (_, written) = (self.types.iter().find(|(id, _)| *id == entry)).unwrap_or_else(|| {
             panic!(
                 "the `types` of a `TypeLeak` lack the entry {} of its `referrer`",
@@ -278,7 +279,9 @@ impl Projection for TableProjection<'_> {
         let mut written = written.clone();
         write.visit_type_mut(&mut written);
         if write.error {
-            return Err(EncodeError::UnboundedTraitObject(Box::new(self_ty.clone())));
+            return Err(DigitProjectionError::UnboundedTraitObject(Box::new(
+                self_ty.clone(),
+            )));
         }
         Ok(written)
     }
@@ -949,7 +952,7 @@ mod tests {
         assert_eq!(written[1], texts(&bounded)[1]);
         let (entry, _, context) = tl.referrer.iter().next().unwrap();
         match tl.projection().type_of(&unbounded, context, entry) {
-            Err(EncodeError::UnboundedTraitObject(ty)) => assert_eq!(s(*ty), "dynTr"),
+            Err(DigitProjectionError::UnboundedTraitObject(ty)) => assert_eq!(s(*ty), "dynTr"),
             other => panic!("{:?}", other),
         }
         let hosted = table_of(&syn::parse_quote! { trait Tr { fn f(&self) -> Rel<Self>; } });

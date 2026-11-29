@@ -714,7 +714,7 @@ pub mod derive {
     /// spaces, sorted by text, so the order of the table does not matter).
     #[proc_macro]
     pub fn leak_types(input: TokenStream) -> TokenStream {
-        use announce::type_leak::Projection;
+        use announce::type_leak::repeater::Projection;
         announce::format::callback(input.into(), |input| {
             let name: syn::Ident = input.rest_as()?;
             let squash = |t: TokenStream2| t.to_string().split_whitespace().collect::<String>();

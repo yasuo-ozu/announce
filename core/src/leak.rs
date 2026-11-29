@@ -30,10 +30,10 @@
 //! [`Outcome::assertions`].
 //!
 //! The repeater is the module that `define_repeater!` defines in the definer's crate
-//! ([`type_leak::DigitRepeater`], with [`REPEATER_TRAITS`] traits). Each entry of the `Referrer`
+//! ([`type_leak::repeater::DigitRepeater`], with [`REPEATER_TRAITS`] traits). Each entry of the `Referrer`
 //! gets an impl of one of its traits, written by type-leak ([`Referrer::repeater_impls`], for the
 //! `Self` of [`type_leak::SelfRequirement`]), with the `KEY` and the arguments of its
-//! [`type_leak::DigitProjection`]: announce gives it the `id` of the table. The same projection
+//! [`type_leak::repeater::DigitProjection`]: announce gives it the `id` of the table. The same projection
 //! writes the type of each entry into the META. The payload stays the original item. The META of
 //! the entry is
 //!
@@ -52,10 +52,8 @@ use proc_macro2::TokenStream;
 use syn::visit_mut::VisitMut;
 use syn::{Item, Path, Result, Type};
 use template_quote::ToTokens;
-use type_leak::{
-    Allow, Assumption, ContextId, DigitProjection, DigitRepeater, Referrer, Repeater, Rules,
-    SelfRequirement,
-};
+use type_leak::repeater::{DigitProjection, DigitRepeater, Repeater};
+use type_leak::{Allow, Assumption, ContextId, Referrer, Rules, SelfRequirement};
 
 /// The number of traits of the repeater module that `define_repeater!` writes: the impl of an
 /// entry is in the trait `Repeater{KEY % 17}`.

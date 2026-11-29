@@ -38,7 +38,7 @@ use crate::format::OwnedAttrs;
 use crate::leak::REPEATER_TRAITS;
 use proc_macro2::{TokenStream, TokenTree};
 use template_quote::{quote, ToTokens};
-use type_leak::{DigitRepeater, Repeater};
+use type_leak::repeater::{DigitRepeater, Repeater};
 
 use options::Parsed;
 pub use options::{Check, Layout, Options};
@@ -216,7 +216,7 @@ pub fn run_announce(args: TokenStream, item: TokenStream) -> TokenStream {
 }
 
 /// Does what `define_repeater!($path)` does: the definition of the repeater module, as type-leak
-/// writes it ([`type_leak::Repeater::define`] of a [`type_leak::DigitRepeater`] with 17 traits).
+/// writes it ([`type_leak::repeater::Repeater::define`] of a [`type_leak::repeater::DigitRepeater`] with 17 traits).
 ///
 /// ```
 /// let out = announce_core::define_repeater("crate::__repeater".parse().unwrap());
@@ -237,7 +237,7 @@ pub fn run_announce(args: TokenStream, item: TokenStream) -> TokenStream {
 ///
 /// The module is always `pub` and `#[doc(hidden)]`, so `missing_docs` does not ask for docs of its
 /// traits. Its traits and the check, and what they need from the crate that
-/// expands it, are in the docs of [`type_leak::Repeater::define`]. It also has a few hidden items
+/// expands it, are in the docs of [`type_leak::repeater::Repeater::define`]. It also has a few hidden items
 /// for the check of `Entry::same_context_check` (`format::Entry`): a probe, the type of a module,
 /// the hash of a module path and `module_path!`. An error in the input comes back as a
 /// `compile_error!` invocation; see [`try_define_repeater`] for a [`syn::Error`].
@@ -262,7 +262,11 @@ pub fn try_define_repeater(input: TokenStream) -> syn::Result<TokenStream> {
     })
     .parse2(input)?;
     let mut definition = DigitRepeater::try_new(path, REPEATER_TRAITS)?.define()?;
-    if let Some((_, items)) = &mut definition.content {
+    if let syn::Item::Mod(syn::ItemMod {
+        content: Some((_, items)),
+        ..
+    }) = &mut definition
+    {
         items.extend(module_probe_items());
     }
     Ok(quote! { #definition })

@@ -432,11 +432,11 @@
 /// [`Referrer::finish`]: type_leak::Referrer::finish
 /// [`Reason::ConstWithoutSlot`]: type_leak::Reason::ConstWithoutSlot
 /// [`Referrer::repeater_impls`]: type_leak::Referrer::repeater_impls
-/// [`Projection::type_of`]: type_leak::Projection::type_of
+/// [`Projection::type_of`]: type_leak::repeater::Projection::type_of
 /// [`SelfRequirement`]: type_leak::SelfRequirement
-/// [`DigitProjection`]: type_leak::DigitProjection
-/// [`DigitRepeater`]: type_leak::DigitRepeater
-/// [`Repeater::define`]: type_leak::Repeater::define
+/// [`DigitProjection`]: type_leak::repeater::DigitProjection
+/// [`DigitRepeater`]: type_leak::repeater::DigitRepeater
+/// [`Repeater::define`]: type_leak::repeater::Repeater::define
 pub use announce_macros::announce;
 
 /// Defines the repeater module that `#[announce(repeater = ..)]` needs.
@@ -477,8 +477,8 @@ pub use announce_macros::announce;
 ///
 /// See [Type context](macro@crate::announce#type-context) for what a `repeater` does.
 ///
-/// [`Repeater::define()`]: crate::type_leak::Repeater::define
-/// [`DigitRepeater`]: crate::type_leak::DigitRepeater
+/// [`Repeater::define()`]: crate::type_leak::repeater::Repeater::define
+/// [`DigitRepeater`]: crate::type_leak::repeater::DigitRepeater
 /// [`announce::format::TypeLeak`]: crate::format::TypeLeak
 pub use announce_macros::define_repeater;
 
