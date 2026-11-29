@@ -35,13 +35,11 @@ pub fn write(records: &[Record], rustc_version: &str, glob_since: u32) -> String
     let mut s = String::new();
     s.push_str("# The std traits that announce-std mocks, with their signatures.\n");
     s.push_str(&format!(
-        "# Read from the rust-src of {} by tools/gen-std.\n",
+        "# Read from the rust-src of {} by std/gen.\n",
         rustc_version
     ));
     s.push_str("# Do not edit by hand: run\n");
-    s.push_str(
-        "#   cargo run --manifest-path tools/gen-std/Cargo.toml --target-dir target/gen-std\n",
-    );
+    s.push_str("#   cargo run --manifest-path std/gen/Cargo.toml --target-dir target/gen-std\n");
     s.push_str("# std/build.rs keeps the records and items that the compiling rustc has,\n");
     s.push_str("# and writes the mocks. The format is described in std/build.rs.\n\n");
     s.push_str(&format!("glob-since 1.{}\n", glob_since));

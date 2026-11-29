@@ -608,7 +608,7 @@ pub const DOC_NOTES: &[(&str, &str)] = &[(
 /// source). The longest matching prefix (at a `::` boundary) is replaced, until none
 /// matches; the paths are `::crate::a::b` after the crate root mapping (`alloc` is
 /// `::std`). That a path is public is not checked here: announce-std's tests and
-/// `tools/gen-std`'s users find the ones that are missing.
+/// `std/gen`'s users find the ones that are missing.
 pub const PUBLIC_PATHS: &[(&str, &str)] = &[
     // `Extend::extend<T: IntoIterator<..>>`
     ("::core::iter::traits::collect", "::core::iter"),

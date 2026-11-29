@@ -36,11 +36,11 @@
 //!
 //! **How the mocks are made.** `std-traits.txt` holds the signatures of the mocked
 //! traits, each with the Rust version since which it is stable. The dev tool
-//! `tools/gen-std` writes it from std's own source (the `rust-src` component of a
+//! `std/gen` writes it from std's own source (the `rust-src` component of a
 //! toolchain):
 //!
 //! ```text
-//! cargo run --manifest-path tools/gen-std/Cargo.toml --target-dir target/gen-std
+//! cargo run --manifest-path std/gen/Cargo.toml --target-dir target/gen-std
 //! ```
 //!
 //! With `-- --check` it tells whether the file is up to date. Which traits and methods

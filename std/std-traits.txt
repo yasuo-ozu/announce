@@ -1,7 +1,7 @@
 # The std traits that announce-std mocks, with their signatures.
-# Read from the rust-src of rustc 1.99.1 (58cf8f9c3 2026-10-13) by tools/gen-std.
+# Read from the rust-src of rustc 1.99.1 (58cf8f9c3 2026-10-13) by std/gen.
 # Do not edit by hand: run
-#   cargo run --manifest-path tools/gen-std/Cargo.toml --target-dir target/gen-std
+#   cargo run --manifest-path std/gen/Cargo.toml --target-dir target/gen-std
 # std/build.rs keeps the records and items that the compiling rustc has,
 # and writes the mocks. The format is described in std/build.rs.
 

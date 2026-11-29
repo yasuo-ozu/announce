@@ -3,9 +3,9 @@
 //!
 //! ```text
 //! # write the file
-//! cargo run --manifest-path tools/gen-std/Cargo.toml --target-dir target/gen-std
+//! cargo run --manifest-path std/gen/Cargo.toml --target-dir target/gen-std
 //! # compare, exit 1 on a difference
-//! cargo run --manifest-path tools/gen-std/Cargo.toml --target-dir target/gen-std -- --check
+//! cargo run --manifest-path std/gen/Cargo.toml --target-dir target/gen-std -- --check
 //! ```
 //!
 //! Options: `--sysroot DIR` (default: `rustc +stable --print sysroot`), `--out FILE`
@@ -56,7 +56,7 @@ struct Args {
     check: bool,
 }
 
-/// The repository: `tools/gen-std/../..`.
+/// The repository: `std/gen/../..`.
 fn repo_root() -> PathBuf {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     manifest
