@@ -2,12 +2,10 @@
 //! gives the names as `Ident`s (`Input::answer`, `Entry::owned_attrs`).
 
 use crate::format::Meta;
-use crate::tokens::path_mut;
 use proc_macro2::{Ident, Span, TokenStream};
 use syn::ext::IdentExt;
 use syn::punctuated::Punctuated;
 use syn::visit::Visit;
-use syn::visit_mut::VisitMut;
 use syn::{Attribute, Item, Result, Token};
 use template_quote::{quote, ToTokens};
 
@@ -235,7 +233,7 @@ impl OwnedAttrs {
         if self.is_empty() {
             return Ok(false);
         }
-        remove_attributes(item, |a| self.owns(a))
+        crate::generate::strip_owned(item, self)
     }
 
     /// An error at the first name that rustc, a standard tool or announce uses.
@@ -273,74 +271,6 @@ impl ToTokens for OwnedAttrs {
         let names = &self.names;
         tokens.extend(quote! { #name(#(#names),*) });
     }
-}
-
-const MARK: &str = "__announce_removed_attribute";
-
-/// Removes every attribute of `item` for which `remove` returns true, at any depth
-/// that syn parses (not inside macro invocations). Returns whether any was removed.
-///
-/// `syn`'s `VisitMut` cannot take an attribute out of its list. So this renames
-/// each removed attribute to a mark, drops the marks from the printed tokens, and
-/// parses the item again.
-pub(crate) fn remove_attributes(
-    item: &mut Item,
-    remove: impl FnMut(&Attribute) -> bool,
-) -> Result<bool> {
-    struct V<F>(F, bool);
-    impl<F: FnMut(&Attribute) -> bool> VisitMut for V<F> {
-        fn visit_attribute_mut(&mut self, a: &mut Attribute) {
-            if (self.0)(a) {
-                *path_mut(a) = Ident::new(MARK, Span::call_site()).into();
-                self.1 = true;
-            }
-            syn::visit_mut::visit_attribute_mut(self, a);
-        }
-    }
-    let mut v = V(remove, false);
-    v.visit_item_mut(item);
-    if !v.1 {
-        return Ok(false);
-    }
-    *item = syn::parse2(drop_marked_attributes(item.to_token_stream()))?;
-    Ok(true)
-}
-
-fn drop_marked_attributes(ts: TokenStream) -> TokenStream {
-    use proc_macro2::{Delimiter, Group, TokenTree};
-    let tts: Vec<TokenTree> = ts.into_iter().collect();
-    let mut out = Vec::with_capacity(tts.len());
-    let mut i = 0;
-    while i < tts.len() {
-        match &tts[i] {
-            TokenTree::Punct(p) if p.as_char() == '#' => {
-                let mut j = i + 1;
-                if matches!(tts.get(j), Some(TokenTree::Punct(b)) if b.as_char() == '!') {
-                    j += 1;
-                }
-                if let Some(TokenTree::Group(g)) = tts.get(j) {
-                    let marked = g.delimiter() == Delimiter::Bracket
-                        && matches!(
-                            g.stream().into_iter().next(),
-                            Some(TokenTree::Ident(id)) if id == MARK
-                        );
-                    if marked {
-                        i = j + 1;
-                        continue;
-                    }
-                }
-                out.push(tts[i].clone());
-            }
-            TokenTree::Group(g) => {
-                let mut ng = Group::new(g.delimiter(), drop_marked_attributes(g.stream()));
-                ng.set_span(g.span());
-                out.push(TokenTree::Group(ng));
-            }
-            t => out.push(t.clone()),
-        }
-        i += 1;
-    }
-    out.into_iter().collect()
 }
 
 pub(crate) fn owned_from_meta(meta: &Meta) -> Option<OwnedAttrs> {
@@ -478,23 +408,6 @@ mod tests {
         );
         assert!(!owned.strip(&mut it).unwrap());
         assert!(!OwnedAttrs::new().strip(&mut it).unwrap());
-    }
-
-    #[test]
-    fn remove_attributes_removes_what_the_closure_picks_and_says_so() {
-        let mut item: syn::Item = syn::parse_quote! { #[a] struct S { #[b] x: u8 } };
-        assert!(remove_attributes(&mut item, |a| a.path().is_ident("b")).unwrap());
-        assert_eq!(s(&item), "#[a]structS{x:u8}");
-        assert!(!remove_attributes(&mut item, |a| a.path().is_ident("b")).unwrap());
-        assert_eq!(s(&item), "#[a]structS{x:u8}");
-        let mut seen = 0;
-        assert!(remove_attributes(&mut item, |a| {
-            seen += 1;
-            a.path().is_ident("a")
-        })
-        .unwrap());
-        assert_eq!(seen, 1);
-        assert_eq!(s(&item), "structS{x:u8}");
     }
 
     #[test]

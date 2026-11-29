@@ -72,18 +72,21 @@ fn is_doc_string(a: &syn::Attribute) -> bool {
 ///   path gets the segment [`CUT_OWN`] in front).
 ///
 /// `syn`'s `VisitMut` can change an attribute but not take it out of its list, so an attribute
-/// is renamed here and dropped from the printed tokens later (see `remove_attributes` in
-/// `format/owned.rs`, which does the same and then parses the item again; this does not).
+/// is renamed here and dropped from the printed tokens later ([`run`]). [`strip_owned`] does
+/// that and parses the item again.
 ///
 /// It also makes the parentheses that a group without delimiters stands for (what a `$t:ty` or
 /// `$e:expr` of a `macro_rules!` is), where they matter and rustc does not lint them, in the tree
 /// and so in the tokens it prints: see [`paren_type`] and [`paren_operands`], which
 /// [`parenthesized`] uses as well.
 struct Marker<'a> {
-    keep_docs: bool,
-    /// The names that the checks own. `None` is a visit that marks no attribute and visits none
-    /// (`#[doc = $e]` takes no parentheses): it only makes the parentheses ([`parenthesized`]).
-    owned: Option<&'a OwnedAttrs>,
+    /// The attributes it renames: `CFG`, `DOC` and `OWN`, or none (`#[doc = $e]` takes no
+    /// parentheses: [`parenthesized`] only makes the parentheses).
+    marks: u8,
+    /// The names that the checks own: the attributes of the mark `OWN`.
+    owned: &'a OwnedAttrs,
+    /// Make the parentheses that a group without delimiters stands for.
+    paren: bool,
     /// The tree has a mark: some attribute is one that a copy of the item loses.
     found: bool,
     /// A group without delimiters was made a parenthesized type or expression.
@@ -218,8 +221,9 @@ pub(crate) fn parenthesized(tokens: &TokenStream) -> Option<TokenStream> {
     }
     let mut item: Item = syn::parse2(tokens.clone()).ok()?;
     let mut marker = Marker {
-        keep_docs: false,
-        owned: None,
+        marks: 0,
+        owned: &OwnedAttrs::new(),
+        paren: true,
         found: false,
         grouped: false,
     };
@@ -237,24 +241,20 @@ impl Marker<'_> {
 impl VisitMut for Marker<'_> {
     fn visit_type_mut(&mut self, ty: &mut syn::Type) {
         syn::visit_mut::visit_type_mut(self, ty);
-        self.grouped |= paren_type(ty);
+        self.grouped |= self.paren && paren_type(ty);
     }
 
     fn visit_expr_mut(&mut self, e: &mut syn::Expr) {
         syn::visit_mut::visit_expr_mut(self, e);
-        self.grouped |= paren_operands(e);
+        self.grouped |= self.paren && paren_operands(e);
     }
 
     fn visit_attribute_mut(&mut self, a: &mut syn::Attribute) {
-        let owned = match self.owned {
-            Some(owned) => owned,
-            None => return,
-        };
-        if a.path().is_ident("cfg") {
+        if self.marks & CFG != 0 && a.path().is_ident("cfg") {
             *path_mut(a) = Ident::new(CUT_CFG, Span::call_site()).into();
-        } else if !self.keep_docs && is_doc_string(a) {
+        } else if self.marks & DOC != 0 && is_doc_string(a) {
             Self::prefix(a, CUT_DOC);
-        } else if owned.owns(a) {
+        } else if self.marks & OWN != 0 && self.owned.owns(a) {
             Self::prefix(a, CUT_OWN);
         } else {
             return;
@@ -283,8 +283,13 @@ pub(crate) fn prepare(
     owned: &OwnedAttrs,
 ) -> Prepared {
     let mut marker = Marker {
-        keep_docs: opts.docs,
-        owned: Some(owned),
+        marks: if opts.docs {
+            CFG | OWN
+        } else {
+            CFG | DOC | OWN
+        },
+        owned,
+        paren: true,
         found: false,
         grouped: false,
     };
@@ -300,6 +305,28 @@ pub(crate) fn prepare(
         printed,
         found,
     }
+}
+
+/// Removes the attributes of `owned` from `item`, at any depth that syn parses (see [`Marker`]),
+/// and parses the item again. Whether there were any.
+///
+/// Only those attributes are marked and dropped: `item` is a received one, not a payload, so `$`
+/// and `crate` stay as they are, and a group without delimiters stays one.
+pub(crate) fn strip_owned(item: &mut Item, owned: &OwnedAttrs) -> Result<bool> {
+    let mut marker = Marker {
+        marks: OWN,
+        owned,
+        paren: false,
+        found: false,
+        grouped: false,
+    };
+    marker.visit_item_mut(item);
+    if !marker.found {
+        return Ok(false);
+    }
+    let (tokens, _) = apply(&item.to_token_stream(), &Pass::attributes(OWN, true));
+    *item = syn::parse2(tokens)?;
+    Ok(true)
 }
 
 /// What one pass over a token stream does (see [`run`]).
@@ -903,6 +930,78 @@ mod tests {
             out
         );
         assert!(out.contains("#[cfg_attr(a,derive(Clone))]"), "{}", out);
+    }
+
+    #[test]
+    fn strip_owned_removes_what_is_owned_and_says_so() {
+        let owned = OwnedAttrs::from_strs(&["a"]);
+        let mut item: Item = syn::parse_quote! { #[a] #[b] struct S { #[a(1)] #[b] x: u8 } };
+        assert!(strip_owned(&mut item, &owned).unwrap());
+        assert_eq!(squash(&item), "#[b]structS{#[b]x:u8}");
+        assert!(!strip_owned(&mut item, &owned).unwrap());
+        assert_eq!(squash(&item), "#[b]structS{#[b]x:u8}");
+        // No names, nothing to remove.
+        assert!(!strip_owned(&mut item, &OwnedAttrs::new()).unwrap());
+    }
+
+    /// `@` is an owned attribute `#[t]` and `@@` an inner one `#![t]` in `template`.
+    fn strip_template(template: &str) -> (bool, String, String) {
+        let owned = OwnedAttrs::from_strs(&["t"]);
+        let spelled = |at: &str, inner: &str| template.replace("@@", inner).replace('@', at);
+        let mut item: Item = syn::parse_str(&spelled("#[t(1)]", "#![t]")).unwrap();
+        let said = strip_owned(&mut item, &owned).unwrap();
+        let without: Item = syn::parse_str(&spelled("", "")).unwrap();
+        (said, squash(&item), squash(&without))
+    }
+
+    #[test]
+    fn strip_owned_removes_the_attributes_at_every_depth_and_keeps_the_rest() {
+        for template in [
+            "@ pub struct S<@ T, @ const N: usize> { @ a: T, b: [u8; N] }",
+            "@ pub struct S(@ u8, @ pub u8);",
+            "@ pub union U { @ a: u8, b: u16 }",
+            "@ pub enum E { @ A, B(@ u8), @ C { @ x: u8 } }",
+            "@ pub type T = u8;",
+            "@ pub fn f(@ x: u8) -> u8 { @ let y = x; y }",
+            "@ pub trait Tr { @ type A; @ const C: u8; @ fn f(&self, @ x: u8) -> u8 { @ let y = x; y } }",
+            "@ impl Tr for S { @ type A = u8; @ const C: u8 = 0; @ fn f(&self) {} }",
+            "@ mod m { @@ @ pub struct S { @ a: u8 } @ fn f() {} mod n { @@ @ struct Z; } }",
+        ] {
+            let (said, got, want) = strip_template(template);
+            assert!(said, "{}", template);
+            assert_eq!(got, want, "{}", template);
+            assert!(!got.contains("#[t"), "{}", got);
+        }
+        // Other attributes stay, wherever they are, in order.
+        let (said, got, want) = strip_template(
+            "#[x] @ #[derive(Clone)] pub struct S { #[serde(rename = \"y\")] @ #[cfg(a)] a: u8 }",
+        );
+        assert!(said);
+        assert_eq!(got, want);
+        assert!(got.contains("#[x]#[derive(Clone)]") && got.contains("#[serde(rename=\"y\")]"));
+    }
+
+    #[test]
+    fn strip_owned_does_not_make_a_payload_nor_parentheses() {
+        // `$` and `crate` stay as written, also inside a macro body.
+        let (said, got, want) = strip_template(
+            "mod m { macro_rules! k { ($x:expr) => { crate::f($x) } } @ pub struct S(crate::T, pub(crate) u8); \
+             pub fn g() -> crate::T { crate::h() } }",
+        );
+        assert!(said);
+        assert_eq!(got, want);
+        assert!(
+            got.contains("crate::f($x)") && !got.contains("__dollar") && !got.contains("$crate")
+        );
+        // A group without delimiters (a fragment of a `macro_rules!`) stays one, as a trait
+        // object in it does not get the parentheses that the copies have.
+        let tokens = fragments("#[t] pub type N = &'static G0;", &["dyn A + B"]);
+        let mut item: Item = syn::parse2(tokens).unwrap();
+        assert!(strip_owned(&mut item, &OwnedAttrs::from_strs(&["t"])).unwrap());
+        assert_eq!(
+            marked(&item.to_token_stream()),
+            "pubtypeN=&'static«dynA+B»;"
+        );
     }
 
     /// The tokens without spaces, with a group without delimiters between `«` and `»`.

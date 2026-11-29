@@ -303,15 +303,9 @@
 /// with errors in it or without. Without a `repeater` it has none. A callback reads it with
 /// `announce::format::Entry::type_leak`. Its format is in [`announce::format::TypeLeak`].
 /// `Entry::item_resolved` is the item as a callback emits it: without the owned attributes, and
-/// with each relative type rewritten to a plain trait projection of the repeater,
-/// `<HOST as $crate::__repeater::Repeater9<(ARGS,), KEY>>::Type`, which type-leak writes
-/// ([`DigitProjection`]). The definer writes that type of each entry into the `types` of
-/// `type_leak(..)`, with `Self` for the host, and the copy writes its own `Self` there
-/// ([`announce::format::TableProjection`]). The copy has no macro in a type: a built-in derive on
-/// a generic copy works, a crate that copies its own items needs no `allow` for it, and a `syn`
-/// visitor sees the generics of the item in the types. The docs of [`Projection::type_of`] say
-/// what `HOST` is, and those of [`SelfRequirement`] say when a callback writes the definer's type
-/// for `Self`. A callback that rewrites the copy reads the notes of `Entry::item_resolved`.
+/// with each relative type rewritten to a plain trait projection of the repeater, which
+/// [`announce::format::TypeLeak`] describes (what it is, and what it means for a callback that
+/// rewrites the copy).
 ///
 /// The impl is `pub`, so each relative type that the item names must be `pub` too. A private or
 /// `pub(crate)` `Local` is rustc's error E0446 (private type in public interface), at the type in
@@ -328,10 +322,9 @@
 /// write instead. With a `repeater`, `#[announce]` does not report them. They are in the
 /// `referrer` of the `type_leak(..)` element, and the callback decides.
 /// `Entry::item_resolved` visits the item, and then reports the errors that the copy writes, all
-/// of them, as errors in type-leak's own words. A callback can accept some first, with
-/// [`Referrer::assume`] on the `referrer` of the table, and end with [`Referrer::finish`] after
-/// its visit. It must know that the part compiles as written where it copies it. The element is
-/// there with no errors in it if there is nothing to report.
+/// of them, as errors in type-leak's own words. A callback can [accept some of them
+/// first][accepting errors]. The element is there with no errors in it if there is nothing to
+/// report.
 ///
 /// Without a `repeater` nothing is carried, and callbacks copy the item as written. So
 /// `#[announce]` reports at the definition the errors that `Entry::item_resolved` would, with the
@@ -416,7 +409,7 @@
 /// [wire format]: mod@format
 /// [`announce::check`]: check
 /// [`announce::format::TypeLeak`]: format::TypeLeak
-/// [`announce::format::TableProjection`]: format::TableProjection
+/// [accepting errors]: format::TypeLeak#accepting-errors
 /// [`announce::format`]: mod@format
 /// [`announce::machinery`]: machinery
 /// [`Rules`]: type_leak::Rules
@@ -428,13 +421,8 @@
 /// [`NoLifetimes`]: type_leak::Assumption::NoLifetimes
 /// [`Leaker`]: type_leak::Leaker
 /// [`Reason`]: type_leak::Reason
-/// [`Referrer::assume`]: type_leak::Referrer::assume
-/// [`Referrer::finish`]: type_leak::Referrer::finish
 /// [`Reason::ConstWithoutSlot`]: type_leak::Reason::ConstWithoutSlot
 /// [`Referrer::repeater_impls`]: type_leak::Referrer::repeater_impls
-/// [`Projection::type_of`]: type_leak::repeater::Projection::type_of
-/// [`SelfRequirement`]: type_leak::SelfRequirement
-/// [`DigitProjection`]: type_leak::repeater::DigitProjection
 /// [`DigitRepeater`]: type_leak::repeater::DigitRepeater
 /// [`Repeater::define`]: type_leak::repeater::Repeater::define
 pub use announce_macros::announce;

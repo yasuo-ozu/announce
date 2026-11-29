@@ -264,12 +264,14 @@ fn versions_in(args: &TokenStream) -> Vec<String> {
         .collect()
 }
 
-/// The arguments of the runner, but the version.
+/// The arguments of the runner, but the version. They are also what the capture dummy carries
+/// (`#[__announce(RANDOM; ARGS)]`, see [`crate::capture::capture_output`]).
 #[derive(Clone)]
 pub(crate) struct RunnerArgs {
     /// The attribute names that the checks own: the answer of the query.
     pub(crate) owned: OwnedAttrs,
     pub(crate) opts: Options,
+    /// The kind of sentinel that the announcement emitted next to the item, if it did.
     pub(crate) sentinel: Option<Sentinel>,
 }
 
@@ -875,13 +877,7 @@ pub(crate) fn run(args: TokenStream, item: TokenStream) -> TokenStream {
     let random = crate::tokens::random_u64();
     // As a stream (`Extend<TokenStream>`), not token by token: the item keeps the groups of its
     // fragments only if it is not iterated.
-    errors.extend([crate::capture::capture_output(
-        &mine.opts,
-        item,
-        random,
-        &mine.owned,
-        mine.sentinel,
-    )]);
+    errors.extend([crate::capture::capture_output(&mine, item, random)]);
     errors
 }
 
@@ -1274,7 +1270,7 @@ mod tests {
             out
         );
         assert!(
-            out.contains("[my_lib];announce=::l::announce,a::check)]"),
+            out.contains("__announce_owned(my_lib),announce=::l::announce,a::check)]"),
             "{}",
             out
         );

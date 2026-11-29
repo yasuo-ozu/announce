@@ -36,13 +36,25 @@ use type_leak::{Context, ContextId, EntryId, Referrer};
 /// ([`Referrer`]).
 ///
 /// type-leak writes the entry `ix` in a copy as a plain trait projection of the repeater module,
-/// `<HOST as $crate::__repeater::Repeater9<(ARGS), KEY>>::Type`
-/// ([`type_leak::repeater::DigitProjection`], [`type_leak::repeater::Projection::type_of`]). It resolves from any
-/// crate. The definer writes that type of each entry into the META, with `Self` for the host
-/// ([`types`](Self::types)), and the [`projection`](Self::projection) of the table writes it in a
-/// copy with the `Self` of the copy. The bodies of provided trait methods are not analysed, so
-/// nothing carries what they name (see "What is not checked" in the docs of
-/// `announce::announce`).
+/// `<HOST as $crate::__repeater::Repeater9<(ARGS,), KEY>>::Type`
+/// ([`type_leak::repeater::DigitProjection`]; the docs of
+/// [`type_leak::repeater::Projection::type_of`] say what `HOST` is). It resolves from any crate.
+/// The definer writes that type of each entry into the META, with `Self` for `HOST` where the
+/// entry needs the host and `()` where it does not ([`types`](Self::types)), and the
+/// [`projection`](Self::projection) of the table writes it in a copy with the `Self` of the copy
+/// ([`TableProjection`]). The docs of [`type_leak::SelfRequirement`] say when a callback writes
+/// the definer's type for `Self` (type-leak's `Visitor::with_self` on the table).
+///
+/// This matters to a callback that rewrites the copy (`Entry::item_resolved` makes one):
+///
+/// - The item's own generics are in the types of the copy (`<() as Repeater9<(T,), KEY>>::Type`),
+///   where a `syn` visitor looks.
+/// - rustc takes a built-in derive (`Debug`, `PartialEq`, ..) on a generic copy: a type has no
+///   macro in it.
+/// - A crate that copies its own items needs no lint allow: the copy calls no macro.
+///
+/// The bodies of provided trait methods are not analysed, so nothing carries what they name (see
+/// "What is not checked" in the docs of `announce::announce`).
 ///
 /// The META element is
 ///
@@ -63,10 +75,15 @@ use type_leak::{Context, ContextId, EntryId, Referrer};
 /// A definition without a `repeater` has no such element. Other keys are ignored when reading
 /// with `syn::parse2::<TypeLeak>(meta)`.
 ///
-/// A callback calls `Entry::item_resolved`. To decide on the errors first, it uses type-leak's
-/// API on the field: [`assume`](Referrer::assume) with a rule, then the `visitor` (or
-/// `complete_args` for a use site) on the item, and [`finish`](Referrer::finish) last. Dropping a
-/// referrer that a visit has used, without `finish`, panics if the copy writes an error:
+/// # Accepting errors
+///
+/// `Entry::item_resolved` visits a copy of the item and ends with `finish()?`, so it reports every
+/// error that the copy writes. To accept some of them, a callback uses type-leak's API on the
+/// [`referrer`](Self::referrer) of the table: [`assume`](Referrer::assume) a rule for each, then
+/// the `visitor` (or `complete_args` for a use site) on the item, and
+/// [`finish`](Referrer::finish) last. It must know that an accepted part compiles as written
+/// where it copies it. Dropping a referrer that a visit has used, without `finish`, panics if the
+/// copy writes an error:
 ///
 /// ```
 /// # mod announce { pub use announce_core::*; pub use ::type_leak; }
@@ -105,11 +122,8 @@ pub struct TypeLeak {
     /// checks that the referrer has it.
     pub context: ContextId,
     /// The analysis of the item at the definition: the entries and the errors of type-leak that
-    /// remain. Entry `ix` is the entry number of the repeater's `KEY`.
-    ///
-    /// Use type-leak's API on it: `assume(..)` for the errors that you accept, then the visit,
-    /// then `finish()`. `Entry::item_resolved` does the visit and `finish()?`, and reports the
-    /// errors that the copy writes.
+    /// remain. Entry `ix` is the entry number of the repeater's `KEY`. To accept some of the
+    /// errors, see [accepting errors](TypeLeak#accepting-errors).
     pub referrer: Referrer,
     /// The type of each entry of the [`referrer`](Self::referrer), as the definer's repeater
     /// writes it with `Self` for the host (`<Self as $crate::__repeater::Repeater9<(), KEY>>::Type`,

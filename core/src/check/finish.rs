@@ -15,6 +15,7 @@
 
 use crate::format::{Cont, Input, OwnedAttrs, META_NAME};
 use crate::options::Options;
+use crate::runner::RunnerArgs;
 use proc_macro2::{Ident, Span, TokenStream};
 use syn::parse::{ParseStream, Parser};
 use syn::Result;
@@ -180,12 +181,12 @@ pub fn try_finish(input: TokenStream) -> Result<TokenStream> {
     t.step("scan");
     // The query is answered, so what the checks own is known: this is where the
     // announcement is made (see `announce_now`).
-    Ok(crate::announce_now(
-        &opts,
-        entry.item.clone(),
-        &owned,
-        &head,
-    ))
+    let args = RunnerArgs {
+        owned,
+        opts,
+        sentinel: None,
+    };
+    Ok(crate::announce_now(&args, entry.item.clone(), &head))
 }
 
 #[cfg(test)]
@@ -223,7 +224,9 @@ mod tests {
             out
         );
         assert!(
-            out.contains("#[__announce(7u64;announce=::l::announce,a::check)]"),
+            out.contains(
+                "#[__announce(7u64;__announce_format_version=\"2\",announce=::l::announce,a::check)]"
+            ),
             "{}",
             out
         );
@@ -260,7 +263,9 @@ mod tests {
             out
         );
         assert!(
-            out.contains("#[__announce(7u64;[my_lib,other];announce=::l::announce,a::check)]"),
+            out.contains(
+                "#[__announce(7u64;__announce_format_version=\"2\",__announce_owned(my_lib,other),announce=::l::announce,a::check)]"
+            ),
             "{}",
             out
         );
@@ -404,7 +409,9 @@ mod tests {
         );
         let out = norm(&finish(syn::parse2::<syn::Macro>(last).unwrap().tokens));
         assert!(
-            out.contains("[my_lib,other];announce=::l::announce,a::check,b::check)]"),
+            out.contains(
+                "__announce_owned(my_lib,other),announce=::l::announce,a::check,b::check)]"
+            ),
             "{}",
             out
         );

@@ -38,23 +38,6 @@ impl Sentinel {
         }
     }
 
-    /// The word that tells the `Capture` derive, in its `#[__announce(..)]`, which stand-in to
-    /// emit if it fails.
-    pub(crate) fn capture_word(self) -> &'static str {
-        match self {
-            Sentinel::Impl => "sentinel_impl",
-            Sentinel::Macro => "sentinel_macro",
-        }
-    }
-
-    pub(crate) fn from_capture_word(word: &str) -> Option<Sentinel> {
-        match word {
-            "sentinel_impl" => Some(Sentinel::Impl),
-            "sentinel_macro" => Some(Sentinel::Macro),
-            _ => None,
-        }
-    }
-
     pub(crate) fn from_word(word: &str) -> Option<Sentinel> {
         match word {
             "impl" => Some(Sentinel::Impl),

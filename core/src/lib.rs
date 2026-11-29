@@ -36,6 +36,7 @@ pub mod transform;
 
 use crate::format::OwnedAttrs;
 use crate::leak::REPEATER_TRAITS;
+use crate::runner::RunnerArgs;
 use proc_macro2::{TokenStream, TokenTree};
 use template_quote::quote;
 use type_leak::repeater::{DigitRepeater, Repeater};
@@ -163,7 +164,12 @@ fn announce_item(
     // runner merges the checks of both, so META lists it once all the same.
     opts.drop_checks(&runner::checks_run(&item));
     let out = if opts.checks.is_empty() {
-        announce_now(&opts, item, &OwnedAttrs::new(), &head)
+        let args = RunnerArgs {
+            owned: OwnedAttrs::new(),
+            opts,
+            sentinel: None,
+        };
+        announce_now(&args, item, &head)
     } else {
         // The checks forward the query's tokens, which loses the groups without delimiters that
         // `macro_rules!` fragments make, so the item starts the query with the parentheses they
@@ -175,19 +181,14 @@ fn announce_item(
     Ok(out)
 }
 
-/// The announcement, once the attribute names that its checks own are known (`owned`: empty
+/// The announcement, once the attribute names that its checks own are known (`args.owned`: empty
 /// without checks): the trampoline at once if nothing can expand after it, else the item with
-/// the runner (see `runner`).
-pub(crate) fn announce_now(
-    opts: &Options,
-    item: TokenStream,
-    owned: &OwnedAttrs,
-    head: &scan::Head,
-) -> TokenStream {
-    if !runner::can_expand_after(&item, owned) {
-        return capture::capture_output(opts, item, tokens::random_u64(), owned, None);
+/// the runner (see `runner`). `args` has no sentinel.
+pub(crate) fn announce_now(args: &RunnerArgs, item: TokenStream, head: &scan::Head) -> TokenStream {
+    if !runner::can_expand_after(&item, &args.owned) {
+        return capture::capture_output(args, item, tokens::random_u64());
     }
-    runner::announce(opts, head, item, owned)
+    runner::announce(&args.opts, head, item, &args.owned)
 }
 
 /// The body of the hidden attribute macro `#[<crate path>::__private::__announce_runner(args)]`,
@@ -517,7 +518,7 @@ mod tests {
         let captured = |opts: &str| {
             norm(
                 &capture(derive_input(
-                    &format!("7u64; announce = ::l::announce{}", opts),
+                    &format!("announce = ::l::announce{}", opts),
                     item,
                 ))
                 .unwrap(),

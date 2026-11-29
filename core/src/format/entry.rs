@@ -125,28 +125,13 @@ impl Entry {
     /// A callback that needs the owned attributes reads them first, with
     /// [`owned_attributes`](Self::owned_attributes).
     ///
-    /// Each such type is a plain trait projection of the repeater module, as type-leak writes it:
-    /// `<HOST as $crate::__repeater::Repeater9<(ARGS,), KEY>>::Type`. The definer wrote it into the
-    /// table, with `Self` for `HOST` where the entry needs the host and `()` where it does not
-    /// ([`types`](TypeLeak::types)); the copy has its own `Self` there
-    /// ([`TableProjection`](crate::format::TableProjection)). The docs of
-    /// [`SelfRequirement`](type_leak::SelfRequirement) say when a callback writes the definer's
-    /// type for `Self` (type-leak's `Visitor::with_self` on the table).
-    ///
-    /// This matters to a callback that rewrites the copy:
-    ///
-    /// - The item's own generics are in the types of the copy
-    ///   (`<() as Repeater9<(T,), KEY>>::Type`), where a `syn` visitor looks.
-    /// - rustc takes a built-in derive (`Debug`, `PartialEq`, ..) on a generic copy: a type has no
-    ///   macro in it.
-    /// - A crate that copies its own items needs no lint allow: the copy calls no macro.
+    /// Each of these types is a plain trait projection of the repeater module: the docs of
+    /// [`TypeLeak`] say how it is written, and what that means for a callback that rewrites the
+    /// copy.
     ///
     /// The errors are those that the copy writes: it visits a copy of the item, then ends with
-    /// type-leak's `Referrer::finish`.
-    ///
-    /// To use an item with errors anyway, read the table with [`type_leak`](Self::type_leak) and
-    /// use type-leak's API on its [`referrer`](TypeLeak::referrer): `assume` a rule, then
-    /// `Referrer::visitor` on the item, then `finish`. Or require the module of the definition,
+    /// type-leak's `Referrer::finish`. To use an item with errors anyway, [accept some of them
+    /// first](TypeLeak#accepting-errors). Or require the module of the definition,
     /// which makes the parts that stay as written right: [`TypeLeak::resolve`] and
     /// [`same_context_check`](Self::same_context_check).
     ///

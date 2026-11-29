@@ -1,107 +1,58 @@
 //! The capture dummy that an announcement emits next to the item, and the hidden
 //! `Capture` derive that reads it and emits the trampoline.
 
-use crate::format::OwnedAttrs;
-use crate::options::Options;
+use crate::runner::RunnerArgs;
 use crate::{generate, scan, sentinel, timing, tokens};
 use proc_macro2::{Ident, Span, TokenStream};
-use syn::parse::{Parse, ParseStream};
+use syn::parse::{ParseStream, Parser};
 use syn::{Error, Result, Token};
-use template_quote::{quote, ToTokens};
+use template_quote::quote;
 
 /// What an announcement expands to once the attribute names that its checks own are known
-/// (`owned`; empty without checks): the item and the capture dummy.
+/// (`args.owned`; empty without checks): the item and the capture dummy.
 ///
 /// The derive sees the copy with every nested cfg evaluated in this crate, then `remove` deletes
 /// the dummy. Without owned attributes the item is emitted here, as written. With owned
 /// attributes it is the derive that emits it, from its cfg-evaluated copy and without them.
 ///
-/// `sentinel` is the kind of sentinel that the announcement emitted next to the item, if it did:
-/// the derive then emits a stand-in for what the sentinel needs if it fails, so that the error
-/// it reports is not followed by the one of the sentinel.
-pub(crate) fn capture_output(
-    opts: &Options,
-    item: TokenStream,
-    random: u64,
-    owned: &OwnedAttrs,
-    sentinel: Option<sentinel::Sentinel>,
-) -> TokenStream {
-    let announce = opts.announce();
-    let attr = opts.to_token_stream();
+/// The dummy carries `args` as the runner does (`#[__announce(RANDOM; ARGS)]`). Its sentinel is
+/// the kind of sentinel that the announcement emitted next to the item, if it did: the derive
+/// then emits a stand-in for what the sentinel needs if it fails, so that the error it reports
+/// is not followed by the one of the sentinel.
+pub(crate) fn capture_output(args: &RunnerArgs, item: TokenStream, random: u64) -> TokenStream {
+    let announce = args.opts.announce();
     let cap = Ident::new(
         &format!("__AnnounceCap_{}", tokens::hex(random)),
         Span::call_site(),
     );
     let random_lit = syn::LitInt::new(&format!("{}u64", random), Span::call_site());
-    let emit_item = opts.mock.is_none() && opts.emit_item && owned.is_empty();
-    let names = owned.names();
-    let owned_arg = (!owned.is_empty()).then(|| quote! { [ #(#names),* ] ; });
-    let sentinel_arg = sentinel.map(|s| {
-        let word = Ident::new(s.capture_word(), Span::call_site());
-        quote! { #word ; }
-    });
+    let emit_item = args.opts.mock.is_none() && args.opts.emit_item && args.owned.is_empty();
     quote! {
         #(if emit_item) { #item }
         #[derive(#announce::__private::Capture)]
-        #[__announce(#random_lit; #sentinel_arg #owned_arg #attr)]
+        #[__announce(#random_lit; #args)]
         #[#announce::__private::remove]
         #[allow(dead_code, non_camel_case_types)]
         enum #cap { V = { #item 0 } }
     }
 }
 
-/// Arguments of the hidden `#[__announce(RANDOM; [SENTINEL;] [OWNED;] OPTIONS)]` helper attribute
-/// that `#[announce]` puts on the capture dummy. `SENTINEL` is the word of the sentinel, if there
-/// is one. `OWNED` is a bracketed, comma-separated list of the attribute names that the checks
-/// own; it is left out when there are none.
-pub(crate) struct CaptureArgs {
-    pub(crate) random: u64,
-    pub(crate) sentinel: Option<crate::sentinel::Sentinel>,
-    pub(crate) owned: crate::format::OwnedAttrs,
-    pub(crate) opts: Options,
-}
-
-impl Parse for CaptureArgs {
-    fn parse(input: ParseStream) -> Result<Self> {
+/// The arguments of the hidden `#[__announce(RANDOM; ARGS)]` helper attribute that
+/// `#[announce]` puts on the capture dummy: the number of the announcement, and the arguments
+/// of a runner (they have the same encoding).
+fn read_args(args: TokenStream) -> Result<(u64, RunnerArgs)> {
+    let (random, rest) = (|input: ParseStream| -> Result<(u64, TokenStream)> {
         let lit: syn::LitInt = input.parse()?;
         input.parse::<Token![;]>()?;
-        let mut sentinel = None;
-        if input.peek(syn::Ident) && input.peek2(Token![;]) {
-            let word: Ident = input.parse()?;
-            sentinel = Some(
-                crate::sentinel::Sentinel::from_capture_word(&word.to_string())
-                    .ok_or_else(|| Error::new(word.span(), "announce: malformed capture dummy"))?,
-            );
-            input.parse::<Token![;]>()?;
-        }
-        let owned = if input.peek(syn::token::Bracket) {
-            let content;
-            syn::bracketed!(content in input);
-            let names: syn::punctuated::Punctuated<Ident, Token![,]> =
-                syn::punctuated::Punctuated::parse_terminated(&content)?;
-            input.parse::<Token![;]>()?;
-            crate::format::OwnedAttrs::from_idents(names)
-        } else {
-            crate::format::OwnedAttrs::new()
-        };
-        Ok(CaptureArgs {
-            random: lit.base10_parse()?,
-            sentinel,
-            owned,
-            opts: input.parse()?,
-        })
-    }
-}
-
-/// What the `Capture` derive reads from the capture dummy: the arguments of `#[__announce(..)]`
-/// and the tokens of the item, if it is still there (it is gone when it was `#[cfg]`'d out).
-struct Dummy {
-    args: CaptureArgs,
-    item: Option<TokenStream>,
+        Ok((lit.base10_parse()?, input.parse()?))
+    })
+    .parse2(args)?;
+    Ok((random, RunnerArgs::read(rest)?))
 }
 
 /// Reads the dummy `#[__announce(ARGS)] .. enum Cap { V = { ITEM 0 } }` from its top-level
-/// tokens, without parsing it. `None` if it has another shape.
+/// tokens, without parsing it. `None` if it has another shape: only [`capture_output`] makes the
+/// dummy, in the shape that this reads.
 fn scan_dummy(input: TokenStream) -> Option<(TokenStream, Option<TokenStream>)> {
     use proc_macro2::{Delimiter, TokenTree};
     let mut it = input.into_iter().peekable();
@@ -164,54 +115,10 @@ fn scan_dummy(input: TokenStream) -> Option<(TokenStream, Option<TokenStream>)> 
     Some((args?, item))
 }
 
-/// The same with `syn`, for a dummy of another shape than [`scan_dummy`] knows.
-fn read_dummy_with_syn(input: TokenStream) -> syn::Result<Dummy> {
-    let di: syn::DeriveInput = syn::parse2(input)?;
-    let attr = di
-        .attrs
-        .iter()
-        .find(|a| a.path().is_ident("__announce"))
-        .ok_or_else(|| {
-            syn::Error::new_spanned(
-                &di.ident,
-                "announce: missing #[__announce] on capture dummy",
-            )
-        })?;
-    let args: CaptureArgs = attr.parse_args()?;
-    let expr = match &di.data {
-        syn::Data::Enum(e) => e
-            .variants
-            .first()
-            .and_then(|v| v.discriminant.as_ref())
-            .map(|d| &d.1),
-        _ => None,
-    };
-    let stmts = match expr {
-        Some(syn::Expr::Block(b)) => &b.block.stmts,
-        _ => {
-            return Err(syn::Error::new_spanned(
-                &di.ident,
-                "announce: malformed capture dummy",
-            ))
-        }
-    };
-    // The copy is gone when the item itself was `#[cfg]`'d out.
-    let item = stmts.iter().find_map(|s| match s {
-        syn::Stmt::Item(i) => Some(i.to_token_stream()),
-        _ => None,
-    });
-    Ok(Dummy { args, item })
-}
-
-fn read_dummy(input: TokenStream) -> syn::Result<Dummy> {
-    match scan_dummy(input.clone()) {
-        Some((args, item)) => Ok(Dummy {
-            args: syn::parse2(args)?,
-            item,
-        }),
-        None => read_dummy_with_syn(input),
-    }
-}
+/// The error for an input that [`scan_dummy`] does not read.
+const UNREAD: &str = "announce: the hidden derive `Capture` got its input in a form it does not \
+     read. It is not meant to be used by hand: `#[announce]` emits it, with its input. If you \
+     did not write it, please report this with the output of `rustc --version`";
 
 /// The body of the hidden `Capture` derive that `#[announce]` expands to. Not part of the API.
 ///
@@ -220,13 +127,13 @@ fn read_dummy(input: TokenStream) -> syn::Result<Dummy> {
 #[doc(hidden)]
 pub fn capture(input: TokenStream) -> syn::Result<TokenStream> {
     let mut t = timing::Timer::new("capture");
-    let dummy = read_dummy(input)?;
+    let (args, item) = scan_dummy(input).ok_or_else(|| Error::new(Span::call_site(), UNREAD))?;
+    let (random, args) = read_args(args)?;
     t.step("read");
-    let tokens = match dummy.item {
+    let tokens = match item {
         Some(tokens) => tokens,
         None => return Ok(TokenStream::new()),
     };
-    let args = dummy.args;
     let item: syn::Item = match syn::parse2(tokens.clone()) {
         Ok(item) => item,
         // If the announcement has a sentinel, what it needs stands in for the trampoline.
@@ -237,7 +144,7 @@ pub fn capture(input: TokenStream) -> syn::Result<TokenStream> {
                     sentinel,
                     &head.ident,
                     &args.opts,
-                    args.random,
+                    random,
                 ));
                 return Ok(out);
             }
@@ -250,18 +157,13 @@ pub fn capture(input: TokenStream) -> syn::Result<TokenStream> {
     let prep = generate::prepare(item, tokens, &args.opts, &args.owned);
     t.step("strip");
     Ok(
-        match generate::emit(&prep, &args.opts, args.random, &args.owned, &mut t) {
+        match generate::emit(&prep, &args.opts, random, &args.owned, &mut t) {
             Ok(generated) => generated,
             Err(e) => {
                 let mut out = e.to_compile_error();
                 out.extend(generate::real_item(&prep, &args.opts, &args.owned));
                 if let (Some(sentinel), Some(ident)) = (args.sentinel, &ident) {
-                    out.extend(sentinel::sentinel_stub(
-                        sentinel,
-                        ident,
-                        &args.opts,
-                        args.random,
-                    ));
+                    out.extend(sentinel::sentinel_stub(sentinel, ident, &args.opts, random));
                 }
                 out
             }
@@ -272,44 +174,116 @@ pub fn capture(input: TokenStream) -> syn::Result<TokenStream> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::format::OwnedAttrs;
+    use crate::options::Options;
+    use crate::sentinel::Sentinel;
     use crate::test_util::{derive_input, norm, ts};
+    use template_quote::ToTokens;
+
+    /// The version of the runner's arguments, which the dummy has first.
+    const VERSION: &str = "__announce_format_version=\"2\"";
 
     #[test]
-    fn capture_arguments_read_the_owned_names() {
-        let with: CaptureArgs =
-            syn::parse2(ts("5u64; [a, b]; announce = ::l::announce, c::check")).unwrap();
-        assert_eq!(with.random, 5);
-        assert_eq!(
-            with.owned
-                .names()
-                .iter()
-                .map(|n| n.to_string())
-                .collect::<Vec<_>>(),
-            ["a", "b"]
-        );
+    fn the_arguments_of_the_dummy_are_a_random_number_and_those_of_a_runner() {
+        let args = "5u64; __announce_format_version = \"2\", __announce_sentinel = \"impl\", \
+                    __announce_owned(a, b), announce = ::l::announce, c::check";
+        let (random, with) = read_args(ts(args)).unwrap();
+        assert_eq!(random, 5);
+        assert_eq!(with.sentinel, Some(Sentinel::Impl));
+        let names: Vec<String> = with.owned.names().iter().map(|n| n.to_string()).collect();
+        assert_eq!(names, ["a", "b"]);
         assert_eq!(
             norm(&with.opts.to_token_stream()),
             "announce=::l::announce,c::check"
         );
-        let without: CaptureArgs = syn::parse2(ts("5u64; c::check")).unwrap();
-        assert!(without.owned.is_empty());
+        let (_, without) =
+            read_args(ts("5u64; __announce_format_version = \"2\", c::check")).unwrap();
+        assert!(without.owned.is_empty() && without.sentinel.is_none());
         assert_eq!(norm(&without.opts.to_token_stream()), "c::check");
+        let (_, only) = read_args(ts("5u64; __announce_sentinel = \"macro\"")).unwrap();
+        assert_eq!(only.sentinel, Some(Sentinel::Macro));
+        for bad in [
+            "5u64; __announce_sentinel = \"cake\", c::check",
+            "5u64 c::check",
+            "c::check",
+            "",
+        ] {
+            assert!(read_args(ts(bad)).is_err(), "{}", bad);
+        }
+    }
+
+    #[test]
+    fn capture_output_writes_the_arguments_of_a_runner() {
+        let args = RunnerArgs {
+            owned: OwnedAttrs::new(),
+            opts: Options::default(),
+            sentinel: Some(Sentinel::Macro),
+        };
+        let out = norm(&capture_output(&args, ts("pub struct S;"), 5));
+        assert!(
+            out.contains(&format!(
+                "#[__announce(5u64;{},__announce_sentinel=\"macro\")]",
+                VERSION
+            )),
+            "{}",
+            out
+        );
+        // The item is emitted next to the dummy without owned names, and only in it with them.
+        assert!(out.starts_with("pubstructS;#[derive("), "{}", out);
+        let owned = RunnerArgs {
+            owned: OwnedAttrs::from_strs(&["my_lib"]),
+            ..args
+        };
+        let out = norm(&capture_output(&owned, ts("pub struct S;"), 5));
+        assert!(out.starts_with("#[derive("), "{}", out);
+        assert!(out.contains("__announce_owned(my_lib)"), "{}", out);
+    }
+
+    #[test]
+    fn the_derive_reads_the_dummy_that_capture_output_makes() {
+        let args = RunnerArgs {
+            owned: OwnedAttrs::from_strs(&["my_lib"]),
+            opts: syn::parse2(ts("announce = ::l::announce, macro_name = N")).unwrap(),
+            sentinel: Some(Sentinel::Macro),
+        };
+        let out = capture_output(
+            &args,
+            ts("pub trait S { #[my_lib] fn f(&self) -> Local; }"),
+            7,
+        );
+        // `#[derive(..)]` is not part of what a derive macro receives.
+        let input: TokenStream = out.into_iter().skip(2).collect();
+        let out = norm(&capture(input).unwrap());
+        // The random number, the sentinel, the macro name (an option) and the owned names (the
+        // item is emitted without its owned attribute) are all read.
+        assert!(
+            out.starts_with("::core::compile_error!")
+                && out.contains("pubtraitS{fnf(&self)->Local;}")
+                && !out.contains("my_lib")
+                && out.contains("macro_rules!__announce_stub_0000000000000007")
+                && out.ends_with("use__announce_stub_0000000000000007asN;"),
+            "{}",
+            out
+        );
     }
 
     // ---- the capture dummy, read without a parse ----------------------------
 
-    const DUMMY_ARGS: &str = "7u64; announce = ::l::announce";
+    const DUMMY_ARGS: &str = "announce = ::l::announce";
 
     #[test]
     fn the_dummy_is_read_from_its_top_level_tokens() {
         let (args, item) =
             scan_dummy(derive_input(DUMMY_ARGS, "pub struct S { pub a: u8 }")).unwrap();
-        assert_eq!(norm(&args), "7u64;announce=::l::announce");
+        assert_eq!(
+            norm(&args),
+            format!("7u64;{},announce=::l::announce", VERSION)
+        );
         assert_eq!(norm(&item.unwrap()), "pubstructS{puba:u8}");
         // An item that was `#[cfg]`'d out leaves the block with the `0` only.
         let (_, item) = scan_dummy(derive_input(DUMMY_ARGS, "")).unwrap();
         assert!(item.is_none());
-        // Other shapes are not read (the code then parses the dummy).
+        // Other shapes are not read.
         for bad in [
             "struct S;",
             "enum E { V = 1 }",
@@ -323,17 +297,26 @@ mod tests {
     }
 
     #[test]
-    fn a_dummy_of_another_shape_is_read_with_syn() {
-        // `pub`: the scan does not know it, `syn::DeriveInput` does.
-        let input = ts(
+    fn a_dummy_of_another_shape_is_an_error_that_says_so() {
+        // `pub`: the scan does not know it. The derive reports it; it does not guess.
+        for input in [
             "#[__announce(7u64; announce = ::l::announce)] pub enum Cap { V = { pub struct S; 0 } }",
-        );
-        assert!(scan_dummy(input.clone()).is_none());
-        let d = read_dummy(input).unwrap();
-        assert_eq!(d.args.random, 7);
-        assert_eq!(norm(&d.item.unwrap()), "pubstructS;");
-        let e = read_dummy(ts("pub enum Cap { V = { 0 } }")).err().unwrap();
-        assert!(e.to_string().contains("missing #[__announce]"), "{}", e);
+            "pub enum Cap { V = { 0 } }",
+            "struct S;",
+            "",
+        ] {
+            let e = capture(ts(input)).err().unwrap();
+            let text = e.to_string();
+            assert!(text.starts_with("announce: "), "{}", text);
+            assert!(
+                text.contains("got its input in a form it does not read")
+                    && text.contains("not meant to be used by hand")
+                    && text.contains("rustc --version"),
+                "{}",
+                text
+            );
+            assert!(norm(&e.to_compile_error()).starts_with("::core::compile_error!"));
+        }
     }
 
     #[test]
@@ -351,7 +334,7 @@ mod tests {
     fn capture_keeps_the_real_item_next_to_its_error() {
         // With owned attributes the derive emits the item, so an error is followed by the item
         // (without the owned attributes and the cfgs).
-        let args = "7u64; [my_lib]; announce = ::l::announce";
+        let args = "__announce_owned(my_lib), announce = ::l::announce";
         let out = norm(
             &capture(derive_input(
                 args,
@@ -369,35 +352,8 @@ mod tests {
     }
 
     #[test]
-    fn the_capture_arguments_read_the_sentinel() {
-        use sentinel::Sentinel;
-        let with: CaptureArgs =
-            syn::parse2(ts("5u64; sentinel_impl; [a]; announce = ::l::announce")).unwrap();
-        assert_eq!(with.sentinel, Some(Sentinel::Impl));
-        assert_eq!(with.owned.names().len(), 1);
-        let with: CaptureArgs = syn::parse2(ts("5u64; sentinel_macro; c::check")).unwrap();
-        assert_eq!(with.sentinel, Some(Sentinel::Macro));
-        assert_eq!(norm(&with.opts.to_token_stream()), "c::check");
-        let without: CaptureArgs = syn::parse2(ts("5u64; c::check")).unwrap();
-        assert_eq!(without.sentinel, None);
-        assert!(syn::parse2::<CaptureArgs>(ts("5u64; sentinel_cake; c::check")).is_err());
-        let out = norm(&capture_output(
-            &Options::default(),
-            ts("pub struct S;"),
-            5,
-            &OwnedAttrs::new(),
-            Some(sentinel::Sentinel::Macro),
-        ));
-        assert!(
-            out.contains("#[__announce(5u64;sentinel_macro;)]"),
-            "{}",
-            out
-        );
-    }
-
-    #[test]
     fn capture_leaves_what_the_sentinel_needs_next_to_its_error() {
-        let args = "7u64; sentinel_impl; announce = ::l::announce";
+        let args = "__announce_sentinel = \"impl\", announce = ::l::announce";
         for body in ["pub struct S { pub a: Local }", "pub struct S { pub a: }"] {
             let out = norm(&capture(derive_input(args, body)).unwrap());
             assert!(
@@ -413,7 +369,7 @@ mod tests {
                 out
             );
         }
-        let args = "7u64; sentinel_macro; announce = ::l::announce, macro_name = N";
+        let args = "__announce_sentinel = \"macro\", announce = ::l::announce, macro_name = N";
         for body in [
             "pub trait S { fn f(&self) -> Local; }",
             "pub trait S { fn }",
@@ -441,7 +397,7 @@ mod tests {
             "{}",
             out
         );
-        let args = "7u64; sentinel_macro; announce = ::l::announce";
+        let args = "__announce_sentinel = \"macro\", announce = ::l::announce";
         assert!(capture(derive_input(args, "")).unwrap().is_empty());
     }
 }

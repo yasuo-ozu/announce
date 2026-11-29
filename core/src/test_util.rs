@@ -25,9 +25,12 @@ pub(crate) fn ts(s: &str) -> TokenStream {
     s.parse().unwrap()
 }
 
+/// The capture dummy of the announcement 7 for the arguments `args` of a runner (the version
+/// is written before them) and the item `body`.
 fn dummy(args: &str, body: &str) -> TokenStream {
     ts(&format!(
-        "#[derive(::l::announce::__private::Capture)] #[__announce({})] \
+        "#[derive(::l::announce::__private::Capture)] \
+         #[__announce(7u64; __announce_format_version = \"2\", {})] \
          #[::l::announce::__private::remove] #[allow(dead_code, non_camel_case_types)] \
          enum __AnnounceCap_0 {{ V = {{ {} 0 }} }}",
         args, body
