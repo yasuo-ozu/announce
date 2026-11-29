@@ -122,7 +122,7 @@ use template_quote::{quote, ToTokens};
 ///
 /// // For `trait Get { fn get(&self) -> u8; }`: an impl that forwards `get` to a field.
 /// fn forward(input: &Input) -> syn::Result<proc_macro2::TokenStream> {
-///     let item = match input.entries[0].item()? {
+///     let item = match input.entries[0].item_resolved()? {
 ///         syn::Item::Trait(t) => t,
 ///         _ => return Err(syn::Error::new(proc_macro2::Span::call_site(), "expected a trait")),
 ///     };

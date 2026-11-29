@@ -62,12 +62,21 @@ pub struct Entry {
     pub key: Cont,
     /// The META elements: checks, `meta =`, `mock(..)`, `type_leak(..)`.
     pub meta: Vec<Meta>,
-    /// The raw item tokens.
+    /// The raw item tokens, as written at the definition. With a `repeater`, its relative types
+    /// are as written: see [`item`](Self::item) before emitting them.
     pub item: TokenStream,
 }
 
 impl Entry {
-    /// The payload parsed as an item.
+    /// The payload parsed as an item, as written at the definition.
+    ///
+    /// For an item announced with a `repeater`, this is not the item to emit. Its relative types
+    /// (`Local`, `Base`) are as written, so in the code that a callback writes they name what has
+    /// that name there: another item, silently, or nothing. The errors that the table carries are
+    /// not checked either. To emit the item or compare its types, use
+    /// [`item_resolved`](Self::item_resolved). This one is for what the tokens say as written:
+    /// names, attributes, the shape of the item. Without a `repeater`, `#[announce]` rejected the
+    /// relative types at the definition, so the item names the same types anywhere.
     pub fn item(&self) -> Result<syn::Item> {
         syn::parse2(self.item.clone())
     }
@@ -290,7 +299,8 @@ impl Entry {
     /// A callback that emits the item itself must remove them first, because rustc
     /// rejects an attribute that no macro declares. Use
     /// [`item_resolved`](Self::item_resolved), which also writes the types through the
-    /// repeater, or [`item_without_owned_attrs`](Self::item_without_owned_attrs).
+    /// repeater, or, for an item without a `repeater`,
+    /// [`item_without_owned_attrs`](Self::item_without_owned_attrs).
     pub fn owned_attrs(&self) -> Vec<Ident> {
         owned_from_metas(&self.meta).names().to_vec()
     }
@@ -304,8 +314,9 @@ impl Entry {
 
     /// The payload parsed as an item, without the owned attributes: the item as the
     /// definer emitted it. The same as [`item`](Self::item) when the definition has
-    /// no owned attributes. The types are as written: [`item_resolved`](Self::item_resolved)
-    /// does this and writes them through the repeater.
+    /// no owned attributes. The types are as written, as in [`item`](Self::item): with a
+    /// `repeater`, emit [`item_resolved`](Self::item_resolved), which does this and writes them
+    /// through the repeater.
     pub fn item_without_owned_attrs(&self) -> Result<syn::Item> {
         let mut item = self.item()?;
         owned_from_metas(&self.meta).strip(&mut item)?;
