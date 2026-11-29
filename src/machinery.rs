@@ -14,7 +14,7 @@
 //!
 //! ```toml
 //! # Cargo.toml of the library's proc-macro crate
-//! announce = "0.2"
+//! announce = "0.3"
 //! ```
 //!
 //! In a proc-macro crate, this is a `#[proc_macro_attribute]` function. A doctest cannot define a
