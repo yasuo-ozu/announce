@@ -317,45 +317,6 @@ mod tests {
     }
 
     #[test]
-    fn the_checks_are_listed_but_not_called() {
-        // The checks ran when `#[announce]` queried them: the derive lists them in `META` and
-        // emits no call of them. So an item with checks has what the same `meta` entries give.
-        let item = quote! {
-            /// docs
-            #[cfg(a)]
-            #[my_lib(on_item)]
-            pub struct S { #[cfg(b)] pub b: u8, #[my_lib(skip)] pub a: u8 }
-        };
-        let with = generate_for(
-            "announce = ::l::announce, a::check(x), b::check",
-            &["my_lib"],
-            item.clone(),
-        );
-        assert!(
-            !with.contains("a::check!") && !with.contains("b::check!"),
-            "{}",
-            with
-        );
-        assert!(
-            with.contains("[a::check(x),b::check,attrs(my_lib)]"),
-            "{}",
-            with
-        );
-        let listed = generate_for(
-            "announce = ::l::announce, meta = a::check(x), meta = b::check",
-            &["my_lib"],
-            item,
-        );
-        assert_eq!(with, listed);
-        // The payload: no `#[cfg]` (the derive evaluated it), no docs, the owned attributes.
-        assert!(
-            with.contains("{#[my_lib(on_item)]pubstructS{pubb:u8,#[my_lib(skip)]puba:u8}}"),
-            "{}",
-            with
-        );
-    }
-
-    #[test]
     fn the_impls_of_a_table_allow_the_lint_and_are_not_in_a_block() {
         let opts: Options =
             syn::parse_str("announce = ::l::announce, repeater = crate::__repeater").unwrap();

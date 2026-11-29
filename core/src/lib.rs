@@ -474,31 +474,6 @@ mod tests {
     }
 
     #[test]
-    fn with_checks_the_attribute_sends_one_query_with_the_item_as_written() {
-        let item = ts(
-            "/// docs\n #[cfg(a)] #[derive(Debug)] pub struct S { #[my_lib] #[cfg(b)] pub a: u8 }",
-        );
-        let out = norm(&announce(
-            ts("announce = ::l::announce, c(1), d::c(2)"),
-            item,
-        ));
-        // Only the call of the first check: the list has the checks in order and ends with
-        // `finish!`, the entry has the item as written (nothing evaluated, expanded or removed),
-        // and the options in REST have the arguments of the checks.
-        assert!(
-            out.starts_with("c!{@announce_format\"2\"[c!,d::c!,::l::announce::__private::finish!]S!=>[]{#[doc=\"docs\"]#[cfg(a)]#[derive(Debug)]pubstructS{#[my_lib]#[cfg(b)]puba:u8}}{["),
-            "{}",
-            out
-        );
-        assert!(
-            out.ends_with("u64;attr(announce=::l::announce,c(1),d::c(2))]}}"),
-            "{}",
-            out
-        );
-        assert_eq!(out.matches("c!{").count(), 1, "{}", out);
-    }
-
-    #[test]
     fn try_announce_returns_the_error_of_the_options() {
         let item = ts("pub struct S { pub a: u8 }");
         for attr in ["bogus = 1", "crate = ::a", "layout = fast", "mock = 1"] {

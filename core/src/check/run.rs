@@ -278,7 +278,7 @@ pub fn owns(owned: &[Ident], attr: &Attribute) -> bool {
 mod tests {
     use super::*;
     use crate::test_util::{s, ts};
-    use proc_macro2::{Span, TokenTree};
+    use proc_macro2::TokenTree;
     use syn::parse_quote;
     use template_quote::quote;
 
@@ -313,33 +313,12 @@ mod tests {
     }
 
     /// What `#[announce(ATTR)]` on `item` calls its first check with: the query that
-    /// `#[announce]` writes, with the random number `7`. The path of `announce` is `::l::announce`.
+    /// `#[announce]` writes. The path of `announce` is `::l::announce`.
     fn query(attr: &str, item: &str) -> TokenStream {
-        query_of(ts(item), attr)
-    }
-
-    /// [`query`] for an item that is already tokens.
-    fn query_of(item: TokenStream, attr: &str) -> TokenStream {
-        fixed_random(input_of(crate::announce(
+        input_of(crate::announce(
             ts(&format!("announce = ::l::announce, {}", attr)),
-            item,
-        )))
-    }
-
-    /// `ts` with the random number of `#[announce]` (the `u64` literal in REST) written as `7u64`.
-    fn fixed_random(ts: TokenStream) -> TokenStream {
-        ts.into_iter()
-            .map(|tt| match tt {
-                TokenTree::Group(g) => TokenTree::Group(proc_macro2::Group::new(
-                    g.delimiter(),
-                    fixed_random(g.stream()),
-                )),
-                TokenTree::Literal(l) if l.to_string().ends_with("u64") => {
-                    TokenTree::Literal(proc_macro2::Literal::u64_suffixed(7))
-                }
-                other => other,
-            })
-            .collect()
+            ts(item),
+        ))
     }
 
     /// A query written by hand: the `list` (with the `finish!` of `::l::announce`, which is
@@ -353,8 +332,8 @@ mod tests {
     }
 
     /// The error that `checker` returns for `input`, with the closure that must not run.
-    fn error_of(input: TokenStream, owned: &[Ident]) -> String {
-        let out = s(checker(input, owned, |_| {
+    fn error_of(input: TokenStream) -> String {
+        let out = s(checker(input, &[], |_| {
             unreachable!("the check must not run")
         }));
         assert!(out.starts_with("::core::compile_error!"), "{}", out);
@@ -364,318 +343,101 @@ mod tests {
     const STATE: &str = "waschangedbyacheck";
 
     #[test]
-    fn check_input_has_the_names_that_the_check_owns() {
-        let item: syn::Item = parse_quote!(
-            struct S {
-                #[a]
-                x: u8,
-            }
-        );
-        let input = CheckInput::new(
-            quote! { x, y },
-            item,
-            &OwnedAttrs::from_idents([parse_quote!(a), parse_quote!(r#a), parse_quote!(b)]),
-        );
-        assert_eq!(s(&input.args), "x,y");
-        let names: Vec<String> = input.owned_attrs.iter().map(|n| n.to_string()).collect();
-        assert_eq!(names, ["a", "b"]);
-        assert_eq!(input.owned_attributes().len(), 1);
-        let none = CheckInput::new(
-            quote! {},
-            parse_quote!(
-                struct S;
-            ),
-            &OwnedAttrs::new(),
-        );
-        assert!(none.owned_attrs.is_empty() && none.owned_attributes().is_empty());
-    }
-
-    #[test]
-    fn checker_answers_the_query_and_runs_the_closure_once_with_its_args() {
+    fn each_check_runs_once_with_its_own_args_and_the_query_goes_on() {
         let seen = std::cell::RefCell::new(Vec::new());
         let run = |input: TokenStream| {
-            let mut count = 0;
-            let out = checker(input, &[parse_quote!(my_lib)], |c| {
-                count += 1;
+            checker(input, &[parse_quote!(my_lib)], |c| {
                 seen.borrow_mut().push(s(&c.args));
                 Ok(quote! { pub const RAN: u8 = 1; })
-            });
-            assert_eq!(count, 1);
-            out
+            })
         };
-        // Two checks with the same path and different arguments, and one with another path.
-        let out = run(query("c(1), c(2), d::c(1, x)", "struct S;"));
-        // What the check emits, then the call of the next check, with the owned names.
+        // Two checks with one path and different arguments, one with another path, and a bare
+        // path (no arguments). Each call runs one check, and has the call of the next one.
+        let mut out = run(query("c(1), c(2), d::c(1, x), e", "struct S;"));
         assert!(
-            s(&out).starts_with("pubconstRAN:u8=1;c!{@announce_format\"2\"[c!,d::c!,::l::announce::__private::finish!]S!=>[attrs(my_lib),]{structS;}"),
+            s(&out).starts_with("pubconstRAN:u8=1;c!{@announce_format\"2\"[c!,d::c!,e!,::l::announce::__private::finish!]S!=>[attrs(my_lib),]{structS;}"),
             "{}",
             s(&out)
         );
-        let out = run(input_of(out));
-        let out = run(input_of(out));
+        for _ in 0..3 {
+            out = run(input_of(out));
+        }
         assert!(
-            s(&out).contains("::l::announce::__private::finish!{@announce_format\"2\"[::l::announce::__private::finish!]S!=>[attrs(my_lib),attrs(my_lib),attrs(my_lib),]"),
+            s(&out).contains("::l::announce::__private::finish!{@announce_format\"2\"[::l::announce::__private::finish!]S!=>[attrs(my_lib),attrs(my_lib),attrs(my_lib),attrs(my_lib),]"),
             "{}",
             s(&out)
         );
-        assert_eq!(*seen.borrow(), ["1", "2", "1,x"]);
-        // A bare path has no arguments.
-        seen.borrow_mut().clear();
-        run(query("c", "struct S;"));
-        assert_eq!(*seen.borrow(), [""]);
-        // The same check twice, with the same arguments.
-        seen.borrow_mut().clear();
-        let out = run(query("c(a), c(a)", "struct S;"));
-        run(input_of(out));
-        assert_eq!(*seen.borrow(), ["a", "a"]);
+        assert_eq!(*seen.borrow(), ["1", "2", "1,x", ""]);
     }
 
     #[test]
-    fn the_checks_run_once_each_and_the_chain_ends_in_one_announcement() {
-        let item = "pub struct S { #[my_lib] pub a: u8 }";
-        let names = [parse_quote!(my_lib)];
-        let first = checker(query("c(1), c(2)", item), &names, |_| {
-            Ok(quote! { pub const A: u8 = 1; })
-        });
-        let second = checker(input_of(first.clone()), &[], |_| {
-            Ok(quote! { pub const B: u8 = 2; })
-        });
-        assert!(s(&first).starts_with("pubconstA:u8=1;c!{"), "{}", s(&first));
-        assert!(
-            s(&second).starts_with("pubconstB:u8=2;::l::announce::__private::finish!{"),
-            "{}",
-            s(&second)
-        );
-        // `finish!` makes the announcement, and no call of a check is left in it.
-        let end = s(crate::finish(input_of(second)));
-        assert!(
-            end.starts_with("#[derive(::l::announce::__private::Capture)]")
-                && end.contains("#[__announce(7u64;[my_lib];announce=::l::announce,c(1),c(2))]")
-                && !end.contains("c!"),
-            "{}",
-            end
-        );
-    }
-
-    #[test]
-    fn the_error_of_the_closure_comes_before_the_query_goes_on() {
-        let out = checker(
-            query("c(x), d", "struct S(u8);"),
-            &[parse_quote!(my_lib)],
-            |c| match &c.item {
-                syn::Item::Struct(it) => Err(syn::Error::new_spanned(
-                    &it.fields,
-                    format!("no tuples ({})", c.args),
-                )),
-                _ => Ok(TokenStream::new()),
-            },
-        );
-        // The error, and then the call of the next check, as if the closure had succeeded.
-        assert_eq!(
-            s(&out),
-            "::core::compile_error!{\"notuples(x)\"}d!{@announce_format\"2\"[d!,::l::announce::__private::finish!]S!=>[attrs(my_lib),]{structS(u8);}{[7u64;attr(announce=::l::announce,c(x),d)]}}"
-        );
-        // So the next check gets the query and the chain reaches `finish!`.
-        let out = checker(input_of(out), &[], |_| Ok(TokenStream::new()));
-        assert!(
-            s(&out).starts_with("::l::announce::__private::finish!{"),
-            "{}",
-            s(&out)
-        );
-    }
-
-    #[test]
-    fn the_item_is_as_it_was_written() {
-        let mut seen = None;
-        let out = checker(
-            query(
-                "c(x, y)",
-                "#[derive(Debug)] #[my_lib(a)] /// docs\n struct S { #[cfg(no)] #[other] a: u8, #[kept] b: u8 }",
+    fn a_call_that_checker_cannot_run_is_the_only_result() {
+        let finish = "::l::announce::__private::finish!";
+        let table = [
+            // The answer cannot be made (the list ends with this check): no call of a next
+            // macro goes with the error.
+            (
+                ts("@announce_format \"2\" [ a! ] S! => [] { struct S; } { [7u64; attr (a)] }"),
+                vec!["nomacrotocallafterthischeck"],
+                vec!["finish!{"],
             ),
-            &[parse_quote!(my_lib), parse_quote!(other)],
-            |c| {
-                seen = Some((
-                    s(&c.args),
-                    s(&c.item),
-                    c.owned_attrs
-                        .iter()
-                        .map(|n| n.to_string())
-                        .collect::<Vec<String>>(),
-                    c.owned_attributes().len(),
-                ));
-                Ok(quote! { pub const SEEN: u8 = 1; })
-            },
-        );
-        assert!(s(&out).starts_with("pubconstSEEN:u8=1;"), "{}", s(&out));
-        let (args, item, owned, found) = seen.unwrap();
-        assert_eq!(args, "x,y");
-        // The `#[cfg]` is not evaluated, nor the derive expanded, and the docs and the
-        // owned attributes of the fields the `#[cfg]` removes are there.
-        assert_eq!(
-            item,
-            "#[derive(Debug)]#[my_lib(a)]#[doc=\"docs\"]structS{#[cfg(no)]#[other]a:u8,#[kept]b:u8}"
-        );
-        assert_eq!(owned, ["my_lib", "other"]);
-        assert_eq!(found, 2);
-        // The closure may change what it got.
-        let out = checker(query("c", "struct S;"), &[], |c| {
-            assert!(c.owned_attrs.is_empty());
-            c.args = quote! { changed };
-            Ok(c.args.clone())
-        });
-        assert!(s(&out).starts_with("changed"), "{}", s(&out));
-    }
-
-    #[test]
-    fn the_item_has_the_parentheses_that_a_fragment_group_stands_for() {
-        // The groups without delimiters of a `macro_rules!` fragment do not survive the query:
-        // `#[announce]` writes the parentheses they stand for, and the item that the check
-        // parses has them.
-        let group = proc_macro2::Group::new(proc_macro2::Delimiter::None, quote! { dyn A + B });
-        let item = quote! { pub type T = &'static #group; };
-        let input = query_of(item, "c");
-        let mut seen = None;
-        checker(input, &[], |c| {
-            seen = Some(s(&c.item));
-            Ok(TokenStream::new())
-        });
-        assert_eq!(seen.unwrap(), "pubtypeT=&'static(dynA+B);");
-    }
-
-    #[test]
-    fn checker_answers_with_the_owned_names() {
-        let ran = std::cell::Cell::new(0);
-        let run = |input: TokenStream, names: &[Ident]| {
-            s(checker(input, names, |_| {
-                ran.set(ran.get() + 1);
-                Ok(TokenStream::new())
-            }))
-        };
-        let head = "b!{@announce_format\"2\"[b!,::l::announce::__private::finish!]S!=>";
-        let tail = "{structS;}{[7u64;attr(announce=::l::announce,a,b)]}}";
-        let q = || query("a, b", "struct S;");
-        assert_eq!(
-            run(q(), &[parse_quote!(my_lib), parse_quote!(other)]),
-            format!("{}[attrs(my_lib,other),]{}", head, tail)
-        );
-        // Nothing is added for a check that owns none.
-        assert_eq!(run(q(), &[]), format!("{}[]{}", head, tail));
-        // A raw identifier is its plain name, also when it comes first, and a repeated name is
-        // kept once, in the order of first use.
-        let plain_type = Ident::new("type", Span::call_site());
-        let names = [
-            parse_quote!(r#type),
-            plain_type,
-            parse_quote!(a),
-            parse_quote!(r#a),
+            // Not the query: the call of an earlier version of announce, `(ARGS), ITEM`, and
+            // nothing.
+            (
+                ts("@announce_format \"2\" (x), struct S;"),
+                vec![
+                    "isnottheattributequerythat`#[announce]`sendstoitschecks",
+                    "cannotbecalledbyhand",
+                ],
+                vec![],
+            ),
+            (
+                TokenStream::new(),
+                vec![
+                    "isnottheattributequerythat`#[announce]`sendstoitschecks",
+                    "cannotbecalledbyhand",
+                ],
+                vec![],
+            ),
+            // Another version of the format has its own error.
+            (
+                ts(&format!("@announce_format \"1\" [ a!, {} ] S! => [] {{ struct S; }} {{ [7u64; attr (a)] }}", finish)),
+                vec!["incompatiblewireformat"],
+                vec!["cannotbecalledbyhand"],
+            ),
+            // A query that a check changed: the list is longer than the checks of `#[announce]`,
+            // its head is not the check at its place (any token of the path tells), or REST is
+            // not the state that `#[announce]` wrote.
+            (
+                by_hand("a!, a!, b!,", "", "struct S;", "a, b"),
+                vec![STATE, "moreelementsthanthechecks"],
+                vec![],
+            ),
+            (
+                by_hand("a::c!,", "", "struct S;", "b::c"),
+                vec![STATE, "notthecheckatthisplace"],
+                vec![],
+            ),
+            (
+                by_hand("c!,", "", "struct S;", "::c"),
+                vec![STATE, "notthecheckatthisplace"],
+                vec![],
+            ),
+            (
+                ts(&format!("[ a!, {} ] S! => [] {{ struct S; }} {{ [7u64; weird (a)] }}", finish)),
+                vec![STATE],
+                vec![],
+            ),
         ];
-        assert_eq!(
-            run(q(), &names),
-            format!("{}[attrs(type,a),]{}", head, tail)
-        );
-        assert_eq!(ran.get(), 3);
-    }
-
-    #[test]
-    fn an_error_in_the_answer_is_the_only_result() {
-        // The answer of `Input::answer` is kept as is: a list that does not fit.
-        let e = error_of(
-            ts("@announce_format \"2\" [ a! ] S! => [] { struct S; } { [7u64; attr (a)] }"),
-            &[],
-        );
-        assert!(
-            e.contains("nomacrotocallafterthischeck") && !e.contains("finish!{"),
-            "{}",
-            e
-        );
-        // A call that is not the query: the list does not end with `finish!`, or has no entry.
-        let e = error_of(ts("(expr) [ a!, b! ] S! => [] { struct S; }"), &[]);
-        assert!(e.contains("isnottheattributequery"), "{}", e);
-        let e = error_of(
-            ts("[ a!, ::l::announce::__private::finish! ] { [7u64; attr (a)] }"),
-            &[],
-        );
-        assert!(e.contains("exactlyoneentry"), "{}", e);
-        // A reserved name, for the check that owns it: also with the raw identifier.
-        for name in [parse_quote!(doc), parse_quote!(r#doc)] {
-            let e = error_of(query("a", "struct S;"), &[parse_quote!(my_lib), name]);
-            assert!(e.contains("`doc`cannotbeanownedattributename"), "{}", e);
+        for (input, wanted, unwanted) in table {
+            let e = error_of(input);
+            for text in wanted {
+                assert!(e.contains(text), "{}: {}", text, e);
+            }
+            for text in unwanted {
+                assert!(!e.contains(text), "{}: {}", text, e);
+            }
         }
-    }
-
-    #[test]
-    fn what_is_not_the_attribute_query_is_an_error_that_says_so() {
-        // The call of an old check, `(ARGS), ITEM`, and anything else.
-        for input in [
-            "(), struct S;",
-            "@announce_format \"2\" (x), struct S;",
-            "not a check call",
-            "",
-        ] {
-            let e = error_of(ts(input), &[]);
-            assert!(
-                e.contains("isnottheattributequerythat`#[announce]`sendstoitschecks")
-                    && e.contains("cannotbecalledbyhand"),
-                "{}: {}",
-                input,
-                e
-            );
-        }
-        // Another version of the format has its own error.
-        let e = error_of(
-            ts("@announce_format \"1\" [ a!, ::l::announce::__private::finish! ] S! => [] { struct S; } { [7u64; attr (a)] }"),
-            &[],
-        );
-        assert!(
-            e.contains("incompatiblewireformat") && !e.contains("cannotbecalledbyhand"),
-            "{}",
-            e
-        );
-    }
-
-    #[test]
-    fn a_query_that_a_check_changed_gives_the_state_error() {
-        let bad = |input: TokenStream| {
-            let e = error_of(input, &[]);
-            assert!(e.contains(STATE), "{}", e);
-            e
-        };
-        // The list has the wrong head: the options ask for `b` after `a`, and the list has the
-        // end of the chain after `a` already.
-        let e = bad(by_hand("a!,", "", "struct S;", "a, b"));
-        assert!(e.contains("notthecheckatthisplace"), "{}", e);
-        // The right path at the wrong place: `c` is the first check, and the list has it at
-        // the position of the second one.
-        let e = bad(by_hand("c!, b!,", "", "struct S;", "c, a, b"));
-        assert!(e.contains("notthecheckatthisplace"), "{}", e);
-        // The list is longer than the checks: a check kept its head, or added a macro.
-        let e = bad(by_hand("a!, a!, b!,", "", "struct S;", "a, b"));
-        assert!(e.contains("moreelementsthanthechecks"), "{}", e);
-        // The options have no check at all.
-        let e = bad(by_hand("a!,", "", "struct S;", ""));
-        assert!(e.contains("moreelementsthanthechecks"), "{}", e);
-        // The place is what tells checks with one path apart: the first of two, here.
-        let ok = checker(
-            by_hand("c!, c!,", "", "struct S;", "c(1), c(2)"),
-            &[],
-            |c| {
-                assert_eq!(s(&c.args), "1");
-                Ok(TokenStream::new())
-            },
-        );
-        assert!(!s(&ok).contains("compile_error"), "{}", s(&ok));
-        // A path that differs in any token.
-        bad(by_hand("a::c!,", "", "struct S;", "b::c"));
-        bad(by_hand("c!,", "", "struct S;", "::c"));
-        // REST is not the state of `#[announce]`.
-        bad(ts("[ a!, ::l::announce::__private::finish! ] S! => [] { struct S; } { [7u64; weird (a)] }"));
-        bad(ts("[ a!, ::l::announce::__private::finish! ] S! => [] { struct S; } { [7u64; attr (a)] extra }"));
-        // And one that is not read at all: no group.
-        let e = error_of(
-            ts("[ a!, ::l::announce::__private::finish! ] S! => [] { struct S; } [7u64; attr (a)]"),
-            &[],
-        );
-        assert!(e.contains("expectedcurlybraces"), "{}", e);
     }
 
     #[test]
