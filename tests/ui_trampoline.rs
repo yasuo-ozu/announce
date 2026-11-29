@@ -292,6 +292,61 @@ pub mod gather_transformer {
     gathered! { [gathered!] (::announce::signature_only) G }
 }
 
+// A transformer that reports with proc-macro-error: `abort!`. `#[proc_macro_error]` replaces the
+// output of the macro with its errors and its dummy, and the transformer is built on
+// `transformer_with_dummy` with `proc_macro_error::set_dummy`, so the dummy is the call of the
+// next element with the entry as it came. The abort is not the end of the chain: `show!` runs,
+// and gets the entry untransformed (no `no_generics` in its META). Its error, which prints what
+// it got, is the proof; it is the second error.
+#[subcrate(
+    ::announce,
+    announce_test_derive = derive,
+    should_error = "generics are not supported",
+    should_spanned = "<T>",
+    should_error = "callback got: META [] ITEM pub struct S < T > (pub T);",
+    should_error = "aborting due to 2 previous errors\n"
+)]
+pub mod transformer_abort_still_calls_the_callback {
+    macro_rules! show {
+        (@announce_format "2" [$($l:tt)*] $($k:ident)::+ ! => [$($m:tt)*] { $($item:tt)* } $($rest:tt)*) => {
+            compile_error!(concat!(
+                "callback got: META [", stringify!($($m)*), "] ITEM ", stringify!($($item)*)
+            ));
+        };
+    }
+
+    #[announce::announce]
+    pub struct S<T>(pub T);
+
+    S! { [S!, announce_test_derive::abort_no_generics!, show!] }
+}
+
+// The same transformer built on the plain `transformer`: the abort replaces the call of the
+// next element, so the chain stops, and `show!` never runs. It is what `transformer_with_dummy`
+// prevents (the case above): the abort is the only error either way, and here the callback is
+// not told.
+#[subcrate(
+    ::announce,
+    announce_test_derive = derive,
+    should_error = "generics are not supported",
+    should_spanned = "<T>",
+    should_error = "aborting due to 1 previous error\n"
+)]
+pub mod transformer_abort_without_a_dummy_stops_the_chain {
+    macro_rules! show {
+        (@announce_format "2" [$($l:tt)*] $($k:ident)::+ ! => [$($m:tt)*] { $($item:tt)* } $($rest:tt)*) => {
+            compile_error!(concat!(
+                "callback got: META [", stringify!($($m)*), "] ITEM ", stringify!($($item)*)
+            ));
+        };
+    }
+
+    #[announce::announce]
+    pub struct S<T>(pub T);
+
+    S! { [S!, announce_test_derive::abort_no_generics_plain!, show!] }
+}
+
 #[subcrate(
     ::announce,
     announce_test_defs = defs,

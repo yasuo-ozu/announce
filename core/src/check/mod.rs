@@ -14,7 +14,8 @@
 //! check that owns no names. The check runs in the same call, on the item.
 //!
 //! - [`checker()`] is the body of a `#[proc_macro]` check. It answers the query, and runs the
-//!   check on the item, which it gives as a [`CheckInput`].
+//!   check on the item, which it gives as a [`CheckInput`]. [`checker_with_dummy()`] is the
+//!   same for a check that reports its errors with `proc-macro-error`.
 //! - To answer by hand, use [`Input`](crate::format::Input), which a query parses as, and
 //!   [`Input::answer`](crate::format::Input::answer).
 //! - [What an owned name matches](#what-an-owned-name-matches) says which attributes of an item a
@@ -37,6 +38,12 @@
 //!   names that the check owns added to the entry. The query goes on whether the closure
 //!   fails or not, so the item and its trampoline are emitted, and the error of the check is the
 //!   only error.
+//!
+//! A check reports an error by returning `Err` from the closure. One that reports with
+//! `proc-macro-error` (`abort!`, `emit_error!`) would lose the answer: when it reports an error,
+//! `#[proc_macro_error]` replaces the whole output of the macro with its errors and its dummy,
+//! and the item and its trampoline are not emitted. Such a check calls [`checker_with_dummy()`]
+//! with `proc_macro_error::set_dummy`, which makes the answer the dummy.
 //!
 //! ```
 //! # use announce_core as announce;
@@ -259,4 +266,4 @@
 pub(crate) mod finish;
 mod run;
 
-pub use run::{checker, owns, CheckInput};
+pub use run::{checker, checker_with_dummy, owns, CheckInput};

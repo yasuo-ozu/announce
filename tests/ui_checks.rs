@@ -57,6 +57,59 @@ pub mod check_error_keeps_the_item {
     }
 }
 
+// A check that reports with proc-macro-error: `abort!`. `#[proc_macro_error]` replaces the
+// output of the macro with its errors and its dummy, and the check is built on
+// `checker_with_dummy` with `proc_macro_error::set_dummy`, so the dummy is the answer to the
+// query. The abort is the only error: the query goes on, the item is emitted and the trampoline
+// exists (the call of `Pair!` below finds it).
+#[subcrate(
+    ::announce,
+    announce_test_derive = derive,
+    should_error = "this macro does not support tuple structs (here)",
+    should_spanned = "(u8, u8)",
+    should_error = "aborting due to 1 previous error\n"
+)]
+pub mod check_abort_keeps_the_item {
+    macro_rules! callback {
+        ($($t:tt)*) => {};
+    }
+
+    #[announce::announce(announce_test_derive::abort_no_tuple(here))]
+    pub struct Pair(u8, u8);
+
+    Pair! { [Pair!, callback!] }
+
+    fn announced<T: ?Sized + ::announce::Announce>() {}
+
+    pub fn main() {
+        let _ = Pair(1, 2);
+        announced::<Pair>();
+    }
+}
+
+// The same check built on the plain `checker`: the abort replaces the answer to the query, so the
+// item and its trampoline are not emitted, and the call of `Pair!` has no macro to find. It is
+// the cascade that `checker_with_dummy` prevents (the case above).
+#[subcrate(
+    ::announce,
+    announce_test_derive = derive,
+    should_error = "this macro does not support tuple structs (here)",
+    should_spanned = "(u8, u8)",
+    should_error = "cannot find macro `Pair` in this scope",
+    should_spanned = "Pair",
+    should_error = "aborting due to 2 previous errors\n"
+)]
+pub mod check_abort_without_a_dummy_loses_the_item {
+    macro_rules! callback {
+        ($($t:tt)*) => {};
+    }
+
+    #[announce::announce(announce_test_derive::abort_no_tuple_plain(here))]
+    pub struct Pair(u8, u8);
+
+    Pair! { [Pair!, callback!] }
+}
+
 // Two checks with one path, and different arguments: each gets its own, by its place in the
 // list, and each runs once.
 #[subcrate(

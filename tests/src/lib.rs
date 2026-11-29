@@ -86,7 +86,14 @@
 
 use subcrate::subcrate;
 
-#[subcrate(proc_macro, ::announce, ::syn, ::proc_macro2, ::template_quote)]
+#[subcrate(
+    proc_macro,
+    ::announce,
+    ::syn,
+    ::proc_macro2,
+    ::template_quote,
+    ::proc_macro_error
+)]
 pub mod derive {
     use proc_macro::TokenStream;
     use proc_macro2::TokenStream as TokenStream2;
@@ -255,6 +262,83 @@ pub mod derive {
             _ => Ok(TokenStream2::new()),
         })
         .into()
+    }
+
+    /// The check of `abort_no_tuple` and `abort_no_tuple_plain`: reports with `abort!`, which
+    /// `#[proc_macro_error]` turns into its errors and its dummy.
+    fn abort_on_tuple(ci: &mut announce::check::CheckInput) -> syn::Result<TokenStream2> {
+        if let syn::Item::Struct(s) = &ci.item {
+            if matches!(s.fields, syn::Fields::Unnamed(_)) {
+                proc_macro_error::abort!(
+                    s.fields,
+                    "this macro does not support tuple structs ({})",
+                    ci.args
+                );
+            }
+        }
+        Ok(TokenStream2::new())
+    }
+
+    /// Definition-side check that reports with `proc-macro-error`: rejects tuple structs, like
+    /// [`no_tuple`], with `abort!`. It is built on `checker_with_dummy`, with
+    /// `proc_macro_error::set_dummy`: the query goes on after the abort.
+    #[proc_macro]
+    #[proc_macro_error::proc_macro_error]
+    pub fn abort_no_tuple(input: TokenStream) -> TokenStream {
+        announce::check::checker_with_dummy(
+            input.into(),
+            &[],
+            proc_macro_error::set_dummy,
+            abort_on_tuple,
+        )
+        .into()
+    }
+
+    /// [`abort_no_tuple`] with the plain `checker`: `#[proc_macro_error]` drops the answer to
+    /// the query when it reports the error, so the item and its trampoline are not emitted.
+    /// It is the case that `checker_with_dummy` is for.
+    #[proc_macro]
+    #[proc_macro_error::proc_macro_error]
+    pub fn abort_no_tuple_plain(input: TokenStream) -> TokenStream {
+        announce::check::checker(input.into(), &[], abort_on_tuple).into()
+    }
+
+    /// The transformer of `abort_no_generics` and `abort_no_generics_plain`: aborts for an
+    /// item with generics, and tags the META of the others with `no_generics`.
+    fn abort_on_generics(
+        mut entry: announce::format::Entry,
+    ) -> syn::Result<announce::format::Entry> {
+        let item: syn::Item = syn::parse2(entry.item.clone())?;
+        if let syn::Item::Struct(s) = &item {
+            if !s.generics.params.is_empty() {
+                proc_macro_error::abort!(s.generics, "generics are not supported");
+            }
+        }
+        entry.meta.push(syn::parse_quote!(no_generics));
+        Ok(entry)
+    }
+
+    /// Transformer that reports with `proc-macro-error`: aborts for a struct with generics, and
+    /// adds `no_generics` to the META of the newest entry for the others. It is built on
+    /// `transformer_with_dummy`, with `proc_macro_error::set_dummy`: the next element of the list
+    /// gets the entry as it came after the abort.
+    #[proc_macro]
+    #[proc_macro_error::proc_macro_error]
+    pub fn abort_no_generics(input: TokenStream) -> TokenStream {
+        announce::transform::transformer_with_dummy(
+            input.into(),
+            proc_macro_error::set_dummy,
+            abort_on_generics,
+        )
+        .into()
+    }
+
+    /// [`abort_no_generics`] with the plain `transformer`: the abort ends the chain, and the
+    /// callbacks after it do not run.
+    #[proc_macro]
+    #[proc_macro_error::proc_macro_error]
+    pub fn abort_no_generics_plain(input: TokenStream) -> TokenStream {
+        announce::transform::transformer(input.into(), abort_on_generics).into()
     }
 
     /// Owns the attribute `my_lib`, and rejects `#[my_lib(bad)]` anywhere in the item.

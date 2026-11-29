@@ -17,9 +17,17 @@
 //! `#[announce]`: the caller chooses the transformer.
 //!
 //! - [`transformer()`] runs a transformer. It is the body of a `#[proc_macro]` that rewrites the
-//!   newest [`Entry`].
+//!   newest [`Entry`]. [`transformer_with_dummy()`] is the same for a transformer that reports
+//!   its errors with `proc-macro-error`.
 //! - [`signature_only()`] strips an item down to its signatures. Use it in a transformer that
 //!   does what `announce::signature_only!` does.
+//!
+//! A transformer reports an error by returning `Err` from its closure: the result is then a
+//! `compile_error!` alone, and the chain stops there. One that reports with `proc-macro-error`
+//! (`abort!`, `emit_error!`) must call [`transformer_with_dummy()`] with
+//! `proc_macro_error::set_dummy` instead: when it reports an error, `#[proc_macro_error]`
+//! replaces the whole output of the macro with its errors and its dummy, so without a dummy the
+//! callbacks after the transformer never run.
 
 use crate::format::{Entry, Input};
 use crate::tokens::contains_ident;
@@ -40,6 +48,11 @@ use template_quote::quote;
 /// the attribute query that `#[announce]` sends to its checks ([`Input::is_attrs_query`]), there
 /// is no entry, the transformer is the last element of the list, or `f` fails) becomes a
 /// `compile_error!`, so the result can be returned from the proc macro as it is.
+///
+/// A transformer reports an error by returning `Err`, as above. One built on `proc-macro-error`
+/// (`abort!`, `emit_error!`) must use [`transformer_with_dummy`] with
+/// `proc_macro_error::set_dummy` instead: when it reports an error, proc-macro-error replaces
+/// the whole output of the macro, so the chain stops and the callbacks after it never run.
 ///
 /// ```
 /// # use announce_core as announce;
@@ -103,6 +116,118 @@ use template_quote::quote;
 /// assert!(run(query).contains("attribute query"));
 /// ```
 pub fn transformer(input: TokenStream, f: impl FnOnce(Entry) -> Result<Entry>) -> TokenStream {
+    transform(input, None::<fn(TokenStream)>, f)
+}
+
+/// [`transformer`] for a transformer that reports its errors with `proc-macro-error`, or with
+/// another crate that replaces the whole output of the macro when it reports an error. It takes
+/// a hook, `dummy`, that sets the *dummy*: the tokens that such a crate emits, after its errors,
+/// instead of what the macro returned.
+///
+/// # Why a dummy
+///
+/// `#[proc_macro_error]` catches an `abort!`, and when it holds any error (also one of an
+/// `emit_error!`, which does not abort) the output of the macro is its errors followed by the
+/// dummy, and **nothing that the function returned**. The output of a transformer is the call of
+/// the next element of the list. Lost, the chain stops: the callbacks after the transformer never
+/// run, and whatever they emit is missing, beside the error of the transformer.
+///
+/// So the dummy is the call of the next element, as if the transformer had not touched the
+/// entry: the input forwarded ([`Input::forward`]) with the newest entry **untransformed**. The
+/// callbacks then run on the entry as the definition gave it, and the error of the transformer is
+/// the only error. announce does not depend on proc-macro-error: the setter is the argument
+/// `dummy`.
+///
+/// # What it does
+///
+/// - `dummy` is called once with that forward, **before** `f` runs, so an `abort!` in `f` finds
+///   it set. Its return value is ignored: `proc_macro_error::set_dummy` (it returns
+///   `Option<TokenStream>`) can be passed as it is.
+/// - It is called only when the forward exists: the input parses and is not the attribute query,
+///   it has a newest entry, and the transformer is not the last element of the list. In the other
+///   cases the result is a `compile_error!`, as for `transformer`, and `dummy` is not called
+///   (`f` still runs when the transformer is the last element, as it does there).
+/// - The rest is what [`transformer`] does, which writes no forward for a dummy.
+///
+/// ```
+/// # use announce_core as announce;
+/// # use proc_macro2 as proc_macro;
+/// # // A stand-in for the crate `proc_macro_error`, so that this doctest does not depend on it:
+/// # // `abort!` unwinds, `set_dummy` keeps the dummy, and `entry` is what the attribute
+/// # // `#[proc_macro_error]` does around the body: the output is the dummy after an abort.
+/// # mod proc_macro_error {
+/// #     use proc_macro2::TokenStream;
+/// #     use std::cell::RefCell;
+/// #     thread_local!(static DUMMY: RefCell<Option<TokenStream>> = RefCell::new(None));
+/// #     pub fn set_dummy(dummy: TokenStream) -> Option<TokenStream> {
+/// #         DUMMY.with(|d| d.replace(Some(dummy)))
+/// #     }
+/// #     macro_rules! abort {
+/// #         ($span:expr, $msg:expr) => {{
+/// #             let _ = &$span;
+/// #             std::panic::resume_unwind(Box::new($msg))
+/// #         }};
+/// #     }
+/// #     pub(crate) use abort;
+/// #     pub fn entry(body: impl FnOnce() -> TokenStream) -> TokenStream {
+/// #         let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(body));
+/// #         let dummy = DUMMY.with(|d| d.borrow_mut().take());
+/// #         out.unwrap_or_else(|_| dummy.unwrap_or_default())
+/// #     }
+/// # }
+/// /// Rejects a struct with generics, with `abort!`.
+/// # const _: &str = stringify! {
+/// #[proc_macro]
+/// #[proc_macro_error::proc_macro_error]
+/// # };
+/// pub fn no_generics(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
+///     announce::transform::transformer_with_dummy(
+///         input.into(),
+///         // The next element gets the entry as it was if `abort!` ends the transformer.
+///         proc_macro_error::set_dummy,
+///         |mut entry| {
+///             let item: syn::ItemStruct = syn::parse2(entry.item.clone())?;
+///             if !item.generics.params.is_empty() {
+///                 proc_macro_error::abort!(item.generics, "generics are not supported");
+///             }
+///             entry.meta.push(syn::parse_quote!(no_generics));
+///             Ok(entry)
+///         },
+///     )
+///     .into()
+/// }
+/// #
+/// # let run = |input: proc_macro2::TokenStream| {
+/// #     proc_macro_error::entry(|| no_generics(input)).to_string()
+/// # };
+/// # let ok = run(syn::parse_quote! { [t!, cb!] a::S! => [] { struct S; } REST });
+/// # assert!(ok.starts_with("cb !") && ok.contains("[no_generics]"), "{}", ok);
+/// # // After the abort, the output is the call of `cb!` with the entry as it was.
+/// # let aborted = run(syn::parse_quote! { [t!, cb!] a::S! => [] { struct S<T>(T); } REST });
+/// # assert!(aborted.starts_with("cb !") && aborted.contains("struct S < T > (T) ;"), "{}", aborted);
+/// # assert!(!aborted.contains("no_generics"), "{}", aborted);
+/// ```
+pub fn transformer_with_dummy<R>(
+    input: TokenStream,
+    dummy: impl FnOnce(TokenStream) -> R,
+    f: impl FnOnce(Entry) -> Result<Entry>,
+) -> TokenStream {
+    transform(
+        input,
+        Some(|forward| {
+            dummy(forward);
+        }),
+        f,
+    )
+}
+
+/// [`transformer`] and [`transformer_with_dummy`]: without a hook, the forward for the dummy is
+/// not written at all.
+fn transform(
+    input: TokenStream,
+    dummy: Option<impl FnOnce(TokenStream)>,
+    f: impl FnOnce(Entry) -> Result<Entry>,
+) -> TokenStream {
     let run = || -> Result<TokenStream> {
         let mut input: Input = syn::parse2(input)?;
         input.refuse_query("transformer")?;
@@ -113,6 +238,13 @@ pub fn transformer(input: TokenStream, f: impl FnOnce(Entry) -> Result<Entry>) -
                 "announce: a transformer must come after the definition it transforms",
             )
         })?;
+        // The chain as it stands, with the newest entry as it came: set before `f` runs, so
+        // that it is what the call to the next element is if `f` aborts.
+        if let Some(dummy) = dummy {
+            if let Some(forward) = input.forward() {
+                dummy(forward);
+            }
+        }
         input.entries[0] = f(newest)?;
         input.forward().ok_or_else(|| {
             Error::new(
@@ -227,5 +359,153 @@ mod tests {
         assert!(err.contains("mustcomeafter"), "{}", err);
         let err = run(syn::parse_quote! { [t!] a::S! => [] { struct S; } REST });
         assert!(err.contains("cannotbethelast"), "{}", err);
+    }
+
+    type Log = std::cell::RefCell<Vec<String>>;
+
+    /// `transformer_with_dummy` with a hook that logs `dummy: TOKENS` and a transformer that
+    /// logs `transform` and tags the entry. The result is the tokens, as printed.
+    fn run_logged(input: TokenStream, log: &Log) -> String {
+        squash(transformer_with_dummy(
+            input,
+            |dummy| log.borrow_mut().push(format!("dummy: {}", squash(dummy))),
+            |mut entry| {
+                log.borrow_mut().push("transform".to_string());
+                entry.meta.push(syn::parse_quote!(seen));
+                Ok(entry)
+            },
+        ))
+    }
+
+    #[test]
+    fn the_dummy_is_the_forward_of_the_unchanged_input_set_once_before_the_transformer() {
+        let input = || -> TokenStream {
+            syn::parse_quote! {
+                [t!, cb!, last!] b::T! => [x] { struct T; } a::S! => [] { struct S; } REST
+            }
+        };
+        let log = Log::default();
+        let out = run_logged(input(), &log);
+        // What the next element gets if the transformer does not change anything.
+        let forward = squash(syn::parse2::<Input>(input()).unwrap().forward().unwrap());
+        assert!(forward.starts_with("cb!{") && forward.contains("b::T!=>[x]{structT;}"));
+        // Once, before the transformer, with exactly that.
+        assert_eq!(
+            *log.borrow(),
+            [format!("dummy: {}", forward), "transform".into()]
+        );
+        // The output has the rewritten entry, so it is not the dummy.
+        assert!(out.contains("b::T!=>[x,seen]{structT;}"), "{}", out);
+        assert_ne!(out, forward);
+    }
+
+    #[test]
+    fn the_dummy_is_what_the_output_is_when_the_transformer_changes_nothing() {
+        let input = || -> TokenStream {
+            syn::parse_quote! { [t!, cb!] a::S! => [] { struct S; } REST }
+        };
+        let dummy = Log::default();
+        let out = squash(transformer_with_dummy(
+            input(),
+            |d| dummy.borrow_mut().push(squash(d)),
+            Ok,
+        ));
+        assert_eq!(*dummy.borrow(), [out]);
+    }
+
+    #[test]
+    fn the_dummy_is_set_when_the_transformer_fails() {
+        let log = Log::default();
+        let out = squash(transformer_with_dummy(
+            syn::parse_quote! { [t!, cb!] a::S! => [] { struct S; } REST },
+            |dummy| log.borrow_mut().push(squash(dummy)),
+            |_| Err(Error::new(proc_macro2::Span::call_site(), "no good")),
+        ));
+        // The error is the result, as with `transformer`, and the dummy was set before it.
+        assert!(
+            out.starts_with("::core::compile_error!") && out.contains("nogood"),
+            "{}",
+            out
+        );
+        assert_eq!(log.borrow().len(), 1);
+        assert!(
+            log.borrow()[0].starts_with("cb!{") && log.borrow()[0].contains("a::S!=>[]{structS;}")
+        );
+    }
+
+    #[test]
+    fn the_dummy_is_not_set_when_there_is_no_forward() {
+        let never = |_: TokenStream| unreachable!("the dummy must not be set");
+        let attrs_query: TokenStream =
+            syn::parse_quote! { [t!, ::announce::__private::finish!] S! => [] { struct S; } };
+        let cases: Vec<(&str, TokenStream, &str)> = vec![
+            // No newest entry.
+            (
+                "no entry",
+                syn::parse_quote! { [t!, cb!] REST },
+                "mustcomeafter",
+            ),
+            // No next element: the transformer is the last one.
+            (
+                "last element",
+                syn::parse_quote! { [t!] a::S! => [] { struct S; } REST },
+                "cannotbethelast",
+            ),
+            // The attribute query is for checks.
+            ("attribute query", attrs_query, "attributequery"),
+        ];
+        for (what, input, wanted) in cases {
+            let plain = squash(transformer(input.clone(), Ok));
+            let out = squash(transformer_with_dummy(input, never, Ok));
+            assert_eq!(out, plain, "{}", what);
+            assert!(
+                out.starts_with("::core::compile_error!"),
+                "{}: {}",
+                what,
+                out
+            );
+            assert!(out.contains(wanted), "{}: {}", what, out);
+        }
+        // Not an input at all.
+        let out = squash(transformer_with_dummy(TokenStream::new(), never, |_| {
+            unreachable!("no input")
+        }));
+        assert!(out.starts_with("::core::compile_error!"), "{}", out);
+        // With no next element `f` still runs, as it does for `transformer`, and its error
+        // is the result.
+        let ran = std::cell::Cell::new(false);
+        let out = squash(transformer_with_dummy(
+            syn::parse_quote! { [t!] a::S! => [] { struct S; } REST },
+            never,
+            |_| {
+                ran.set(true);
+                Err(Error::new(proc_macro2::Span::call_site(), "no good"))
+            },
+        ));
+        assert!(ran.get() && out.contains("nogood"), "{}", out);
+    }
+
+    #[test]
+    fn transformer_is_transformer_with_a_hook_that_does_nothing() {
+        let input = || -> TokenStream {
+            syn::parse_quote! { [t!, cb!] b::T! => [x] { struct T; } a::S! => [] { struct S; } REST }
+        };
+        let tag = |mut entry: Entry| {
+            entry.meta.push(syn::parse_quote!(seen));
+            Ok(entry)
+        };
+        let fail = |_: Entry| Err(Error::new(proc_macro2::Span::call_site(), "no good"));
+        assert_eq!(
+            squash(transformer(input(), tag)),
+            squash(transformer_with_dummy(input(), |_| (), tag))
+        );
+        assert_eq!(
+            squash(transformer(input(), tag)),
+            "cb!{@announce_format\"2\"[cb!]b::T!=>[x,seen]{structT;}a::S!=>[]{structS;}REST}"
+        );
+        assert_eq!(
+            squash(transformer(input(), fail)),
+            squash(transformer_with_dummy(input(), |_| (), fail))
+        );
     }
 }
