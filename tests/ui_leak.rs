@@ -37,7 +37,6 @@ pub mod leak_errors {
         (@announce_format "2" [ $($hp:ident)? $(:: $hs:ident)* ! , $($np:ident)? $(:: $ns:ident)* ! $(, $($rest:tt)*)? ] $key:ident ! => [ $($meta:tt)* ] { $($item:tt)* } $state:tt) => {
             $($np)? $(:: $ns)* ! { @announce_format "2" [ $($np)? $(:: $ns)* ! $(, $($rest)*)? ] $key ! => [ $($meta)* ] { $($item)* } $state }
         };
-        (@announce_format "2" ($($args:tt)*), $($item:tt)*) => {};
     }
     ::announce::define_repeater!(crate::__repeater);
     pub mod inner {

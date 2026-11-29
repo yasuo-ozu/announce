@@ -453,8 +453,8 @@ impl Input {
     /// - the call is not the attribute query ([`is_attrs_query`](Self::is_attrs_query));
     /// - the query has not exactly one entry.
     ///
-    /// [`checker`](crate::check::checker) does this for a proc-macro check. The
-    /// [module docs](crate::check#the-query) have the protocol.
+    /// [`checker`](crate::check::checker) does this for a proc-macro check, and also runs the
+    /// check. The [module docs](crate::check#the-query) have the protocol.
     ///
     /// ```
     /// # use announce_core as announce;
@@ -475,7 +475,8 @@ impl Input {
             .unwrap_or_else(|e| e.to_compile_error())
     }
 
-    fn try_answer(&self, owned: &[Ident]) -> Result<TokenStream> {
+    /// [`answer`](Self::answer) with the error returned as a [`syn::Error`].
+    pub(crate) fn try_answer(&self, owned: &[Ident]) -> Result<TokenStream> {
         let here = Span::call_site();
         let owned = OwnedAttrs::from_idents(owned.iter().cloned());
         owned.check_names()?;
@@ -487,7 +488,7 @@ impl Input {
             return Err(syn::Error::new(here, "announce: the attribute query has no macro to call after this check: the list ends with this check, and `finish!` must end it. A check before this one forwarded too little of its list"));
         }
         if !self.is_attrs_query() {
-            return Err(syn::Error::new(here, "announce: this check received a call that is neither its own input, `(ARGS), ITEM`, nor the attribute query that `#[announce]` sends first (the last element of the list of the query is the `finish!` of announce). If it is the query, a check before this one dropped the end of its list. See the `announce::check` docs"));
+            return Err(syn::Error::new(here, "announce: this check received a call that is not the attribute query that `#[announce]` sends (the last element of the list of the query is the `finish!` of announce). If it is the query, a check before this one dropped the end of its list. See the `announce::check` docs"));
         }
         let entry = match self.entries.as_slice() {
             [entry] => entry,
@@ -685,7 +686,7 @@ mod tests {
         };
         // Not the query: a callback call, and a list that lost its end.
         let call: Input = syn::parse_quote! { [a!, b!] S! => [] { struct S; } };
-        assert!(err(call, &[]).contains("neitheritsowninput"));
+        assert!(err(call, &[]).contains("isnottheattributequery"));
         // Not exactly one entry.
         let none: Input = syn::parse_quote! { [a!, ::p::__private::finish!] };
         assert!(err(none, &[]).contains("exactlyoneentry"));

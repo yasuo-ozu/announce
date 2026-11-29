@@ -159,12 +159,11 @@
 //! - A trampoline can get two more prefixes after the format prefix, before the rest of the
 //!   input: `@announce_format "2" @__announce_self { PATH } @__announce_dollar { $ } ..`. Only
 //!   trampolines and [`redirect`] use them. Parsing an [`Input`] skips them.
-//! - The calls that announce makes to a check have the prefix too: the query,
-//!   `@announce_format "2" [..] NAME! => [..] { ITEM } REST`, and the check itself,
-//!   `@announce_format "2" (ARGS), ITEM` ([`check`](crate::check)). The query is an ordinary
-//!   [`Input`] with one entry. [`Input::is_attrs_query`] tells it from a callback call, and only
-//!   a check answers it ([`Input::answer`]): a callback or a transformer that gets one reports
-//!   an error.
+//! - The call that announce makes to a check has the prefix too: the query,
+//!   `@announce_format "2" [..] NAME! => [..] { ITEM } REST` ([`check`](crate::check)). The query
+//!   is an ordinary [`Input`] with one entry. [`Input::is_attrs_query`] tells it from a callback
+//!   call, and only a check answers it ([`Input::answer`]): a callback or a transformer that gets
+//!   one reports an error. It is the only call that a check gets: the check runs in it.
 //!
 //! The *runner* is a hidden attribute that `#[announce]` puts on an item that has other
 //! attributes. It is not a call of a chain, so it has no `@announce_format`. Its arguments have
@@ -343,7 +342,7 @@ mod tests {
     /// The attribute query for `S`, as it reaches the check `me!`, after `prefix`.
     fn query(prefix: TokenStream) -> TokenStream {
         template_quote::quote! {
-            #prefix [ me!, ::f::__private::finish! ] S! => [] { struct S; } { st }
+            #prefix [ me!, ::f::__private::finish! ] S! => [] { struct S; } { [7u64; attr (me)] }
         }
     }
 
@@ -427,7 +426,7 @@ mod tests {
         starts(checker(
             query(TokenStream::new()),
             &[syn::parse_quote!(a)],
-            |_| unreachable!(),
+            |_| Ok(TokenStream::new()),
         ));
     }
 
@@ -501,11 +500,9 @@ mod tests {
     #[test]
     fn check_answers_a_query_with_the_prefix_and_without_it() {
         let answer = |tokens: TokenStream| {
-            s(checker(
-                tokens,
-                &[syn::parse_quote!(my_lib)],
-                |_| unreachable!(),
-            ))
+            s(checker(tokens, &[syn::parse_quote!(my_lib)], |_| {
+                Ok(TokenStream::new())
+            }))
         };
         let with = answer(query(format_prefix()));
         let without = answer(query(TokenStream::new()));
@@ -513,7 +510,7 @@ mod tests {
         assert_eq!(
             with,
             format!(
-                "::f::__private::finish!{{{}[::f::__private::finish!]S!=>[attrs(my_lib),]{{structS;}}{{st}}}}",
+                "::f::__private::finish!{{{}[::f::__private::finish!]S!=>[attrs(my_lib),]{{structS;}}{{[7u64;attr(me)]}}}}",
                 PREFIX
             )
         );

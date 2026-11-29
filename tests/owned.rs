@@ -102,10 +102,12 @@ impl d::Tr<u8> for Impl {
 
 #[test]
 fn the_check_sees_the_attributes_in_source_order() {
-    // The checks saw the item with `cfg_attr` evaluated in the defining crate.
+    // The checks see the item as written: `cfg_attr` and `cfg` are not evaluated for them. So
+    // `my_lib(from_cfg_attr)`, which a `cfg_attr` gives, is not seen (the payload has it:
+    // see below), and `my_lib(only_with_x)` is seen on a field that a `cfg` removes.
     assert_eq!(
         d::SEEN_FIELDS,
-        ["my_lib(skip)", "my_lib::tag=\"x\"", "my_lib(from_cfg_attr)"]
+        ["my_lib(skip)", "my_lib::tag=\"x\"", "my_lib(only_with_x)"]
     );
     assert_eq!(
         d::SEEN_CHOICE,

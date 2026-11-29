@@ -243,7 +243,7 @@ pub mod derive {
         }
     }
 
-    /// Definition-side check: rejects tuple structs. `no_tuple! { (ARGS), ITEM }`.
+    /// Definition-side check: rejects tuple structs, `#[announce(no_tuple(ARGS))]`.
     /// It owns no attributes, and answers the attribute query all the same.
     #[proc_macro]
     pub fn no_tuple(input: TokenStream) -> TokenStream {
@@ -350,10 +350,9 @@ pub mod derive {
     /// and answers with `Input::answer`, which drops the head and calls the next element.
     #[proc_macro]
     pub fn head_probe(input: TokenStream) -> TokenStream {
-        use announce::check::CheckCall;
         use announce::format::Cont;
-        match syn::parse::<CheckCall>(input) {
-            Ok(CheckCall::Query(q)) => {
+        match syn::parse::<announce::format::Input>(input) {
+            Ok(q) => {
                 let is_me = matches!(
                     q.list.0.first(),
                     Some(Cont::Bang(p)) if p.segments.last().map_or(false, |s| s.ident == "head_probe")
@@ -376,16 +375,6 @@ pub mod derive {
                 }
                 q.answer(&[syn::parse_quote!(probed)]).into()
             }
-            Ok(CheckCall::Run(_)) => TokenStream::new(),
-            Err(e) => e.to_compile_error().into(),
-        }
-    }
-
-    /// A check that parses `CheckInput` and does not answer the attribute query.
-    #[proc_macro]
-    pub fn old_style_check(input: TokenStream) -> TokenStream {
-        match syn::parse::<announce::check::CheckInput>(input) {
-            Ok(_) => TokenStream::new(),
             Err(e) => e.to_compile_error().into(),
         }
     }
@@ -904,7 +893,7 @@ pub mod derive {
         })
     }
 
-    /// A check that leaves a mark where it runs: `tick! { (NAME), ITEM }` emits
+    /// A check that leaves a mark where it runs: `#[announce(tick(NAME))]` emits
     /// `pub const TICK_<ITEM>_<NAME>: u8 = 0;`, so a check that ran twice for one item is
     /// an error (the constant would be defined twice). It owns no attributes.
     #[proc_macro]
@@ -994,9 +983,8 @@ pub mod derive {
     /// the names. (A thread-local counter: the compiler expands macros on one thread.)
     #[proc_macro]
     pub fn count_query(input: TokenStream) -> TokenStream {
-        use announce::check::CheckCall;
-        match syn::parse::<CheckCall>(input) {
-            Ok(CheckCall::Query(q)) => {
+        match syn::parse::<announce::format::Input>(input) {
+            Ok(q) => {
                 let item = queried_item(&q);
                 let n = QUERIES.with(|c| {
                     let mut c = c.borrow_mut();
@@ -1010,7 +998,6 @@ pub mod derive {
                 )])
                 .into()
             }
-            Ok(CheckCall::Run(_)) => TokenStream::new(),
             Err(e) => e.to_compile_error().into(),
         }
     }
@@ -1333,20 +1320,20 @@ pub mod defs {
             pub a: u8,
         }
 
-        /// A check that records the item it receives, next to the item.
+        /// A check that records the item it receives, next to the item. It does its work in
+        /// its arm for the query, which is the only call a check gets.
         #[macro_export]
         #[doc(hidden)]
         macro_rules! record_item {
             (@announce_format "2" [ $($hp:ident)? $(:: $hs:ident)* ! , $($np:ident)? $(:: $ns:ident)* ! $(, $($rest:tt)*)? ] $key:ident ! => [ $($meta:tt)* ] { $($item:tt)* } $state:tt) => {
-                $($np)? $(:: $ns)* ! { @announce_format "2" [ $($np)? $(:: $ns)* ! $(, $($rest)*)? ] $key ! => [ $($meta)* ] { $($item)* } $state }
-            };
-            (@announce_format "2" ($($args:tt)*), $($item:tt)*) => {
                 /// What the check received.
                 pub const CHECKED: &str = stringify!($($item)*);
+                $($np)? $(:: $ns)* ! { @announce_format "2" [ $($np)? $(:: $ns)* ! $(, $($rest)*)? ] $key ! => [ $($meta)* ] { $($item)* } $state }
             };
         }
 
-        /// The checks get the payload: no docs by default, with docs = true the docs.
+        /// The checks get the item as written: with its docs, whatever `docs = true` says
+        /// (that is for the payload that callbacks get).
         pub mod checked {
             use super::announce;
 
@@ -2322,9 +2309,11 @@ pub mod defs {
 
         // ---- checks run once each --------------------------------------------------
 
-        /// Both announcements list `tick(shared)`: an exact duplicate, run once.
+        /// Each announcement runs its checks, once. (A check that both of them list would run
+        /// twice, and a `tick` would define its constant twice: see `SameCheckTwice` in
+        /// `runner`, and `QueriedTwice` in `paths`, for such a check.)
         #[announce(tick(left), tick(shared), meta = merge::a)]
-        #[::announce::announce(tick(shared), tick(right), meta = merge::b)]
+        #[::announce::announce(tick(right), meta = merge::b)]
         pub struct Ticked(pub u8);
 
         /// The query for the owned attributes comes before the announcement can move.
@@ -2429,13 +2418,12 @@ pub mod defs {
         use announce::announce;
 
         /// A check written with `macro_rules!`: it forwards the attribute query and adds
-        /// `rules` (the one arm every check needs), and does nothing else.
+        /// `rules` (its one arm, for the query), and does nothing else.
         #[macro_export]
         macro_rules! rules_check {
             (@announce_format "2" [ $($hp:ident)? $(:: $hs:ident)* ! , $($np:ident)? $(:: $ns:ident)* ! $(, $($rest:tt)*)? ] $key:ident ! => [ $($meta:tt)* ] { $($item:tt)* } $state:tt) => {
                 $($np)? $(:: $ns)* ! { @announce_format "2" [ $($np)? $(:: $ns)* ! $(, $($rest)*)? ] $key ! => [ $($meta)* attrs(rules), ] { $($item)* } $state }
             };
-            (@announce_format "2" ($($args:tt)*), $($item:tt)*) => {};
         }
 
         /// A `macro_rules!` check that owns nothing: it forwards the state unchanged.
@@ -2444,7 +2432,6 @@ pub mod defs {
             (@announce_format "2" [ $($hp:ident)? $(:: $hs:ident)* ! , $($np:ident)? $(:: $ns:ident)* ! $(, $($rest:tt)*)? ] $key:ident ! => [ $($meta:tt)* ] { $($item:tt)* } $state:tt) => {
                 $($np)? $(:: $ns)* ! { @announce_format "2" [ $($np)? $(:: $ns)* ! $(, $($rest)*)? ] $key ! => [ $($meta)* ] { $($item)* } $state }
             };
-            (@announce_format "2" ($($args:tt)*), $($item:tt)*) => {};
         }
 
         /// A `macro_rules!` check that does not write `@announce_format "2"` when it
@@ -2456,7 +2443,6 @@ pub mod defs {
             ($(@announce_format "2")? [ $($hp:ident)? $(:: $hs:ident)* ! , $($np:ident)? $(:: $ns:ident)* ! $(, $($rest:tt)*)? ] $key:ident ! => [ $($meta:tt)* ] { $($item:tt)* } $state:tt) => {
                 $($np)? $(:: $ns)* ! { [ $($np)? $(:: $ns)* ! $(, $($rest)*)? ] $key ! => [ $($meta)* attrs(unprefixed), ] { $($item)* } $state }
             };
-            ($(@announce_format "2")? ($($args:tt)*), $($item:tt)*) => {};
         }
 
         /// A `macro_rules!` check that asserts, with its pattern, that the list of the
@@ -2469,7 +2455,6 @@ pub mod defs {
             (@announce_format "2" [ crate::head_check ! , $($np:ident)? $(:: $ns:ident)* ! $(, $($rest:tt)*)? ] $key:ident ! => [ $($meta:tt)* ] { $($item:tt)* } $state:tt) => {
                 $($np)? $(:: $ns)* ! { @announce_format "2" [ $($np)? $(:: $ns)* ! $(, $($rest)*)? ] $key ! => [ $($meta)* attrs(head_seen), ] { $($item)* } $state }
             };
-            (@announce_format "2" ($($args:tt)*), $($item:tt)*) => {};
         }
 
         /// Attributes on every kind of position of a struct. The definer is not built with
@@ -2483,7 +2468,9 @@ pub mod defs {
             #[my_lib::tag = "x"]
             #[doc = "a documented field"]
             pub c: u8,
-            // `cfg_attr` is evaluated first: only the one that holds is seen.
+            // The check sees the item as written, before `cfg_attr` and `cfg` are evaluated: it
+            // does not see what a `cfg_attr` gives (`d`, `e`), and sees an owned attribute on
+            // a field that a `cfg` removes (`f`). The payload has the item evaluated.
             #[cfg_attr(not(test), my_lib(from_cfg_attr))]
             pub d: u8,
             #[cfg_attr(test, my_lib(from_cfg_attr_x))]
@@ -3370,8 +3357,8 @@ pub mod defs {
             B(#[other(field)] u8),
         }
 
-        /// `record_attrs` records what it sees: the attributes with their `cfg_attr` evaluated, in
-        /// source order.
+        /// `record_attrs` records what it sees: the owned attributes as written, in source order
+        /// (`cfg_attr` and `cfg` are not evaluated for a check).
         #[ann(record_attrs, meta = runner::a)]
         #[cfg_attr(not(test), my_lib(outer_cfg_attr))]
         #[ann(count_query)]
@@ -3405,9 +3392,9 @@ pub mod defs {
         #[announce(meta = runner::b)]
         pub struct RunQueriedWithDerive(pub u8);
 
-        /// Each check runs once.
+        /// Each announcement runs its checks, once.
         #[ann(tick(left), tick(shared), meta = runner::a)]
-        #[ann(tick(shared), tick(right), meta = runner::b)]
+        #[ann(tick(right), meta = runner::b)]
         pub struct Ticked(pub u8);
 
         // ---- the other items -----------------------------------------------------------------

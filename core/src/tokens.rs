@@ -47,6 +47,12 @@ pub(crate) fn error_with_item(message: String, item: &TokenStream) -> TokenStrea
     out
 }
 
+/// The tokens as text without whitespace: two streams of the same tokens have the same text,
+/// however their spacing was written.
+pub(crate) fn compact(ts: &TokenStream) -> String {
+    ts.to_string().split_whitespace().collect()
+}
+
 /// Whether `ts` has the identifier `word` at any depth. A raw `r#word` is not `word`.
 pub(crate) fn contains_ident(ts: TokenStream, word: &str) -> bool {
     ts.into_iter().any(|tt| match tt {

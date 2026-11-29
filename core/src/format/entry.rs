@@ -14,8 +14,8 @@ use type_leak::ErrorItem;
 ///
 /// It is also one check or `meta = ..` entry of `#[announce(..)]` before it is listed
 /// (`announce::machinery::Check` is this type). As a check
-/// (`#[announce(my_lib::check(args))]`) it runs at the definition, as
-/// `path! { @announce_format "2" (args), ITEM }`. As a `meta` entry it is only listed in `META`.
+/// (`#[announce(my_lib::check(args))]`) it runs at the definition, once, with `args` and the item
+/// as written (`announce::check::checker`). As a `meta` entry it is only listed in `META`.
 #[derive(Clone, Debug)]
 pub struct Meta {
     /// `path` of `path(args)`.

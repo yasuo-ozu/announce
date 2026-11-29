@@ -60,7 +60,8 @@
 //! # `#[announce(ARGS)]`
 //!
 //! 1. If it has checks, it asks them which attributes they own (the query; it runs once for an
-//!    announcement). See [`crate::check::finish`].
+//!    announcement), and they run on the item as written, in the same call. See
+//!    [`crate::check::finish`].
 //! 2. An item that has no other outer attribute that could expand has nothing to wait for: the
 //!    trampoline is generated at once, and no runner is put on the item. Documentation (`///` is
 //!    the attribute `doc`), `#[repr(..)]` and the like cannot expand (see [`INERT`]: built-in

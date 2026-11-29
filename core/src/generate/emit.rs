@@ -1,8 +1,8 @@
 //! What the capture derive emits for an item, [`emit`]: the trampoline, the `Announce`
-//! impl, the checks and the rest.
+//! impl and the rest.
 
 use super::arms::trampoline_with;
-use super::{compiled, ident_vis, plain, Pass, Prepared, CFG, CUT_CFG, DOC};
+use super::{compiled, ident_vis, Pass, Prepared, CFG, CUT_CFG, DOC};
 use crate::format::OwnedAttrs;
 use crate::options::Options;
 use crate::timing::Timer;
@@ -224,16 +224,6 @@ pub(crate) fn emit(
 
     // What the compiler sees: without the owned attributes, with the docs.
     let real_item = real_item(prep, opts, owned);
-    // What callbacks and checks get: the same item, without its docs unless
-    // `docs = true` (a smaller trampoline). Made only for the checks; the
-    // trampoline makes its payload in its own pass.
-    let checks_item = (!opts.checks.is_empty()).then(|| plain(prep));
-    let format = crate::format::format_prefix();
-    let checks = opts.checks.iter().map(|c| {
-        let p = &c.path;
-        let a = c.args.clone().unwrap_or_default();
-        quote! { #p! { #format (#a), #checks_item } }
-    });
     // A mock is not emitted, but it is type-checked where it is written. A block is no module,
     // so the names in it resolve as at the item (`super::`, `self::`, private items, the items
     // of a function body), and nothing can name the item from outside. `const _` is also where
@@ -270,27 +260,17 @@ pub(crate) fn emit(
         _ => TokenStream::new(),
     };
     t.step("analysis");
-    let payload = match &checks_item {
-        // The item of the checks has lost what the payload loses already.
-        Some(plain) => (
-            plain,
-            Pass {
-                cut: 0,
-                watch: false,
-                escape: true,
-                krate: true,
-            },
-        ),
-        None => (
-            &prep.printed,
-            Pass {
-                cut: CFG | DOC,
-                watch: prep.found.any(),
-                escape: true,
-                krate: true,
-            },
-        ),
-    };
+    // What callbacks get: the item without its `#[cfg]`s and its docs (unless `docs = true`),
+    // made together with the escapes in the pass that counts the tokens.
+    let payload = (
+        &prep.printed,
+        Pass {
+            cut: CFG | DOC,
+            watch: prep.found.any(),
+            escape: true,
+            krate: true,
+        },
+    );
     let tramp = trampoline_with(&ident, &vis, opts, owned, random, payload, leak_meta, t);
 
     Ok(quote! {
@@ -299,7 +279,6 @@ pub(crate) fn emit(
         #leak_impls
         #assertions
         #here
-        #(#checks)*
         #mock_copy
         #marker
     })
@@ -314,15 +293,13 @@ mod tests {
 
     /// Everything the `__Capture` derive emits for one cfg-evaluated item.
     ///
-    /// `owned` are the attribute names that the checks own. The payload and the
-    /// checks get the item with those attributes, since callbacks and checks read
-    /// them. The copies that rustc compiles lose them: the real item (which this
-    /// emits, instead of `#[announce]`, whenever there is anything to remove) and
-    /// the copy of a `mock`.
+    /// `owned` are the attribute names that the checks own. The payload gets the item with those
+    /// attributes, since callbacks read them. The copies that rustc compiles lose them: the real
+    /// item (which this emits, instead of `#[announce]`, whenever there is anything to remove)
+    /// and the copy of a `mock`.
     ///
-    /// The payload and the checks also lose the string doc attributes, unless
-    /// `opts.docs` is set; they get the same item. The copies that rustc compiles
-    /// keep their docs, so rustdoc shows what the author wrote.
+    /// The payload also loses the string doc attributes, unless `opts.docs` is set. The copies
+    /// that rustc compiles keep their docs, so rustdoc shows what the author wrote.
     fn generate(
         item: Item,
         opts: &Options,
@@ -337,6 +314,45 @@ mod tests {
         let opts: Options = syn::parse2(opts.parse().unwrap()).unwrap();
         let item: Item = syn::parse2(item).unwrap();
         squash(generate(item, &opts, 3, &OwnedAttrs::from_strs(owned)).unwrap())
+    }
+
+    #[test]
+    fn the_checks_are_listed_but_not_called() {
+        // The checks ran when `#[announce]` queried them: the derive lists them in `META` and
+        // emits no call of them. So an item with checks has what the same `meta` entries give.
+        let item = quote! {
+            /// docs
+            #[cfg(a)]
+            #[my_lib(on_item)]
+            pub struct S { #[cfg(b)] pub b: u8, #[my_lib(skip)] pub a: u8 }
+        };
+        let with = generate_for(
+            "announce = ::l::announce, a::check(x), b::check",
+            &["my_lib"],
+            item.clone(),
+        );
+        assert!(
+            !with.contains("a::check!") && !with.contains("b::check!"),
+            "{}",
+            with
+        );
+        assert!(
+            with.contains("[a::check(x),b::check,attrs(my_lib)]"),
+            "{}",
+            with
+        );
+        let listed = generate_for(
+            "announce = ::l::announce, meta = a::check(x), meta = b::check",
+            &["my_lib"],
+            item,
+        );
+        assert_eq!(with, listed);
+        // The payload: no `#[cfg]` (the derive evaluated it), no docs, the owned attributes.
+        assert!(
+            with.contains("{#[my_lib(on_item)]pubstructS{pubb:u8,#[my_lib(skip)]puba:u8}}"),
+            "{}",
+            with
+        );
     }
 
     #[test]

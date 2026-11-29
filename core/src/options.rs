@@ -7,8 +7,8 @@ use template_quote::{quote, ToTokens};
 /// One check or `meta` entry of the attribute: `path` or `path(args)`. It is
 /// [`format::Meta`](crate::format::Meta), the element that a trampoline lists in its `META`.
 ///
-/// As a check (`#[announce(my_lib::check(args))]`) it runs at the definition, as
-/// `path! { @announce_format "2" (args), ITEM }`. As a `meta` entry it is only listed in
+/// As a check (`#[announce(my_lib::check(args))]`) it runs at the definition, once, with `args`
+/// and the item as written (`announce::check::checker`). As a `meta` entry it is only listed in
 /// `META`.
 pub type Check = Meta;
 
@@ -72,7 +72,7 @@ pub struct Options {
     /// Default `auto`: by the size of the item (advanced).
     pub layout: Layout,
     /// `docs = true`: keep the doc attributes (`#[doc = ".."]`, so `///` and
-    /// `//!` too) in the item that callbacks and checks receive. Default
+    /// `//!` too) in the item that callbacks receive. Default
     /// `false`: they are removed there, which makes the trampoline smaller.
     /// The item that is compiled keeps its docs either way.
     pub docs: bool,

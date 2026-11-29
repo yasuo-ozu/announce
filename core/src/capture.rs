@@ -348,6 +348,30 @@ mod tests {
     }
 
     #[test]
+    fn capture_lists_the_checks_and_does_not_call_them() {
+        // The checks ran when `#[announce]` sent them the query. The derive only lists them in
+        // `META`, after the item has lost its `#[cfg]`s.
+        let args = "7u64; [my_lib]; announce = ::l::announce, c::check(1), d";
+        let out = norm(
+            &capture(derive_input(
+                args,
+                "pub struct S { #[my_lib] pub a: u8, #[cfg(a)] pub b: u8 }",
+            ))
+            .unwrap(),
+        );
+        assert!(!out.contains("check!") && !out.contains("d!{"), "{}", out);
+        assert!(out.contains("=>[c::check(1),d,attrs(my_lib)]{"), "{}", out);
+        // The same without owned attributes.
+        let args = "7u64; announce = ::l::announce, c::check(1)";
+        let out = norm(&capture(derive_input(args, "pub struct S { pub a: u8 }")).unwrap());
+        assert!(
+            !out.contains("check!") && out.contains("=>[c::check(1)]{"),
+            "{}",
+            out
+        );
+    }
+
+    #[test]
     fn capture_keeps_the_real_item_next_to_its_error() {
         // With owned attributes the derive emits the item, so an error is followed by the item
         // (without the owned attributes and the cfgs).

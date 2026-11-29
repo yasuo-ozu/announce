@@ -39,7 +39,7 @@ pub(crate) fn ident_vis(item: &Item) -> Result<(Ident, Visibility)> {
 /// The name that stands in for a `#[cfg]` (all copies lose it).
 const CUT_CFG: &str = "__announce_cut_cfg";
 /// The first segment put before the path of a string doc attribute (the payload
-/// and the checks lose it, unless `docs = true`).
+/// loses it, unless `docs = true`).
 const CUT_DOC: &str = "__announce_cut_doc";
 /// The first segment put before the path of an owned attribute (the copies that
 /// rustc compiles lose it).
@@ -79,8 +79,8 @@ fn is_doc_string(a: &syn::Attribute) -> bool {
 /// - `#[cfg(..)]`: after the derive's cfg evaluation every one still present is
 ///   true; a consumer would evaluate it again with its own settings. Lost by every
 ///   copy (the path becomes [`CUT_CFG`]).
-/// - a string doc attribute, unless `docs = true`: lost by the payload and the
-///   checks (the path gets the segment [`CUT_DOC`] in front).
+/// - a string doc attribute, unless `docs = true`: lost by the payload (the path gets the
+///   segment [`CUT_DOC`] in front).
 /// - an attribute of an owned name: lost by the copies that rustc compiles (the
 ///   path gets the segment [`CUT_OWN`] in front).
 ///
@@ -529,8 +529,8 @@ fn apply(ts: &TokenStream, p: &Pass) -> (TokenStream, Counts) {
 /// again. A stream the compiler handed to the macro is a handle to its own tokens, in
 /// which a doc comment is still the one token the lexer made, and an old compiler
 /// (1.59) prints it as `///` where it prints what `syn` writes as `#[doc = ".."]`.
-/// The copies that go to the checks and to the compiler are made again, so that they look the
-/// same on every compiler.
+/// The copy that goes to the compiler is made again, so that it looks the same on every
+/// compiler.
 fn rebuilt(ts: &TokenStream, p: &Pass) -> TokenStream {
     run(ts.clone(), p, &mut Counts::default(), false)
 }
@@ -540,8 +540,11 @@ fn compiled(prep: &Prepared) -> TokenStream {
     rebuilt(&prep.printed, &Pass::attributes(CFG | OWN, prep.found))
 }
 
-/// The item that callbacks and checks get: without the `#[cfg]`s and the string
-/// docs (unless `docs = true`), with the owned attributes.
+/// The item that callbacks get: without the `#[cfg]`s and the string
+/// docs (unless `docs = true`), with the owned attributes. Only the tests make it by itself: the
+/// payload is made from the printed tree in one pass with the escapes, which gives the same
+/// tokens (see `the_payload_is_made_in_one_pass_from_the_printed_tree`).
+#[cfg(test)]
 fn plain(prep: &Prepared) -> TokenStream {
     rebuilt(&prep.printed, &Pass::attributes(CFG | DOC, prep.found))
 }

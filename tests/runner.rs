@@ -145,12 +145,12 @@ fn a_bare_attribute_and_an_attribute_with_a_check() {
     );
     is_announce::<d::BareThenCheck>();
     let _ = d::BareThenCheck(0);
-    // The same check twice: asked once for each announcement, listed once.
+    // The same check twice: it runs once for each announcement, and is listed once.
     let m = meta(rows, "SameCheckTwice");
     assert_eq!(m.matches("lib_check").count(), 1, "{}", m);
     assert!(m.contains("attrs(my_lib)"), "{}", m);
     is_announce::<d::SameCheckTwice>();
-    // Two checks of two announcements; each runs once.
+    // Two checks of two announcements; each runs once, in its announcement.
     let m = meta(rows, "TwoChecksAroundDerive");
     for name in [
         "lib_check",
@@ -229,17 +229,22 @@ fn two_announcements_with_checks_that_own_attributes() {
 }
 
 #[test]
-fn cfg_attr_and_cfg_are_evaluated_for_the_owned_attributes() {
-    // `record_attrs` saw the attributes with `cfg_attr` evaluated in the defining crate,
-    // in source order, the outer one first (the definer is not built with `cfg(test)`).
+fn cfg_attr_and_cfg_are_evaluated_for_the_payload_and_not_for_the_checks() {
+    // `record_attrs` saw the attributes as written, in source order. The `cfg_attr` of the item
+    // itself is evaluated by rustc before any attribute macro sees the item (`outer_cfg_attr`),
+    // but the ones inside the item are not evaluated for a check: it did not see what the
+    // `cfg_attr` of a field gives (`from_cfg_attr`) and saw the attribute on the field that a
+    // `cfg` removes (`not_here_either`; the definer is not built with `cfg(test)`).
     assert_eq!(
         d::SEEN_RECORDSCFGATTR,
         [
             "my_lib(outer_cfg_attr)",
             "my_lib(first)",
-            "my_lib(from_cfg_attr)"
+            "my_lib(not_here_either)"
         ]
     );
+    // The payload has the item evaluated in the defining crate, the owned attributes that a
+    // `cfg_attr` gives included.
     let out = norm(two_checks::r::OUT);
     assert!(out.contains("#[my_lib(outer_cfg_attr)]"), "{}", out);
     assert!(out.contains("#[my_lib(first)]puba:u8"), "{}", out);
@@ -278,7 +283,8 @@ fn the_query_is_sent_once_for_each_announcement() {
     let m = meta(rows_b::ALL, "RecordsCfgAttr");
     assert_eq!(m.matches("count_query").count(), 1, "{}", m);
     assert_eq!(queried("RecordsCfgAttr"), ["queried_0"]);
-    // Each check runs once, whatever the number of announcements that list it.
+    // Each announcement runs its checks once (a second run of a `tick` would define its
+    // constant twice).
     assert_eq!(d::TICK_TICKED_LEFT, 0);
     assert_eq!(d::TICK_TICKED_SHARED, 0);
     assert_eq!(d::TICK_TICKED_RIGHT, 0);

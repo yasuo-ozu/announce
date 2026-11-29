@@ -9,7 +9,6 @@ use announce::check::{
     // Functions.
     checker,
     // Types.
-    CheckCall,
     CheckInput,
 };
 use announce::format::{
@@ -169,34 +168,42 @@ fn derive_route() {
 
 #[test]
 fn checks_and_attributes() {
-    // `check` answers the query and runs the closure for its own input.
-    let q = checker(
-        syn::parse_quote! {
-            [ me!, next!, ::announce::__private::finish! ] S! => [] { struct S; } { st }
-        },
+    // `checker` answers the query and runs the check, in one call. The query is what
+    // `#[announce(me(a, b), next)]` sends to `me!`: the options in REST give the arguments.
+    let query: TokenStream = syn::parse_quote! {
+        [ me!, next!, ::announce::__private::finish! ] S! => [] { struct S { #[my_lib(skip)] a: u8 } }
+        { [1u64; attr (me(a, b), next)] }
+    };
+    let mut ran = 0;
+    let out = checker(
+        query.clone(),
         &[syn::parse_quote!(my_lib)],
-        |_| unreachable!("a query is answered without running the check"),
-    );
-    assert!(squash(q).contains("attrs(my_lib)"));
-    let run = checker(
-        syn::parse_quote! { (a), struct S; },
-        &[],
         |c: &mut CheckInput| {
-            assert_eq!(squash(&c.args), "a");
-            assert!(c.owned_attributes().is_empty());
-            Ok(TokenStream::new())
+            ran += 1;
+            assert_eq!(squash(&c.args), "a,b");
+            assert_eq!(c.owned_attributes().len(), 1);
+            Ok(syn::parse_quote! { pub const RAN: u8 = 1; })
         },
     );
-    assert!(run.is_empty());
+    assert_eq!(ran, 1);
+    // What the check emits comes first, then the call of the next check, which has the names.
+    let out = squash(out);
+    assert!(out.starts_with("pubconstRAN:u8=1;next!{@announce_format\"2\"[next!,"));
+    assert!(out.contains("attrs(my_lib)"));
+    // The error of the check does not stop the query.
+    let err = squash(checker(query.clone(), &[], |_| {
+        Err(syn::Error::new(proc_macro2::Span::call_site(), "refused"))
+    }));
+    assert!(err.starts_with("::core::compile_error!") && err.contains("refused"));
+    assert!(err.contains("next!{@announce_format\"2\"[next!,"));
+    // A call that is not the query is an error, and the check does not run.
+    let not_query = squash(checker(syn::parse_quote! { (a), struct S; }, &[], |_| {
+        unreachable!("nothing but the query is run")
+    }));
+    assert!(not_query.contains("compile_error") && not_query.contains("attributequery"));
 
-    // By hand: `CheckCall`, and the query as an `Input`.
-    let call: CheckCall = syn::parse_quote! {
-        [ me!, next!, ::announce::__private::finish! ] S! => [] { struct S; } { st }
-    };
-    let query: &Input = match &call {
-        CheckCall::Query(q) => q,
-        CheckCall::Run(_) => panic!("a query"),
-    };
+    // By hand: the query as an `Input`.
+    let query: &Input = &syn::parse2(query).unwrap();
     assert!(query.is_attrs_query());
     assert_eq!(query.list.0.len(), 3);
     assert_eq!(query.entries.len(), 1);
@@ -211,18 +218,16 @@ fn checks_and_attributes() {
         |_| unreachable!(),
     ));
     assert!(refused.contains("compile_error") && refused.contains("attributequery"));
-    let call: CheckCall = syn::parse_quote! { (a), struct S; };
-    let input: CheckInput = match call {
-        CheckCall::Run(i) => i,
-        CheckCall::Query(_) => panic!("the check's own input"),
-    };
-    assert!(input.owned_attrs.is_empty());
 
     // The owned names and attributes of an item, through `CheckInput` and `Entry`.
     let attributes: [syn::Ident; 1] = [syn::parse_quote!(my_lib)];
     let mut found = 0;
     checker(
-        syn::parse_quote! { (), struct S { #[my_lib(skip)] a: u8, #[other] b: u8 } },
+        syn::parse_quote! {
+            [ me!, ::announce::__private::finish! ]
+            S! => [] { struct S { #[my_lib(skip)] a: u8, #[other] b: u8 } }
+            { [1u64; attr (me)] }
+        },
         &attributes,
         |c| {
             assert_eq!(c.owned_attrs, attributes);

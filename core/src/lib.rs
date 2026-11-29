@@ -59,16 +59,18 @@ pub use transform::macro_entry::signature_only_macro;
 /// on. The result replaces the item. It keeps the item as written (unless
 /// `emit_item = false` or `mock`) and adds the code that emits the
 /// trampoline `macro_rules!` and the other generated items. The item that the
-/// trampoline holds, and the checks get, has its `#[doc = ..]` attributes
-/// removed unless `docs = true`; the emitted item keeps them.
+/// trampoline holds has its `#[doc = ..]` attributes removed unless `docs = true`; the
+/// emitted item keeps them, and so does the item that the checks get (see below).
 ///
-/// With checks (`my_lib::check`) the result is not the item yet: it is the
-/// call of the first check, with the query that asks every check which
-/// attributes it owns. The last element of the query is the hidden macro
-/// `finish!` of the `announce` crate (`<crate path>::__private::finish!`), which expands to
-/// what is described above. The item in the query has the parentheses that the groups of the
-/// fragments of a `macro_rules!` stand for (`&'static (dyn A + B)`), as the checks cannot pass
-/// the groups on. See the [`check`] module for the protocol.
+/// With checks (`my_lib::check`) the result is not the item yet: it is the call of the first
+/// check, with the query. The query holds the item, as it was written here (the `#[cfg]` inside it
+/// is not evaluated, and the attribute macros below `#[announce]` have not expanded), and asks
+/// every check which attributes it owns. Each check is called once, and runs on that item when it
+/// answers (`check::checker`). The last element of the query is the hidden macro `finish!` of the
+/// `announce` crate (`<crate path>::__private::finish!`), which expands to what is described
+/// above. The item in the query has the parentheses that the groups of the fragments of a
+/// `macro_rules!` stand for (`&'static (dyn A + B)`), as the checks cannot pass the groups on. See
+/// the [`check`] module for the protocol.
 ///
 /// A returned error is a syntax or type-context error of the same kind as
 /// `#[announce]` reports. Here it comes back as a `compile_error!` invocation
@@ -466,6 +468,31 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn with_checks_the_attribute_sends_one_query_with_the_item_as_written() {
+        let item = ts(
+            "/// docs\n #[cfg(a)] #[derive(Debug)] pub struct S { #[my_lib] #[cfg(b)] pub a: u8 }",
+        );
+        let out = norm(&announce(
+            ts("announce = ::l::announce, c(1), d::c(2)"),
+            item,
+        ));
+        // Only the call of the first check: the list has the checks in order and ends with
+        // `finish!`, the entry has the item as written (nothing evaluated, expanded or removed),
+        // and the options in REST have the arguments of the checks.
+        assert!(
+            out.starts_with("c!{@announce_format\"2\"[c!,d::c!,::l::announce::__private::finish!]S!=>[]{#[doc=\"docs\"]#[cfg(a)]#[derive(Debug)]pubstructS{#[my_lib]#[cfg(b)]puba:u8}}{["),
+            "{}",
+            out
+        );
+        assert!(
+            out.ends_with("u64;attr(announce=::l::announce,c(1),d::c(2))]}}"),
+            "{}",
+            out
+        );
+        assert_eq!(out.matches("c!{").count(), 1, "{}", out);
     }
 
     #[test]

@@ -60,7 +60,6 @@ macro_rules! rename_check {
     (@announce_format "2" [ $($hp:ident)? $(:: $hs:ident)* ! , $($np:ident)? $(:: $ns:ident)* ! $(, $($rest:tt)*)? ] $key:ident ! => [ $($meta:tt)* ] { $($item:tt)* } $state:tt) => {
         $($np)? $(:: $ns)* ! { @announce_format "2" [ $($np)? $(:: $ns)* ! $(, $($rest)*)? ] $key ! => [ $($meta)* attrs(renamed_attr), ] { $($item)* } $state }
     };
-    (@announce_format "2" ($($args:tt)*), $($item:tt)*) => {};
 }
 
 #[ann::announce(announce = ::ann, rename_check)]

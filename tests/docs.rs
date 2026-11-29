@@ -174,15 +174,17 @@ fn an_item_with_a_derive_strips_docs_unless_asked() {
 }
 
 #[test]
-fn checks_get_the_payload() {
-    let plain = norm(d::checked::plain::CHECKED);
-    assert_eq!(plain, "pubstructChecked{puba:u8,}");
-    // The doc comments reach the check as the compiler wrote them, `r"..."`.
-    let kept = norm(d::checked::kept::CHECKED).replace("r\"", "\"");
-    assert_eq!(
-        kept,
-        "#[doc=\"DocofChecked.\"]pubstructChecked{#[doc=\"Docofa.\"]puba:u8,}"
-    );
+fn checks_get_the_item_as_written_with_its_docs() {
+    // `docs = true` is for the payload that callbacks get: a check gets the item as it was
+    // written, and so has the docs either way. The doc comments reach it as the compiler
+    // wrote them, `r"..."`.
+    for check in [d::checked::plain::CHECKED, d::checked::kept::CHECKED] {
+        let item = norm(check).replace("r\"", "\"");
+        assert_eq!(
+            item,
+            "#[doc=\"DocofChecked.\"]pubstructChecked{#[doc=\"Docofa.\"]puba:u8,}"
+        );
+    }
 }
 
 #[test]

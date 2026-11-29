@@ -78,9 +78,11 @@ defining crate
   pub struct Item { .. }
         |
         |  #[announce] emits
-        +--> pub struct Item { .. }       the item
         +--> my_lib::check! { .. }        the check: runs here, so its errors point here
-        +--> macro_rules! Item { .. }     the trampoline
+                    |
+                    |  the check goes on, and then #[announce] emits
+                    +--> pub struct Item { .. }       the item
+                    +--> macro_rules! Item { .. }     the trampoline
                     |
 calling crate       |  path::Item! { [path::Item!, my_lib::transform!, cb!] REST }
                     v
@@ -90,7 +92,8 @@ calling crate       |  path::Item! { [path::Item!, my_lib::transform!, cb!] REST
                    cb!                    gets path::Item! => [my_lib::check] { item } REST
 ```
 
-The check runs once, where the item is defined. The caller chooses the transformers, such as
+The check runs once, where the item is defined, on the item as written (before the `#[cfg]`
+inside it is evaluated). The caller chooses the transformers, such as
 [`signature_only!`](https://docs.rs/announce/latest/announce/macro.signature_only.html), and
 the callback.
 

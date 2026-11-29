@@ -126,8 +126,10 @@
 //!
 //! The options can name checks, such as `my_lib::check`. A check is a macro that runs where the
 //! item is defined. Then the output is not the one above yet. It is a call of the first check,
-//! with the *query*. The query asks each check which attribute names it owns. It is an
-//! `announce::format::Input` with one entry, the item. The protocol is in
+//! with the *query*. The query asks each check which attribute names it owns, and each check
+//! runs, once, on the item as it is in the query (as written: the `#[cfg]` inside it is not
+//! evaluated yet).
+//! It is an `announce::format::Input` with one entry, the item. The protocol is in
 //! [`announce::check`][check].
 //!
 //! The last element of the query's list is `<crate path>::__private::finish!`, a hidden macro of

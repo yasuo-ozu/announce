@@ -30,20 +30,62 @@ pub mod check_fails_with_derive {
     pub struct Pair(u8, u8);
 }
 
-// A proc-macro check written before the attribute query: it parses
-// `CheckInput` and does not answer the query, so `#[announce]` cannot go on.
+// The error of a check is the only error: the check answers the query after it, so the query
+// goes on, the item is emitted and the trampoline exists (the call of `Pair!` below finds it).
 #[subcrate(
     ::announce,
     announce_test_derive = derive,
-    should_error = "this check received the attribute query that `#[announce]` sends first, and does not answer it",
-    should_spanned = "#[announce::announce(announce_test_derive::old_style_check)]",
+    should_error = "this macro does not support tuple structs (here)",
+    should_spanned = "(u8, u8)",
     should_error = "aborting due to 1 previous error\n"
 )]
-pub mod check_no_answer {
-    #[announce::announce(announce_test_derive::old_style_check)]
-    pub struct S {
-        pub a: u8,
+pub mod check_error_keeps_the_item {
+    macro_rules! callback {
+        ($($t:tt)*) => {};
     }
+
+    #[announce::announce(announce_test_derive::no_tuple(here))]
+    pub struct Pair(u8, u8);
+
+    Pair! { [Pair!, callback!] }
+
+    fn announced<T: ?Sized + ::announce::Announce>() {}
+
+    pub fn main() {
+        let _ = Pair(1, 2);
+        announced::<Pair>();
+    }
+}
+
+// Two checks with one path, and different arguments: each gets its own, by its place in the
+// list, and each runs once.
+#[subcrate(
+    ::announce,
+    announce_test_derive = derive,
+    should_error = "this macro does not support tuple structs (first)",
+    should_error = "this macro does not support tuple structs (second)",
+    should_spanned = "(u8, u8)",
+    should_error = "aborting due to 2 previous errors\n"
+)]
+pub mod check_args_by_place {
+    #[announce::announce(
+        announce_test_derive::no_tuple(first),
+        announce_test_derive::no_tuple(second)
+    )]
+    pub struct Pair(u8, u8);
+}
+
+// A check is called by `#[announce]` only. Called by hand, with the arguments and the item that
+// an earlier version of announce passed, it says what it got and that it cannot be called so.
+#[subcrate(
+    ::announce,
+    announce_test_derive = derive,
+    should_error = "this check received something that is not the attribute query that `#[announce]` sends to its checks",
+    should_spanned = ",",
+    should_error = "aborting due to 1 previous error\n"
+)]
+pub mod check_by_hand {
+    announce_test_derive::no_tuple! { (), pub struct S { pub a: u8 } }
 }
 
 // A callback or a transformer that is listed in `#[announce(..)]`, which is for checks, gets the
@@ -69,8 +111,9 @@ pub mod check_is_a_callback {
     }
 }
 
-// A `macro_rules!` check without the arm for the query: rustc reports the
-// call, and `S` is not emitted until the check answers.
+// A `macro_rules!` check without the arm for the query (this one is written for the calls
+// that an earlier version of announce made, `(ARGS), ITEM`): rustc reports the call, and `S` is
+// not emitted until the check answers.
 #[subcrate(
     ::announce,
     should_error = "no rules expected `[`",
@@ -220,7 +263,6 @@ pub mod owned_reserved {
         (@announce_format "2" [ $($hp:ident)? $(:: $hs:ident)* ! , $($np:ident)? $(:: $ns:ident)* ! $(, $($rest:tt)*)? ] $key:ident ! => [ $($meta:tt)* ] { $($item:tt)* } $state:tt) => {
             $($np)? $(:: $ns)* ! { @announce_format "2" [ $($np)? $(:: $ns)* ! $(, $($rest)*)? ] $key ! => [ $($meta)* attrs(cfg), ] { $($item)* } $state }
         };
-        (@announce_format "2" ($($args:tt)*), $($item:tt)*) => {};
     }
 
     #[announce::announce(cfg_owner)]
@@ -232,7 +274,6 @@ pub mod owned_reserved {
         (@announce_format "2" [ $($hp:ident)? $(:: $hs:ident)* ! , $($np:ident)? $(:: $ns:ident)* ! $(, $($rest:tt)*)? ] $key:ident ! => [ $($meta:tt)* ] { $($item:tt)* } $state:tt) => {
             $($np)? $(:: $ns)* ! { @announce_format "2" [ $($np)? $(:: $ns)* ! $(, $($rest)*)? ] $key ! => [ $($meta)* attrs(rustc_thing), ] { $($item)* } $state }
         };
-        (@announce_format "2" ($($args:tt)*), $($item:tt)*) => {};
     }
 
     #[announce::announce(announce_owner)]
@@ -261,14 +302,16 @@ pub mod owned_reserved {
     should_error = "head_probe: the list does not start with `head_probe!`",
     should_spanned = "$np)? $(:: $ns)* ! { @announce_format \"2\" [ $($hp)? $(:: $hs)* ! , $($np)? $(:: $ns)* ! $(, $($rest)*)? ] $key ! => [ $($meta)* ] { $($item)* } $state }",
     should_spanned = "#[announce::announce(keeps_head, announce_test_derive::head_probe)]",
-    should_error = "aborting due to 5 previous errors\n"
+    should_error = "the macro that is called is not the check at this place of the list of `#[announce]`",
+    should_spanned = "$np)? $(:: $ns)* ! { @announce_format \"2\" [ $($np)? $(:: $ns)* ! $(, $($rest)*)? ] $key ! => [ $($meta)* ] { $($item)* } $state }",
+    should_spanned = "#[announce::announce(drops_second, announce_test_derive::lib_check, announce_test_derive::no_tuple)]",
+    should_error = "aborting due to 6 previous errors\n"
 )]
 pub mod owned_wrong_state {
     macro_rules! bad_state {
         (@announce_format "2" [ $($hp:ident)? $(:: $hs:ident)* ! , $($np:ident)? $(:: $ns:ident)* ! $(, $($rest:tt)*)? ] $key:ident ! => [ $($meta:tt)* ] { $($item:tt)* } $state:tt) => {
             $($np)? $(:: $ns)* ! { @announce_format "2" [ $($np)? $(:: $ns)* ! $(, $($rest)*)? ] $key ! => [ $($meta)* oops(my_lib), ] { $($item)* } $state }
         };
-        (@announce_format "2" ($($args:tt)*), $($item:tt)*) => {};
     }
 
     #[announce::announce(bad_state)]
@@ -282,7 +325,6 @@ pub mod owned_wrong_state {
         (@announce_format "2" [ $($hp:ident)? $(:: $hs:ident)* ! , $($np:ident)? $(:: $ns:ident)* ! $(, $($rest:tt)*)? ] $key:ident ! => [ $($meta:tt)* ] { $($item:tt)* } $state:tt) => {
             $($np)? $(:: $ns)* ! { @announce_format "2" [] $key ! => [ $($meta)* ] { $($item)* } $state }
         };
-        (@announce_format "2" ($($args:tt)*), $($item:tt)*) => {};
     }
 
     #[announce::announce(drops_list, announce_test_derive::no_tuple)]
@@ -303,7 +345,6 @@ pub mod owned_wrong_state {
         (@announce_format "2" [ $($hp:ident)? $(:: $hs:ident)* ! , $($np:ident)? $(:: $ns:ident)* ! $(, $($rest:tt)*)? ] $key:ident ! => [ $($meta:tt)* ] { $($item:tt)* } $state:tt) => {
             $($np)? $(:: $ns)* ! { @announce_format "2" [ $($hp)? $(:: $hs)* ! , $($np)? $(:: $ns)* ! $(, $($rest)*)? ] $key ! => [ $($meta)* ] { $($item)* } $state }
         };
-        (@announce_format "2" ($($args:tt)*), $($item:tt)*) => {};
     }
 
     #[announce::announce(keeps_head)]
@@ -314,6 +355,25 @@ pub mod owned_wrong_state {
     // ... and a check that looks at its head finds the wrong macro there.
     #[announce::announce(keeps_head, announce_test_derive::head_probe)]
     pub struct W {
+        pub a: u8,
+    }
+
+    // A check that leaves out the element after the next one. The next check is a proc-macro
+    // check (`checker`), which finds its arguments by its place in the list. It gets
+    // `[lib_check!, finish!]`, the list of the last of three checks, but the last check of
+    // `#[announce]` is `no_tuple`: the list is not the one that `#[announce]` wrote.
+    macro_rules! drops_second {
+        (@announce_format "2" [ $($hp:ident)? $(:: $hs:ident)* ! , $($np:ident)? $(:: $ns:ident)* ! , $($mp:ident)? $(:: $ms:ident)* ! $(, $($rest:tt)*)? ] $key:ident ! => [ $($meta:tt)* ] { $($item:tt)* } $state:tt) => {
+            $($np)? $(:: $ns)* ! { @announce_format "2" [ $($np)? $(:: $ns)* ! $(, $($rest)*)? ] $key ! => [ $($meta)* ] { $($item)* } $state }
+        };
+    }
+
+    #[announce::announce(
+        drops_second,
+        announce_test_derive::lib_check,
+        announce_test_derive::no_tuple
+    )]
+    pub struct X {
         pub a: u8,
     }
 }

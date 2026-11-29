@@ -38,7 +38,7 @@
 ///
 /// `META` lists what the definer attached, such as checks and `meta` entries. In the item,
 /// `#[cfg]` is already evaluated in the defining crate, `crate::` reads `$crate::`, and doc
-/// attributes are gone (see [Docs](#docs)).
+/// attributes are gone (see [Docs](#docs)). (A check gets the item before that: as written.)
 ///
 /// Write callbacks with [`announce::format`]. To announce items that your own proc macro
 /// builds, use [`announce::machinery`].
@@ -60,8 +60,8 @@
 /// - `meta = path(args)`: adds `path(args)` to `META`. It is never called. You can repeat
 ///   it. The bare names `mock`, `type_leak` and `attrs` are reserved: they are the elements
 ///   that announce writes in `META`. Write a path, such as `my_lib::mock`.
-/// - `path` or `path(args)`, without `=`: a check. It runs at the definition, as
-///   `path! { @announce_format "2" (args), ITEM }`, with `()` for a bare `path`. So its
+/// - `path` or `path(args)`, without `=`: a check. It runs at the definition, once, on the
+///   item as written here, with the arguments `args` (none for a bare `path`). So its
 ///   `compile_error!` shows where the item is defined, not where it is used. A check is
 ///   also listed in `META`. The names reserved for `meta` are reserved here too. See
 ///   [Checks and attributes of your own](#checks-and-attributes-of-your-own).
@@ -88,7 +88,7 @@
 ///   Default: `true`. See [Inline modules](#inline-modules).
 /// - `layout = auto | single | direct` (advanced): how the trampoline holds the item.
 ///   Default: `auto`. See [Size and recursion](#size-and-recursion).
-/// - `docs = bool`: with `true`, the item that callbacks and checks receive keeps its doc
+/// - `docs = bool`: with `true`, the item that callbacks receive keeps its doc
 ///   attributes. Default: `false`. See [Docs](#docs).
 ///
 /// # Several announcements on one item
@@ -108,12 +108,13 @@
 ///   on the item, and then makes the trampoline. So callbacks get the item as the other
 ///   macros left it, without its `#[derive(..)]`. A later `#[announce(..)]` merges its
 ///   options into the runner.
-/// - **Merging.** Announce adds up the checks and `meta` entries, without duplicates.
-///   `allow_primitive`, `allow_std_prelude` and `docs` are on if any announcement turns
-///   them on. `emit_item` is off if any announcement turns it off. `announce` is the first
-///   announcement's, else the other's. `mock`, `repeater` and `layout` take the value that
-///   is set. Two different values are an error. So are two different names of the
-///   trampoline: one item has one trampoline.
+/// - **Merging.** Announce adds up the checks and `meta` entries, without duplicates. Each
+///   announcement runs its own checks when it expands, so a check that two of them list runs
+///   twice (and is listed once in `META`). `allow_primitive`, `allow_std_prelude` and `docs` are
+///   on if any announcement turns them on. `emit_item` is off if any announcement turns it off.
+///   `announce` is the first announcement's, else the other's. `mock`, `repeater` and `layout`
+///   take the value that is set. Two different values are an error. So are two different names
+///   of the trampoline: one item has one trampoline.
 /// - **`announce = ..`** goes on the first announcement, the topmost `#[announce]`, because it
 ///   writes the runner. A crate that reaches `announce` only through a re-export needs it
 ///   there, or on every announcement. On a later one alone, the path does not resolve
@@ -187,7 +188,11 @@
 ///   the item itself must remove them first: `announce::format::Entry::item_resolved` and
 ///   `item_without_owned_attrs` do.
 /// - The check gets the item **with** them. It can validate them, and its `compile_error!`
-///   points at the attribute.
+///   points at the attribute. It gets the item as written here: before the `#[cfg]` and
+///   `#[cfg_attr]` inside it are evaluated, before the attribute macros below `#[announce]`
+///   expand, and with its docs. So it also sees a field that a `#[cfg]` removes, and an owned
+///   attribute that a `#[cfg_attr]` on a field would give is not yet one. (rustc evaluates
+///   the `#[cfg]` and `#[cfg_attr]` on the item itself before `#[announce]` expands.)
 ///
 /// Put `#[announce]` above the owned attributes of the item itself. Rustc resolves
 /// attributes from the top, so an attribute above `#[announce]` is rejected before
@@ -197,16 +202,19 @@
 /// cannot be owned. Two checks must not own the same name for different purposes. The
 /// other macros on the item see the owned attributes, and must leave them alone.
 ///
-/// With checks, `#[announce]` first asks each check which attribute names it owns.
-/// **Every check must answer**, even one that owns none. `announce::check::checker` answers
-/// for a proc-macro check. A `macro_rules!` check needs one more arm. The exact rules and
-/// the protocol are in [`announce::check`].
+/// With checks, `#[announce]` calls each check once, with the item, and the check answers which
+/// attribute names it owns. **Every check must answer**, even one that owns none.
+/// `announce::check::checker` answers and runs the check, for a proc-macro check. A
+/// `macro_rules!` check does its work in its arm for the query, and does not get the arguments
+/// of the check: write it with `checker` if it needs them. The exact rules and the protocol are
+/// in [`announce::check`].
 ///
 /// # Docs
 ///
-/// Callbacks do not need docs. So **the item that callbacks and checks receive has no doc
+/// Callbacks do not need docs. So **the item that callbacks receive has no doc
 /// attributes**. The item that `#[announce]` emits keeps them, so rustdoc and
-/// `#![deny(missing_docs)]` work as usual. Dropping docs makes the trampoline smaller.
+/// `#![deny(missing_docs)]` work as usual. Dropping docs makes the trampoline smaller. (A check
+/// gets the item as written, so it sees them.)
 ///
 /// - Removed: every `#[doc = ..]` attribute. This covers `///`, `//!` and
 ///   `#[doc = include_str!(..)]`. It works on fields, variants, methods and inline `mod`

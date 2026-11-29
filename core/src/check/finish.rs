@@ -9,15 +9,16 @@
 //! REST := '{' '[' RANDOM 'u64' ';' 'attr' '(' OPTIONS ')' ']' '}'
 //! ```
 //!
-//! REST is written by `#[announce]` and is only read by `finish`. The item is the one entry of
-//! the query, and the checks add their `attrs(..)` to its `META`.
+//! REST is written by `#[announce]` and is read by the checks ([`checker`](crate::check::checker)
+//! reads the options in it, to find the arguments of its check) and by `finish`. The item is the
+//! one entry of the query, and the checks add their `attrs(..)` to its `META`.
 
 use crate::format::{Cont, Input, OwnedAttrs, META_NAME};
 use crate::options::{Check, Options};
 use proc_macro2::{Ident, Span, TokenStream};
 use syn::parse::{Parse, ParseStream};
 use syn::{Result, Token};
-use template_quote::quote;
+use template_quote::{quote, ToTokens};
 
 const TAG: &str = "attr";
 
@@ -94,6 +95,40 @@ impl Parse for State {
     }
 }
 
+/// The arguments of the check that is called now (the head of the list of `query`), as
+/// `#[announce]` wrote them in the options in REST: the tokens in the parentheses of
+/// `#[announce(my_lib::check(ARGS))]`, empty for a bare path. [`checker`] gives them to the check.
+///
+/// The list at a check is `[ this!, later checks.., finish! ]`, so the checks from this one to
+/// the end of `opts.checks` are all of the list but its last element, and this check is the
+/// one at `opts.checks.len() - (list.len() - 1)`. The position tells the check from another
+/// one with the same path (`#[announce(c(1), c(2))]`). It is an error if the position is not in
+/// the options, or if its path is not the head of the list: a check changed the query.
+///
+/// [`checker`]: crate::check::checker
+pub(crate) fn check_args(query: &Input) -> Result<TokenStream> {
+    let changed =
+        |why: &str| syn::Error::new(Span::call_site(), format!("{} ({})", STATE_ERROR, why));
+    let state: State = syn::parse2(query.rest.clone())?;
+    let opts: Options = syn::parse2(state.attr)?;
+    let list = &query.list.0;
+    let head = match list.first() {
+        Some(Cont::Bang(path)) => path,
+        _ => return Err(changed("the list does not start with a macro")),
+    };
+    let check = (opts.checks.len() + 1)
+        .checked_sub(list.len())
+        .and_then(|index| opts.checks.get(index))
+        .ok_or_else(|| changed("the list has more elements than the checks of `#[announce]`"))?;
+    let (listed, called) = (check.path.to_token_stream(), head.to_token_stream());
+    if crate::tokens::compact(&listed) != crate::tokens::compact(&called) {
+        return Err(changed(
+            "the macro that is called is not the check at this place of the list of `#[announce]`",
+        ));
+    }
+    Ok(check.args.clone().unwrap_or_default())
+}
+
 /// What the hidden macro `finish!` of the `announce` crate does: the end of the
 /// attribute query that `#[announce(check, ..)]` sends through its checks (see
 /// [`crate::check`] for the protocol).
@@ -104,7 +139,7 @@ impl Parse for State {
 /// `#[announce]` wrote. The result is what `#[announce]` expands to without checks: the
 /// item with the runner (see `announce::announce`, "Several announcements on one item"),
 /// or the item and the capture dummy. The item the compiler sees in the end has no
-/// attribute that a check owns; the payload and the checks do.
+/// attribute that a check owns; the payload does.
 ///
 /// Not part of the API: it is the body of the hidden macro `finish!` of `announce-macros`. A
 /// library's query ends at that macro (`<crate path>::__private::finish!`, reached through the
