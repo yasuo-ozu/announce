@@ -191,7 +191,8 @@ pub fn run_announce(args: TokenStream, item: TokenStream) -> TokenStream {
 /// arguments) is an error at the path. A path to nothing is an error at the path, and the path of
 /// another repeater module is a mismatch of types.
 ///
-/// The module is always `pub`. Its traits and the check, and what they need from the crate that
+/// The module is always `pub` and `#[doc(hidden)]`, so `missing_docs` does not ask for docs of its
+/// traits. Its traits and the check, and what they need from the crate that
 /// expands it, are in the docs of [`type_leak::Repeater::define`]. It also has a few hidden items
 /// for the check of `Entry::same_context_check` (`format::Entry`): a probe, the type of a module,
 /// the hash of a module path and `module_path!`. An error in the input comes back as a
@@ -217,17 +218,6 @@ pub fn try_define_repeater(input: TokenStream) -> syn::Result<TokenStream> {
     })
     .parse2(input)?;
     let mut definition = DigitRepeater::try_new(path, REPEATER_TRAITS)?.define()?;
-    definition.attrs.push(syn::parse_quote! {
-        #[doc = "The repeater of `#[announce(repeater = ..)]`: a module that carries the types \
-                 of announced items, which do not resolve in other crates, to the macros that \
-                 copy them. Defined by `announce::define_repeater!`; do not implement its traits \
-                 or write its paths yourself."]
-    });
-    // The traits and their `type Type` have no docs, and a crate that denies `missing_docs` would
-    // need a wrapper module around the call.
-    definition
-        .attrs
-        .push(syn::parse_quote! { #[allow(missing_docs)] });
     if let Some((_, items)) = &mut definition.content {
         items.extend(module_probe_items());
     }
@@ -329,16 +319,14 @@ mod tests {
             let expected = norm(&def.to_token_stream());
             let expected = format!("{}{}}}", expected.strip_suffix('}').unwrap(), norm(&probe));
             let got = norm(&out);
-            assert!(got.ends_with(&expected), "{}\n{}", got, expected);
-            assert!(got.starts_with("#[doc="), "{}", got);
+            assert_eq!(got, expected);
+            // Hidden from the docs, so `missing_docs` skips its traits.
             let name = path.rsplit("::").next().unwrap();
-            assert!(got.contains(&format!("pubmod{}{{", name)), "{}", got);
             assert!(
-                got.contains(&format!("#[allow(missing_docs)]pubmod{}{{", name)),
+                got.starts_with(&format!("#[doc(hidden)]pubmod{}{{", name)),
                 "{}",
                 got
             );
-            assert_eq!(got.matches("missing_docs").count(), 1, "{}", got);
             assert!(got.contains("pubtraitRepeater16<"), "{}", got);
             assert!(!got.contains("Repeater17"), "{}", got);
         }

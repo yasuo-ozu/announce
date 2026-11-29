@@ -931,7 +931,7 @@ mod tests {
         let written = texts(&unbounded);
         let error = written[0].clone().unwrap_err();
         assert!(
-            error.contains("the trait object 'dyn Tr' has no lifetime bound"),
+            error.contains("the trait object `dyn Tr` has no lifetime bound"),
             "{}",
             error
         );

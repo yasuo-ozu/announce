@@ -4061,8 +4061,8 @@ pub mod defs {
     }
 
     /// `define_repeater!` called directly in a module that denies `missing_docs` (and every other
-    /// warning), with no wrapper module that allows it: the module that the macro writes has
-    /// `#[allow(missing_docs)]`, so its 17 traits and their `type Type` need no docs
+    /// warning), with no wrapper module that allows it: the module that the macro writes is
+    /// `#[doc(hidden)]`, so its 17 traits and their `type Type` need no docs
     /// (`tests/docs.rs`). The crate does not compile otherwise.
     pub mod strict_docs {
         //! The module of a repeater, defined where `missing_docs` is denied.
