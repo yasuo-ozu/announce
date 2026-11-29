@@ -27,33 +27,6 @@ use proc_macro2::TokenStream;
 use syn::{Error, Item, Result};
 use template_quote::quote;
 
-impl Input {
-    /// The newest entry, the one a transformer rewrites.
-    pub(crate) fn newest(&self) -> Option<&Entry> {
-        self.entries.first()
-    }
-
-    /// For a transformer: forwards to the next element with the newest entry replaced by
-    /// `entry`. Errors if there is no entry or no next element.
-    pub(crate) fn forward_transformed(&self, entry: Entry) -> Result<TokenStream> {
-        if self.entries.is_empty() {
-            return Err(Error::new(
-                proc_macro2::Span::call_site(),
-                "announce: a transformer must come after the definition it transforms, \
-                 e.g. `[F!, transformer!, callback!]`",
-            ));
-        }
-        let mut next = self.clone();
-        next.entries[0] = entry;
-        next.forward().ok_or_else(|| {
-            Error::new(
-                proc_macro2::Span::call_site(),
-                "announce: a transformer cannot be the last element of the continuation list",
-            )
-        })
-    }
-}
-
 /// Runs a transformer: the body of a `#[proc_macro]` that gets the newest entry, rewrites it and
 /// forwards to the next list element.
 ///
@@ -131,15 +104,22 @@ impl Input {
 /// ```
 pub fn transformer(input: TokenStream, f: impl FnOnce(Entry) -> Result<Entry>) -> TokenStream {
     let run = || -> Result<TokenStream> {
-        let input: Input = syn::parse2(input)?;
+        let mut input: Input = syn::parse2(input)?;
         input.refuse_query("transformer")?;
-        let newest = input.newest().cloned().ok_or_else(|| {
+        // The newest entry is the first one.
+        let newest = input.entries.first().cloned().ok_or_else(|| {
             Error::new(
                 proc_macro2::Span::call_site(),
                 "announce: a transformer must come after the definition it transforms",
             )
         })?;
-        input.forward_transformed(f(newest)?)
+        input.entries[0] = f(newest)?;
+        input.forward().ok_or_else(|| {
+            Error::new(
+                proc_macro2::Span::call_site(),
+                "announce: a transformer cannot be the last element of the continuation list",
+            )
+        })
     };
     run().unwrap_or_else(|e| e.to_compile_error())
 }
@@ -229,29 +209,23 @@ mod tests {
     }
 
     #[test]
-    fn newest_is_the_first_entry_and_forward_transformed_replaces_it() {
-        let input: Input = syn::parse_quote! {
-            [t!, cb!] b::T! => [] { struct T; } a::S! => [] { struct S; } REST
+    fn transformer_replaces_only_the_newest_entry_and_needs_a_next_element() {
+        let run = |input: TokenStream| {
+            squash(transformer(input, |mut entry| {
+                entry.meta.push(syn::parse_quote!(seen));
+                Ok(entry)
+            }))
         };
-        assert_eq!(squash(&input.newest().unwrap().item), "structT;");
-        let mut entry = input.newest().unwrap().clone();
-        entry.meta.push(syn::parse_quote!(seen));
-        let out = squash(input.forward_transformed(entry).unwrap());
+        let out = run(syn::parse_quote! {
+            [t!, cb!] b::T! => [] { struct T; } a::S! => [] { struct S; } REST
+        });
         assert!(out.starts_with("cb!{"), "{}", out);
         assert!(out.contains("b::T!=>[seen]{structT;}"), "{}", out);
         assert!(out.contains("a::S!=>[]{structS;}"), "{}", out);
         assert!(out.ends_with("REST}"), "{}", out);
-    }
-
-    #[test]
-    fn forward_transformed_needs_an_entry_and_a_next_element() {
-        let last: Input = syn::parse_quote! { [t!] a::S! => [] { struct S; } REST };
-        let entry = last.newest().unwrap().clone();
-        let no_entry: Input = syn::parse_quote! { [t!, cb!] REST };
-        assert!(no_entry.newest().is_none());
-        let err = no_entry.forward_transformed(entry.clone()).unwrap_err();
-        assert!(err.to_string().contains("must come after"), "{}", err);
-        let err = last.forward_transformed(entry).unwrap_err();
-        assert!(err.to_string().contains("cannot be the last"), "{}", err);
+        let err = run(syn::parse_quote! { [t!, cb!] REST });
+        assert!(err.contains("mustcomeafter"), "{}", err);
+        let err = run(syn::parse_quote! { [t!] a::S! => [] { struct S; } REST });
+        assert!(err.contains("cannotbethelast"), "{}", err);
     }
 }

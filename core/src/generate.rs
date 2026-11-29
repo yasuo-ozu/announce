@@ -7,6 +7,7 @@ pub(crate) use emit::{emit, real_item};
 use crate::format::OwnedAttrs;
 use crate::options::Options;
 use crate::scan::{MOD_FILE, UNSUPPORTED};
+use crate::tokens::path_mut;
 use proc_macro2::{Delimiter, Group, Ident, Punct, Spacing, Span, TokenStream, TokenTree};
 use syn::visit_mut::VisitMut;
 use syn::{Item, Result, Visibility};
@@ -49,20 +50,6 @@ const CFG: u8 = 1;
 const DOC: u8 = 2;
 const OWN: u8 = 4;
 
-/// Which kinds of attribute the tree has marks of.
-#[derive(Clone, Copy, Debug, Default)]
-struct Found {
-    cfg: bool,
-    doc: bool,
-    own: bool,
-}
-
-impl Found {
-    fn any(self) -> bool {
-        self.cfg || self.doc || self.own
-    }
-}
-
 /// A string doc attribute: `#[doc = ".."]`, which is what `///`, `//!`, `/** */`
 /// and an explicit `#[doc = ".."]` all are, also `#[doc = include_str!(..)]`.
 /// The list forms (`#[doc(hidden)]`, `#[doc(alias = "x")]`, `#[doc(inline)]`,
@@ -94,8 +81,11 @@ fn is_doc_string(a: &syn::Attribute) -> bool {
 /// [`parenthesized`] uses as well.
 struct Marker<'a> {
     keep_docs: bool,
-    owned: &'a OwnedAttrs,
-    found: Found,
+    /// The names that the checks own. `None` is a visit that marks no attribute and visits none
+    /// (`#[doc = $e]` takes no parentheses): it only makes the parentheses ([`parenthesized`]).
+    owned: Option<&'a OwnedAttrs>,
+    /// The tree has a mark: some attribute is one that a copy of the item loses.
+    found: bool,
     /// A group without delimiters was made a parenthesized type or expression.
     grouped: bool,
 }
@@ -204,27 +194,6 @@ fn paren_operands(e: &mut syn::Expr) -> bool {
     }
 }
 
-/// Only the parentheses of [`paren_type`] and [`paren_operands`], in the tree of an item: no
-/// attribute is marked, and none is visited (`#[doc = $e]` takes no parentheses).
-#[derive(Default)]
-struct Parens {
-    made: bool,
-}
-
-impl VisitMut for Parens {
-    fn visit_type_mut(&mut self, ty: &mut syn::Type) {
-        syn::visit_mut::visit_type_mut(self, ty);
-        self.made |= paren_type(ty);
-    }
-
-    fn visit_expr_mut(&mut self, e: &mut syn::Expr) {
-        syn::visit_mut::visit_expr_mut(self, e);
-        self.made |= paren_operands(e);
-    }
-
-    fn visit_attribute_mut(&mut self, _: &mut syn::Attribute) {}
-}
-
 /// Whether `tokens` has a group without delimiters, at any depth: what a fragment of a
 /// `macro_rules!` is.
 fn has_invisible_group(tokens: &TokenStream) -> bool {
@@ -248,19 +217,20 @@ pub(crate) fn parenthesized(tokens: &TokenStream) -> Option<TokenStream> {
         return None;
     }
     let mut item: Item = syn::parse2(tokens.clone()).ok()?;
-    let mut parens = Parens::default();
-    parens.visit_item_mut(&mut item);
-    parens.made.then(|| item.to_token_stream())
+    let mut marker = Marker {
+        keep_docs: false,
+        owned: None,
+        found: false,
+        grouped: false,
+    };
+    marker.visit_item_mut(&mut item);
+    marker.grouped.then(|| item.to_token_stream())
 }
 
 impl Marker<'_> {
     fn prefix(a: &mut syn::Attribute, mark: &str) {
         let seg = syn::PathSegment::from(Ident::new(mark, Span::call_site()));
-        match &mut a.meta {
-            syn::Meta::Path(p) => p.segments.insert(0, seg),
-            syn::Meta::List(l) => l.path.segments.insert(0, seg),
-            syn::Meta::NameValue(nv) => nv.path.segments.insert(0, seg),
-        }
+        path_mut(a).segments.insert(0, seg);
     }
 }
 
@@ -276,21 +246,20 @@ impl VisitMut for Marker<'_> {
     }
 
     fn visit_attribute_mut(&mut self, a: &mut syn::Attribute) {
+        let owned = match self.owned {
+            Some(owned) => owned,
+            None => return,
+        };
         if a.path().is_ident("cfg") {
-            let mark: syn::Path = Ident::new(CUT_CFG, Span::call_site()).into();
-            match &mut a.meta {
-                syn::Meta::Path(p) => *p = mark,
-                syn::Meta::List(l) => l.path = mark,
-                syn::Meta::NameValue(nv) => nv.path = mark,
-            }
-            self.found.cfg = true;
+            *path_mut(a) = Ident::new(CUT_CFG, Span::call_site()).into();
         } else if !self.keep_docs && is_doc_string(a) {
             Self::prefix(a, CUT_DOC);
-            self.found.doc = true;
-        } else if self.owned.owns(a) {
+        } else if owned.owns(a) {
             Self::prefix(a, CUT_OWN);
-            self.found.own = true;
+        } else {
+            return;
         }
+        self.found = true;
     }
 }
 
@@ -301,7 +270,7 @@ pub(crate) struct Prepared {
     /// The tokens of `item` (or the tokens it was parsed from, if nothing is
     /// marked), with the marks.
     printed: TokenStream,
-    found: Found,
+    found: bool,
 }
 
 /// Marks the attributes of `item` and prints it. `original` are the tokens
@@ -309,21 +278,22 @@ pub(crate) struct Prepared {
 /// marked and no group without delimiters was made a parenthesized type or expression.
 pub(crate) fn prepare(
     mut item: Item,
-    original: Option<TokenStream>,
+    original: TokenStream,
     opts: &Options,
     owned: &OwnedAttrs,
 ) -> Prepared {
     let mut marker = Marker {
         keep_docs: opts.docs,
-        owned,
-        found: Found::default(),
+        owned: Some(owned),
+        found: false,
         grouped: false,
     };
     marker.visit_item_mut(&mut item);
     let (found, grouped) = (marker.found, marker.grouped);
-    let printed = match original {
-        Some(tokens) if !found.any() && !grouped => tokens,
-        _ => item.to_token_stream(),
+    let printed = if found || grouped {
+        item.to_token_stream()
+    } else {
+        original
     };
     Prepared {
         item,
@@ -340,25 +310,19 @@ struct Pass {
     cut: u8,
     /// Look for marked attributes at all (the item has some).
     watch: bool,
-    /// Escape every `$` as `$__dollar`.
-    escape: bool,
-    /// Rewrite path-leading `crate::` as `$crate::`.
-    krate: bool,
+    /// Make the tokens a payload: escape every `$` as `$__dollar` and rewrite path-leading
+    /// `crate::` as `$crate::`.
+    payload: bool,
 }
 
 impl Pass {
     /// Only the attributes.
-    fn attributes(cut: u8, found: Found) -> Pass {
+    fn attributes(cut: u8, found: bool) -> Pass {
         Pass {
             cut,
-            watch: found.any(),
-            escape: false,
-            krate: false,
+            watch: found,
+            payload: false,
         }
-    }
-
-    fn is_identity(self) -> bool {
-        !self.watch && !self.escape && !self.krate
     }
 }
 
@@ -458,13 +422,13 @@ fn run(ts: TokenStream, p: &Pass, c: &mut Counts, in_pub_paren: bool) -> TokenSt
                 out.push(tt.clone());
                 c.tokens += 1;
             }
-            TokenTree::Punct(pt) if p.escape && pt.as_char() == '$' => {
+            TokenTree::Punct(pt) if p.payload && pt.as_char() == '$' => {
                 c.dollar = true;
                 out.push(tt.clone());
                 out.push(TokenTree::Ident(Ident::new("__dollar", Span::call_site())));
                 c.tokens += 2;
             }
-            TokenTree::Ident(id) if p.krate && id == "crate" => {
+            TokenTree::Ident(id) if p.payload && id == "crate" => {
                 let next_is_path = matches!(
                     (tts.get(i + 1), tts.get(i + 2)),
                     (Some(TokenTree::Punct(a)), Some(TokenTree::Punct(b)))
@@ -483,7 +447,7 @@ fn run(ts: TokenStream, p: &Pass, c: &mut Counts, in_pub_paren: bool) -> TokenSt
                         prev2,
                         Some(TokenTree::Punct(r)) if r.as_char() == ':' && r.spacing() == Spacing::Joint
                     ),
-                    // `$crate`, and the `$` that `escape` puts in front of `__dollar`.
+                    // `$crate`, and the `$` that the escape puts in front of `__dollar`.
                     Some(TokenTree::Punct(q)) => q.as_char() == '$',
                     _ => false,
                 };
@@ -514,30 +478,20 @@ fn run(ts: TokenStream, p: &Pass, c: &mut Counts, in_pub_paren: bool) -> TokenSt
     out.into_iter().collect()
 }
 
-/// `run` with the tokens counted, and the stream itself when the pass changes
-/// nothing.
+/// `run` over a copy of `ts`, with the tokens counted. The tokens are made again even if the pass
+/// changes nothing: a stream the compiler handed to the macro is a handle to its own tokens, in
+/// which a doc comment is still the one token the lexer made, and an old compiler (1.59) prints
+/// it as `///` where it prints what `syn` writes as `#[doc = ".."]`. The copy that goes to the
+/// compiler is made again, so that it looks the same on every compiler.
 fn apply(ts: &TokenStream, p: &Pass) -> (TokenStream, Counts) {
     let mut c = Counts::default();
-    if p.is_identity() {
-        return (ts.clone(), c);
-    }
     let out = run(ts.clone(), p, &mut c, false);
     (out, c)
 }
 
-/// `run` over a copy of `ts`, even if the pass changes nothing: the tokens are made
-/// again. A stream the compiler handed to the macro is a handle to its own tokens, in
-/// which a doc comment is still the one token the lexer made, and an old compiler
-/// (1.59) prints it as `///` where it prints what `syn` writes as `#[doc = ".."]`.
-/// The copy that goes to the compiler is made again, so that it looks the same on every
-/// compiler.
-fn rebuilt(ts: &TokenStream, p: &Pass) -> TokenStream {
-    run(ts.clone(), p, &mut Counts::default(), false)
-}
-
 /// The item as rustc compiles it: without the `#[cfg]`s and the owned attributes.
 fn compiled(prep: &Prepared) -> TokenStream {
-    rebuilt(&prep.printed, &Pass::attributes(CFG | OWN, prep.found))
+    apply(&prep.printed, &Pass::attributes(CFG | OWN, prep.found)).0
 }
 
 /// The item that callbacks get: without the `#[cfg]`s and the string
@@ -546,7 +500,7 @@ fn compiled(prep: &Prepared) -> TokenStream {
 /// tokens (see `the_payload_is_made_in_one_pass_from_the_printed_tree`).
 #[cfg(test)]
 fn plain(prep: &Prepared) -> TokenStream {
-    rebuilt(&prep.printed, &Pass::attributes(CFG | DOC, prep.found))
+    apply(&prep.printed, &Pass::attributes(CFG | DOC, prep.found)).0
 }
 
 #[cfg(test)]
@@ -554,35 +508,26 @@ mod tests {
     use super::*;
     use template_quote::quote;
 
-    /// `$` escaped as `$__dollar`, on its own.
-    fn escape_dollar(ts: TokenStream, found: &mut bool) -> TokenStream {
+    /// The payload pass: `$` escaped as `$__dollar` and `crate::` rewritten as `$crate::`.
+    fn payload(ts: TokenStream) -> (TokenStream, Counts) {
         let pass = Pass {
             cut: 0,
             watch: false,
-            escape: true,
-            krate: false,
+            payload: true,
         };
-        let (out, counts) = apply(&ts, &pass);
-        *found |= counts.dollar;
-        out
+        apply(&ts, &pass)
     }
 
-    /// `crate::` rewritten as `$crate::`, on its own.
-    fn crate_to_dollar_crate(ts: TokenStream) -> TokenStream {
-        let pass = Pass {
-            cut: 0,
-            watch: false,
-            escape: false,
-            krate: true,
-        };
-        apply(&ts, &pass).0
+    /// `prepare` for an item that was not parsed from tokens: its own printing is the original.
+    pub(super) fn prepare_printed(item: Item, opts: &Options, owned: &OwnedAttrs) -> Prepared {
+        let tokens = item.to_token_stream();
+        prepare(item, tokens, opts, owned)
     }
 
     /// The item without its string docs, as the payload has it.
     fn strip_docs(item: Item) -> Result<TokenStream> {
-        Ok(plain(&prepare(
+        Ok(plain(&prepare_printed(
             item,
-            None,
             &Options::default(),
             &OwnedAttrs::new(),
         )))
@@ -590,9 +535,8 @@ mod tests {
 
     /// The item without its true `#[cfg]`s, as rustc compiles it (no owned names).
     pub(super) fn strip_true_cfgs(item: Item) -> Result<(Item, TokenStream)> {
-        let tokens = compiled(&prepare(
+        let tokens = compiled(&prepare_printed(
             item,
-            None,
             &Options::default(),
             &OwnedAttrs::new(),
         ));
@@ -618,23 +562,23 @@ mod tests {
             .sum()
     }
 
+    /// What the payload pass makes of `ts`, for a `ts` with no `$`.
     fn dc(ts: TokenStream) -> String {
-        squash(crate_to_dollar_crate(ts))
+        squash(payload(ts).0)
     }
 
     #[test]
-    fn escape_dollar_sets_the_flag_and_escapes_every_dollar() {
-        let mut found = false;
-        let out = escape_dollar(quote! { a $ b $ c }, &mut found);
-        assert!(found);
+    fn the_payload_pass_sets_the_flag_and_escapes_every_dollar() {
+        let (out, counts) = payload(quote! { a $ b $ c });
+        assert!(counts.dollar);
         assert_eq!(squash(out), "a$__dollarb$__dollarc");
+        assert!(!payload(quote! { a b c }).1.dollar);
     }
 
     #[test]
-    fn escape_dollar_recurses_into_nested_groups() {
-        let mut found = false;
-        let out = escape_dollar(quote! { f($x, [{ $y }]) }, &mut found);
-        assert!(found);
+    fn the_payload_pass_recurses_into_nested_groups() {
+        let (out, counts) = payload(quote! { f($x, [{ $y }]) });
+        assert!(counts.dollar);
         assert_eq!(squash(out), "f($__dollarx,[{$__dollary}])");
     }
 
@@ -652,7 +596,7 @@ mod tests {
 
     #[test]
     fn inserted_dollar_is_a_lone_punct_with_the_span_of_crate() {
-        let out = crate_to_dollar_crate(quote! { crate::x });
+        let out = payload(quote! { crate::x }).0;
         let tts: Vec<TokenTree> = out.into_iter().collect();
         match (&tts[0], &tts[1]) {
             (TokenTree::Punct(d), TokenTree::Ident(c)) => {
@@ -707,16 +651,12 @@ mod tests {
 
     #[test]
     fn keeps_an_escaped_dollar_crate() {
-        // `$crate` written by the user is escaped first (`$ __dollar crate`):
+        // `$crate` written by the user is escaped (`$ __dollar crate`):
         // adding a `$` would unescape nothing and break the pair.
-        let mut found = false;
-        let escaped = escape_dollar(quote! { $crate::x }, &mut found);
-        assert!(found);
-        assert_eq!(squash(crate_to_dollar_crate(escaped)), "$__dollarcrate::x");
-        assert_eq!(dc(quote! { $crate::x }), "$crate::x");
-        let mut found = false;
-        let both =
-            crate_to_dollar_crate(escape_dollar(quote! { $crate::x + crate::y }, &mut found));
+        let (out, counts) = payload(quote! { $crate::x });
+        assert!(counts.dollar);
+        assert_eq!(squash(out), "$__dollarcrate::x");
+        let (both, _) = payload(quote! { $crate::x + crate::y });
         assert_eq!(squash(both), "$__dollarcrate::x+$crate::y");
     }
 
@@ -740,7 +680,7 @@ mod tests {
         ]
         .into_iter()
         .collect();
-        assert_eq!(squash(crate_to_dollar_crate(split)), "crate::x");
+        assert_eq!(dc(split), "crate::x");
     }
 
     #[test]
@@ -864,17 +804,6 @@ mod tests {
 
     // ---- the passes over the tokens -----------------------------------------
 
-    /// Both rewrites of the payload in one pass.
-    fn fused(ts: TokenStream) -> (TokenStream, Counts) {
-        let pass = Pass {
-            cut: 0,
-            watch: false,
-            escape: true,
-            krate: true,
-        };
-        apply(&ts, &pass)
-    }
-
     const PAYLOADS: &[&str] = &[
         "pub struct S { pub a: crate::T, pub b: Vec<crate::U> }",
         "pub(crate) struct S(pub(in crate::m) u8, crate::T);",
@@ -890,46 +819,11 @@ mod tests {
     ];
 
     #[test]
-    fn the_fused_pass_equals_the_two_it_replaces() {
-        for src in PAYLOADS {
-            let ts: TokenStream = src.parse().unwrap();
-            let mut found = false;
-            let chained = crate_to_dollar_crate(escape_dollar(ts.clone(), &mut found));
-            let (both, counts) = fused(ts);
-            assert_eq!(squash(&both), squash(&chained), "{}", src);
-            assert_eq!(counts.dollar, found, "{}", src);
-        }
-    }
-
-    #[test]
     fn the_pass_counts_the_tokens_it_produces() {
         for src in PAYLOADS {
-            let (out, counts) = fused(src.parse().unwrap());
+            let (out, counts) = payload(src.parse().unwrap());
             assert_eq!(counts.tokens, token_count(&out), "{}", src);
         }
-        // A pass that rewrites `crate::` and escapes no `$`. The META of a trampoline is not made
-        // so any more (it is escaped like the payload, in `trampoline_with`), but the count must
-        // hold for every pass.
-        let pass = Pass {
-            cut: 0,
-            watch: false,
-            escape: false,
-            krate: true,
-        };
-        let (out, counts) = apply(&quote! { a::check(crate::x), b }, &pass);
-        assert_eq!(squash(&out), "a::check($crate::x),b");
-        assert_eq!(counts.tokens, token_count(&out));
-        assert!(!counts.dollar);
-    }
-
-    #[test]
-    fn a_pass_that_changes_nothing_is_the_stream_itself() {
-        let pass = Pass::attributes(CFG | DOC, Found::default());
-        assert!(pass.is_identity());
-        let ts = quote! { struct S; };
-        let (out, counts) = apply(&ts, &pass);
-        assert_eq!(squash(&out), squash(&ts));
-        assert_eq!(counts.tokens, 0);
     }
 
     pub(super) fn prepared(
@@ -940,7 +834,7 @@ mod tests {
         let opts: Options = syn::parse2(opts.parse().unwrap()).unwrap();
         let owned = OwnedAttrs::from_strs(owned);
         let item: Item = syn::parse2(src).unwrap();
-        (prepare(item, None, &opts, &owned), opts, owned)
+        (prepare_printed(item, &opts, &owned), opts, owned)
     }
 
     #[test]
@@ -954,7 +848,7 @@ mod tests {
             }
         };
         let (prep, _, _) = prepared(item.clone(), "", &["my_lib"]);
-        assert!(prep.found.cfg && prep.found.doc && prep.found.own);
+        assert!(prep.found);
         // The payload: no cfg, no docs; the owned attributes and the others stay.
         let payload = squash(plain(&prep));
         assert_eq!(
@@ -973,7 +867,6 @@ mod tests {
         }
         // `docs = true`: the payload keeps them.
         let (prep, _, _) = prepared(item, "docs = true", &["my_lib"]);
-        assert!(!prep.found.doc);
         assert_eq!(
             squash(plain(&prep)),
             "#[doc=\"docs\"]#[my_lib(item)]pubstructS{#[doc=\"field\"]#[my_lib(skip)]#[other]puba:u8,}"
@@ -996,7 +889,7 @@ mod tests {
             "",
             &["my_lib"],
         );
-        assert!(!prep.found.any());
+        assert!(!prep.found);
         let out = squash(plain(&prep));
         assert!(
             out.contains("k!(#[cfg(z)]#[doc=\"inacall\"]#[my_lib]x);"),
@@ -1064,7 +957,7 @@ mod tests {
         let tokens = fragments(template, groups);
         let item: Item = syn::parse2(tokens.clone()).unwrap();
         let (opts, owned) = (Options::default(), OwnedAttrs::new());
-        let prep = prepare(item, Some(tokens), &opts, &owned);
+        let prep = prepare(item, tokens, &opts, &owned);
         marked(&prep.printed)
     }
 
@@ -1075,7 +968,7 @@ mod tests {
         let tokens = fragments("pub type T = &'static G0;", &["dyn A + B"]);
         let item: Item = syn::parse2(tokens.clone()).unwrap();
         let (opts, owned) = (Options::default(), OwnedAttrs::new());
-        let prep = prepare(item, Some(tokens), &opts, &owned);
+        let prep = prepare(item, tokens, &opts, &owned);
         for copy in [&prep.printed, &plain(&prep), &compiled(&prep)] {
             assert_eq!(marked(copy), "pubtypeT=&'static(dynA+B);");
         }
@@ -1132,7 +1025,7 @@ mod tests {
             let tokens = fragments(template, &[group]);
             let item: Item = syn::parse2(tokens.clone()).unwrap();
             let (opts, owned) = (Options::default(), OwnedAttrs::new());
-            let prep = prepare(item, Some(tokens.clone()), &opts, &owned);
+            let prep = prepare(item, tokens.clone(), &opts, &owned);
             assert_eq!(marked(&prep.printed), marked(&tokens));
             assert!(marked(&prep.printed).contains(text), "{}", text);
         }
@@ -1243,12 +1136,12 @@ mod tests {
         let tokens = fragments("G0 struct S;", &["pub"]);
         let item: Item = syn::parse2(tokens.clone()).unwrap();
         let (opts, owned) = (Options::default(), OwnedAttrs::new());
-        let prep = prepare(item, Some(tokens.clone()), &opts, &owned);
+        let prep = prepare(item, tokens.clone(), &opts, &owned);
         assert_eq!(marked(&prep.printed), marked(&tokens));
         // The value of an attribute is not an expression to parenthesize.
         let tokens = fragments("#[doc = G0] pub struct S;", &["\"x\""]);
         let item: Item = syn::parse2(tokens.clone()).unwrap();
-        let prep = prepare(item, Some(tokens), &opts, &owned);
+        let prep = prepare(item, tokens, &opts, &owned);
         assert!(squash(&prep.printed).contains("=\"x\""), "{}", prep.printed);
     }
 

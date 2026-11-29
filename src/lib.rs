@@ -580,20 +580,15 @@ pub use announce_core::{check, format, transform};
 pub mod machinery;
 
 /// The attributes of an item are replaced by new ones, and the item is kept as it is: what the
-/// runner of `#[announce]` emits where a fragment of a `macro_rules!` is in the item. Not part of
-/// the API, never written by hand.
+/// runner of `#[announce]` emits where a fragment of a `macro_rules!` is in the item (the docs of
+/// the module `runner` of `announce-core` tell why, under "Fragments of a `macro_rules!`"). Not
+/// part of the API, never written by hand.
 ///
-/// `#[announce]` puts its runner among the attributes of the item, so it takes the attributes
-/// out of the item and puts new ones in. A proc macro that reads the tokens of an item and emits
-/// them again turns a group without delimiters that a fragment made (`$t:ty` with
-/// `dyn A + B`: `&'static $t`) into one that the parser skips, and `&'static dyn A + B` is an
-/// error. A `macro_rules!` that gets the item as `tt`s and emits them again keeps the group, so
-/// the runner emits `__announce_splice! { [NEW ATTRIBUTES] ITEM }`: the first rules drop the
-/// attributes of the item (`#` and a bracketed group), eight at a time and then one at a time
-/// (an item can have many: a `///` is one each, and a call that makes one more level of
-/// expansion for each would reach the recursion limit), and the last one puts the new ones in
-/// front of the rest. The path to itself is `$crate::`, so it needs no name in scope and no
-/// prelude.
+/// The first rules drop the attributes of the item (`#` and a bracketed group), eight at a time
+/// and then one at a time (an item can have many: a `///` is one each, and a call that makes one
+/// more level of expansion for each would reach the recursion limit), and the last one puts the
+/// new ones in front of the rest. The path to itself is `$crate::`, so it needs no name in scope
+/// and no prelude.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __announce_splice {

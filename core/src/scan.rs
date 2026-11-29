@@ -231,25 +231,27 @@ impl OuterAttr {
         }
     }
 
-    /// The attribute is a `derive`, or a `cfg_attr` that has one among the attributes it
-    /// makes, at any depth. The condition of a `cfg_attr` is not evaluated: it may be false.
-    pub(crate) fn has_derive(&self) -> bool {
-        fn in_cfg_attr(args: TokenStream) -> bool {
-            // The first entry is the condition.
-            crate::tokens::split_commas(args)
-                .into_iter()
-                .skip(1)
-                .any(|entry| {
-                    let entry: TokenStream = entry.into_iter().collect();
-                    parse_attr(0, &Group::new(Delimiter::Bracket, entry)).has_derive()
-                })
-        }
-        self.is_derive()
+    /// The attribute is one that `pred` accepts, or a `cfg_attr` that makes one, at any depth. The
+    /// condition of a `cfg_attr` is not evaluated: it may be false.
+    pub(crate) fn in_cfg_attr(&self, pred: &dyn Fn(&OuterAttr) -> bool) -> bool {
+        pred(self)
             || (self.is_bare("cfg_attr")
-                && self
-                    .args
-                    .as_ref()
-                    .map_or(false, |g| in_cfg_attr(g.stream())))
+                && self.args.as_ref().map_or(false, |g| {
+                    // The first entry is the condition.
+                    crate::tokens::split_commas(g.stream())
+                        .into_iter()
+                        .skip(1)
+                        .any(|entry| {
+                            let entry: TokenStream = entry.into_iter().collect();
+                            parse_attr(0, &Group::new(Delimiter::Bracket, entry)).in_cfg_attr(pred)
+                        })
+                }))
+    }
+
+    /// The attribute is a `derive`, or a `cfg_attr` that has one among the attributes it
+    /// makes, at any depth.
+    pub(crate) fn has_derive(&self) -> bool {
+        self.in_cfg_attr(&|a| a.is_derive())
     }
 }
 

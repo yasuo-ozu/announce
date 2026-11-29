@@ -1,7 +1,7 @@
 //! The continuation list, [`Cont`] and [`ContList`], and how a chain is started.
 
 use crate::format::format_prefix;
-use crate::tokens::gensym;
+use crate::tokens::{gensym, without_arguments};
 use proc_macro2::{Ident, TokenStream};
 use syn::ext::IdentExt;
 use syn::parse::{Parse, ParseStream};
@@ -28,13 +28,15 @@ pub enum Cont {
     },
 }
 
+/// The derive/attribute route emits an item (the dummy enum): an error in
+/// expression position (`(expr)`).
+pub(crate) const DERIVE_IN_EXPR: &str =
+    "announce: a derive/attribute continuation emits items, so it cannot be used with `(expr)`";
+
 impl Cont {
     /// `path!`. Generic arguments are dropped: `Enum<A>` becomes `Enum!`.
-    pub fn bang(mut path: Path) -> Self {
-        for seg in &mut path.segments {
-            seg.arguments = syn::PathArguments::None;
-        }
-        Cont::Bang(path)
+    pub fn bang(path: Path) -> Self {
+        Cont::Bang(without_arguments(path))
     }
 
     /// `#[derive(path)]`
@@ -135,10 +137,7 @@ impl ToTokens for Cont {
         match self {
             Cont::Bang(p) => {
                 // Macro paths cannot carry generic arguments.
-                let mut p = p.clone();
-                for seg in &mut p.segments {
-                    seg.arguments = syn::PathArguments::None;
-                }
+                let p = without_arguments(p.clone());
                 tokens.extend(quote! { #p ! })
             }
             Cont::Attr { attr, name } => tokens.extend(quote! { #attr #name }),
@@ -221,9 +220,7 @@ impl ContList {
         let format = format_prefix();
         match list.0.first() {
             None => quote! { compile_error! { "announce: empty continuation list" } },
-            Some(Cont::Attr { .. }) if in_expr => quote! {
-                compile_error! { "announce: a derive/attribute continuation emits items, so it cannot be used with `(expr)`" }
-            },
+            Some(Cont::Attr { .. }) if in_expr => quote! { compile_error! { #DERIVE_IN_EXPR } },
             Some(Cont::Bang(p)) => quote! { #p ! { #format #opts #list #body } },
             Some(Cont::Attr { attr, name }) => quote! {
                 #attr

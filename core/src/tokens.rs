@@ -39,6 +39,31 @@ pub(crate) fn respan(ts: TokenStream, span: Span) -> TokenStream {
         .collect()
 }
 
+/// `path` without the generic arguments of its segments: a macro path cannot carry them.
+pub(crate) fn without_arguments(mut path: syn::Path) -> syn::Path {
+    for seg in &mut path.segments {
+        seg.arguments = syn::PathArguments::None;
+    }
+    path
+}
+
+/// The path of an attribute, whatever its form (`#[p]`, `#[p(..)]` or `#[p = ..]`).
+pub(crate) fn path_mut(attr: &mut syn::Attribute) -> &mut syn::Path {
+    match &mut attr.meta {
+        syn::Meta::Path(p) => p,
+        syn::Meta::List(l) => &mut l.path,
+        syn::Meta::NameValue(nv) => &mut nv.path,
+    }
+}
+
+/// The errors as one `syn::Error` that holds them all, or `None` if there are none.
+pub(crate) fn combined(errors: impl IntoIterator<Item = syn::Error>) -> Option<syn::Error> {
+    errors.into_iter().reduce(|mut all, error| {
+        all.combine(error);
+        all
+    })
+}
+
 pub(crate) fn error_with_item(message: String, item: &TokenStream) -> TokenStream {
     let mut out = syn::Error::new(Span::call_site(), message).to_compile_error();
     // Extend with the stream as a whole: the groups without delimiters that `macro_rules!`

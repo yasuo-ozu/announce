@@ -51,7 +51,7 @@ pub(crate) const CHK: &str = "#[allow(deprecated)]const_:()={trait__AnnounceSent
 /// `#[announce]` in REST.
 pub(crate) fn finish_input(attr: &str, item: &str, answers: &str) -> TokenStream {
     ts(&format!(
-        "@announce_format \"2\" [ ::l::announce::__private::finish! ] S! => [ {} ] {{ {} }} {{ [7u64; attr ({})] }}",
+        "@announce_format \"2\" [ ::l::announce::__private::finish! ] S! => [ {} ] {{ {} }} {{ {} }}",
         answers, item, attr
     ))
 }

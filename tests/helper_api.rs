@@ -172,7 +172,7 @@ fn checks_and_attributes() {
     // `#[announce(me(a, b), next)]` sends to `me!`: the options in REST give the arguments.
     let query: TokenStream = syn::parse_quote! {
         [ me!, next!, ::announce::__private::finish! ] S! => [] { struct S { #[my_lib(skip)] a: u8 } }
-        { [1u64; attr (me(a, b), next)] }
+        { me(a, b), next }
     };
     let mut ran = 0;
     let out = checker(
@@ -226,7 +226,7 @@ fn checks_and_attributes() {
         syn::parse_quote! {
             [ me!, ::announce::__private::finish! ]
             S! => [] { struct S { #[my_lib(skip)] a: u8, #[other] b: u8 } }
-            { [1u64; attr (me)] }
+            { me }
         },
         &attributes,
         |c| {

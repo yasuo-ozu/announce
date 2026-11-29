@@ -166,7 +166,7 @@ impl Entry {
     pub fn item_resolved(&self) -> Result<syn::Item> {
         let mut item = self.item_without_owned_attrs()?;
         if let Some(table) = self.type_leak()? {
-            table.resolve_into(&mut item)?;
+            table.resolve(&mut item)?;
         }
         Ok(item)
     }

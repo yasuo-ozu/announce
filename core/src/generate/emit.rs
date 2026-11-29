@@ -191,15 +191,10 @@ fn here_marker(repeater: &Path, random: u64) -> TokenStream {
     }
 }
 
-/// Whether `generate` emits the real item itself: when something is removed from
-/// it, the capture derive emits it instead of `#[announce]`.
-fn emits_real_item(opts: &Options, owned: &OwnedAttrs) -> bool {
-    !owned.is_empty() && opts.emit_item && opts.mock.is_none()
-}
-
-/// The real item, if `generate` emits it ([`emits_real_item`]).
+/// The real item, if `generate` emits it: when something is removed from it, the capture derive
+/// emits it instead of `#[announce]`.
 pub(crate) fn real_item(prep: &Prepared, opts: &Options, owned: &OwnedAttrs) -> TokenStream {
-    if emits_real_item(opts, owned) {
+    if !owned.is_empty() && opts.emit_item && opts.mock.is_none() {
         compiled(prep)
     } else {
         TokenStream::new()
@@ -217,10 +212,6 @@ pub(crate) fn emit(
 ) -> Result<TokenStream> {
     let item = &prep.item;
     let (ident, vis) = ident_vis(item)?;
-    // The options were checked when they were parsed. `Options` can be built by hand too
-    // (`announce::machinery`), and the trampoline would list a check or `meta` entry named
-    // `mock`, `type_leak` or `attrs` as an element of announce's.
-    opts.check_reserved()?;
 
     // What the compiler sees: without the owned attributes, with the docs.
     let real_item = real_item(prep, opts, owned);
@@ -266,9 +257,8 @@ pub(crate) fn emit(
         &prep.printed,
         Pass {
             cut: CFG | DOC,
-            watch: prep.found.any(),
-            escape: true,
-            krate: true,
+            watch: prep.found,
+            payload: true,
         },
     );
     let tramp = trampoline_with(&ident, &vis, opts, owned, random, payload, leak_meta, t);
@@ -287,8 +277,7 @@ pub(crate) fn emit(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::generate::prepare;
-    use crate::generate::tests::{prepared, squash, strip_true_cfgs};
+    use crate::generate::tests::{prepare_printed, prepared, squash, strip_true_cfgs};
     use proc_macro2::TokenTree;
 
     /// Everything the `__Capture` derive emits for one cfg-evaluated item.
@@ -306,7 +295,7 @@ mod tests {
         random: u64,
         owned: &OwnedAttrs,
     ) -> Result<TokenStream> {
-        let prep = prepare(item, None, opts, owned);
+        let prep = prepare_printed(item, opts, owned);
         emit(&prep, opts, random, owned, &mut Timer::off())
     }
 
@@ -531,17 +520,13 @@ mod tests {
                 (Item::Trait(a), Item::Trait(b)) => (a, b),
                 _ => unreachable!(),
             };
-            let marked = match prepare(
-                Item::Trait(marked),
-                None,
-                &Options::default(),
-                &OwnedAttrs::new(),
-            )
-            .item
-            {
-                Item::Trait(t) => t,
-                _ => unreachable!(),
-            };
+            let marked =
+                match prepare_printed(Item::Trait(marked), &Options::default(), &OwnedAttrs::new())
+                    .item
+                {
+                    Item::Trait(t) => t,
+                    _ => unreachable!(),
+                };
             assert_eq!(
                 trait_is_simple_dyn(&marked),
                 reference_simple_dyn(&stripped),

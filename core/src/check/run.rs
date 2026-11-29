@@ -326,7 +326,7 @@ mod tests {
     fn by_hand(list: &str, meta: &str, item: &str, options: &str) -> TokenStream {
         ts(&format!(
             "@announce_format \"2\" [ {} ::l::announce::__private::finish! ] S! => [ {} ] {{ {} }} \
-             {{ [7u64; attr (announce = ::l::announce, {})] }}",
+             {{ announce = ::l::announce, {} }}",
             list, meta, item, options
         ))
     }
@@ -377,7 +377,7 @@ mod tests {
             // The answer cannot be made (the list ends with this check): no call of a next
             // macro goes with the error.
             (
-                ts("@announce_format \"2\" [ a! ] S! => [] { struct S; } { [7u64; attr (a)] }"),
+                ts("@announce_format \"2\" [ a! ] S! => [] { struct S; } { a }"),
                 vec!["nomacrotocallafterthischeck"],
                 vec!["finish!{"],
             ),
@@ -401,7 +401,10 @@ mod tests {
             ),
             // Another version of the format has its own error.
             (
-                ts(&format!("@announce_format \"1\" [ a!, {} ] S! => [] {{ struct S; }} {{ [7u64; attr (a)] }}", finish)),
+                ts(&format!(
+                    "@announce_format \"1\" [ a!, {} ] S! => [] {{ struct S; }} {{ a }}",
+                    finish
+                )),
                 vec!["incompatiblewireformat"],
                 vec!["cannotbecalledbyhand"],
             ),
@@ -424,7 +427,10 @@ mod tests {
                 vec![],
             ),
             (
-                ts(&format!("[ a!, {} ] S! => [] {{ struct S; }} {{ [7u64; weird (a)] }}", finish)),
+                ts(&format!(
+                    "[ a!, {} ] S! => [] {{ struct S; }} {{ a }} extra",
+                    finish
+                )),
                 vec![STATE],
                 vec![],
             ),

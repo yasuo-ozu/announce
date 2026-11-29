@@ -6,7 +6,7 @@
 //! `finish` does with it.
 //!
 //! ```text
-//! REST := '{' '[' RANDOM 'u64' ';' 'attr' '(' OPTIONS ')' ']' '}'
+//! REST := '{' OPTIONS '}'
 //! ```
 //!
 //! REST is written by `#[announce]` and is read by the checks ([`checker`](crate::check::checker)
@@ -14,13 +14,11 @@
 //! one entry of the query, and the checks add their `attrs(..)` to its `META`.
 
 use crate::format::{Cont, Input, OwnedAttrs, META_NAME};
-use crate::options::{Check, Options};
+use crate::options::Options;
 use proc_macro2::{Ident, Span, TokenStream};
-use syn::parse::{Parse, ParseStream};
-use syn::{Result, Token};
+use syn::parse::{ParseStream, Parser};
+use syn::Result;
 use template_quote::{quote, ToTokens};
-
-const TAG: &str = "attr";
 
 const STATE_ERROR: &str = "announce: the attribute query was changed by a check. \
      A check must forward the query as it got it (the one entry `NAME! => [..] { ITEM }` and the \
@@ -28,71 +26,40 @@ const STATE_ERROR: &str = "announce: the attribute query was changed by a check.
      `announce::check` docs";
 
 /// The call of the first check, with the query: the expansion of
-/// `#[announce(a, b, ..)]` when there are checks. `ask`, the checks to ask, is not empty:
-/// it is `opts.checks`. `name` is the name of the item.
+/// `#[announce(a, b, ..)]` when there are checks (`opts.checks` is not empty). `name` is the name
+/// of the item.
 ///
 /// The query is an [`Input`] with one entry. Its list is headed by the macro that is called, like
 /// a continuation list:
-/// `a! { @announce_format "2" [ a!, b!, ANNOUNCE::__private::finish! ] NAME! => [] { ITEM } { [ RANDOM u64 ; attr ( OPTIONS ) ] } }`.
-pub(crate) fn query(
-    opts: &Options,
-    attr: &TokenStream,
-    item: &TokenStream,
-    name: &Ident,
-    random: u64,
-    ask: &[Check],
-) -> TokenStream {
+/// `a! { @announce_format "2" [ a!, b!, ANNOUNCE::__private::finish! ] NAME! => [] { ITEM } { OPTIONS } }`.
+pub(crate) fn query(opts: &Options, item: &TokenStream, name: &Ident) -> TokenStream {
     let announce = opts.announce();
-    let lit = syn::LitInt::new(&format!("{}u64", random), Span::call_site());
-    let tag = Ident::new(TAG, Span::call_site());
-    let paths: Vec<&syn::Path> = ask.iter().map(|c| &c.path).collect();
+    let paths: Vec<&syn::Path> = opts.checks.iter().map(|c| &c.path).collect();
     let first = paths.first().expect("a query needs a check");
     let format = crate::format::format_prefix();
+    let attr = opts.to_token_stream();
     quote! {
         #first ! {
             #format
             [ #(#paths ! ,)* #announce::__private::finish! ]
             #name ! => [] { #item }
-            { [ #lit ; #tag ( #attr ) ] }
+            { #attr }
         }
     }
 }
 
-/// What `#[announce]` wrote in REST of the query.
-struct State {
-    random: u64,
-    attr: TokenStream,
-}
-
-impl Parse for State {
-    fn parse(input: ParseStream) -> Result<Self> {
-        let rest;
-        syn::braced!(rest in input);
+/// The options that `#[announce]` wrote in REST of the query. REST that is not exactly the
+/// braces with them is an error: a check changed it.
+fn options_in(rest: TokenStream) -> Result<Options> {
+    (|input: ParseStream| {
+        let options;
+        syn::braced!(options in input);
         if !input.is_empty() {
             return Err(input.error(STATE_ERROR));
         }
-        let core;
-        syn::bracketed!(core in rest);
-        let lit: syn::LitInt = core.parse()?;
-        core.parse::<Token![;]>()?;
-        let tag: Ident = core.parse()?;
-        if tag != TAG {
-            return Err(syn::Error::new(tag.span(), STATE_ERROR));
-        }
-        let attr;
-        syn::parenthesized!(attr in core);
-        let attr: TokenStream = attr.parse()?;
-        if !core.is_empty() {
-            return Err(core.error(STATE_ERROR));
-        }
-        if !rest.is_empty() {
-            return Err(rest.error(STATE_ERROR));
-        }
-        Ok(State {
-            random: lit.base10_parse()?,
-            attr,
-        })
-    }
+        options.parse::<Options>()
+    })
+    .parse2(rest)
 }
 
 /// The arguments of the check that is called now (the head of the list of `query`), as
@@ -109,8 +76,7 @@ impl Parse for State {
 pub(crate) fn check_args(query: &Input) -> Result<TokenStream> {
     let changed =
         |why: &str| syn::Error::new(Span::call_site(), format!("{} ({})", STATE_ERROR, why));
-    let state: State = syn::parse2(query.rest.clone())?;
-    let opts: Options = syn::parse2(state.attr)?;
+    let opts = options_in(query.rest.clone())?;
     let list = &query.list.0;
     let head = match list.first() {
         Some(Cont::Bang(path)) => path,
@@ -197,7 +163,7 @@ pub fn try_finish(input: TokenStream) -> Result<TokenStream> {
         [entry] => entry,
         _ => return Err(syn::Error::new(Span::call_site(), STATE_ERROR)),
     };
-    let state: State = syn::parse2(query.rest.clone())?;
+    let opts = options_in(query.rest.clone())?;
     // The `META` of the entry has `attrs(..)` elements, and nothing else.
     for m in &entry.meta {
         if !m.path.is_ident(META_NAME) || m.args.is_none() {
@@ -207,7 +173,6 @@ pub fn try_finish(input: TokenStream) -> Result<TokenStream> {
     }
     let owned = OwnedAttrs::from_idents(entry.owned_attrs());
     owned.check_names()?;
-    let opts: Options = syn::parse2(state.attr.clone())?;
     t.step("state");
     // `#[announce]` checked the kind of the item before it started the query; a check
     // could have damaged it since. Its syntax is checked by the capture derive.
@@ -217,9 +182,7 @@ pub fn try_finish(input: TokenStream) -> Result<TokenStream> {
     // announcement is made (see `announce_now`).
     Ok(crate::announce_now(
         &opts,
-        &state.attr,
         entry.item.clone(),
-        state.random,
         &owned,
         &head,
     ))
@@ -230,11 +193,26 @@ mod tests {
     use super::*;
     use crate::test_util::{finish_input, norm, ts, CHK};
 
+    /// What `finish!` expands to, with the number of the announcement (it is drawn on every
+    /// call: the capture dummy has it twice) replaced by 7.
+    fn fixed(out: TokenStream) -> String {
+        let text = norm(&out);
+        let at = match text.find("#[__announce(") {
+            Some(at) => at + "#[__announce(".len(),
+            None => return text,
+        };
+        let random: u64 = text[at..at + text[at..].find("u64").unwrap()]
+            .parse()
+            .unwrap();
+        text.replace(&format!("{}u64", random), "7u64")
+            .replace(&crate::tokens::hex(random), "0000000000000007")
+    }
+
     #[test]
     fn finish_without_owned_attributes_emits_what_announce_emits_without_checks() {
         let item = "pub struct S { pub a: u8 }";
         // No other attribute: the item and the capture dummy, as without checks.
-        let out = norm(&finish(finish_input(
+        let out = fixed(finish(finish_input(
             "announce=::l::announce,a::check",
             item,
             "",
@@ -250,7 +228,7 @@ mod tests {
             out
         );
         // Another attribute: the runner, which carries the options.
-        let out = norm(&finish(finish_input(
+        let out = fixed(finish(finish_input(
             "announce=::l::announce,a::check",
             &format!("#[x] {}", item),
             "",
@@ -268,7 +246,7 @@ mod tests {
     #[test]
     fn finish_with_owned_attributes_leaves_the_item_to_the_capture_derive() {
         let item = "pub struct S { #[my_lib(skip)] pub a: u8 }";
-        let out = norm(&finish(finish_input(
+        let out = fixed(finish(finish_input(
             "announce=::l::announce,a::check",
             item,
             "attrs(my_lib), attrs(other, my_lib)",
@@ -289,7 +267,7 @@ mod tests {
         assert_eq!(out.matches("#[my_lib(skip)]").count(), 1, "{}", out);
         // With another attribute there is the runner, which has the names. The attribute
         // that is owned follows it.
-        let out = norm(&finish(finish_input(
+        let out = fixed(finish(finish_input(
             "announce=::l::announce,a::check",
             &format!("#[my_lib(on_item)] #[x] {}", item),
             "attrs(my_lib), attrs(other, my_lib)",
@@ -326,36 +304,26 @@ mod tests {
         let e = err(finish_input(attr, item, "lib::attrs(x)"));
         assert!(e.contains("was changed by a check"), "{}", e);
         // The state that `#[announce]` wrote.
-        let e = err(ts(
-            "[ f::finish! ] S! => [] { struct S; } { [7u64; weird (a)] }",
-        ));
+        let e = err(ts("[ f::finish! ] S! => [] { struct S; } { a } extra"));
         assert!(e.contains("was changed by a check"), "{}", e);
-        let e = err(ts(
-            "[ f::finish! ] S! => [] { struct S; } { [7u64; attr (a)] extra }",
-        ));
-        assert!(e.contains("was changed by a check"), "{}", e);
-        let e = err(ts("[ f::finish! ] S! => [] { struct S; } [7u64; attr (a)]"));
+        let e = err(ts("[ f::finish! ] S! => [] { struct S; } a"));
         assert!(e.contains("expected curly braces"), "{}", e);
         // One entry: a check dropped it, or added one.
-        let e = err(ts("[ f::finish! ] { [7u64; attr (a)] }"));
+        let e = err(ts("[ f::finish! ] { a }"));
         assert!(e.contains("was changed by a check"), "{}", e);
         let e = err(ts(
-            "[ f::finish! ] S! => [] { struct S; } T! => [] { struct T; } { [7u64; attr (a)] }",
+            "[ f::finish! ] S! => [] { struct S; } T! => [] { struct T; } { a }",
         ));
         assert!(e.contains("was changed by a check"), "{}", e);
         // A list that was not forwarded to the end: a check kept its own head ...
-        let e = err(ts(
-            "[ x!, f::finish! ] S! => [] { struct S; } { [7u64; attr (a)] }",
-        ));
+        let e = err(ts("[ x!, f::finish! ] S! => [] { struct S; } { a }"));
         assert!(e.contains("elements left in its list"), "{}", e);
         // ... or dropped more than that.
-        let e = err(ts("[] S! => [] { struct S; } { [7u64; attr (a)] }"));
+        let e = err(ts("[] S! => [] { struct S; } { a }"));
         assert!(e.contains("with an empty list"), "{}", e);
-        let e = err(ts(
-            "[ #[derive(A)] ] S! => [] { struct S; } { [7u64; attr (a)] }",
-        ));
+        let e = err(ts("[ #[derive(A)] ] S! => [] { struct S; } { a }"));
         assert!(e.contains("elements left in its list"), "{}", e);
-        try_finish(ts("[ x::y! ] S! => [] { struct S; } { [7u64; attr ()] }")).unwrap();
+        try_finish(ts("[ x::y! ] S! => [] { struct S; } { }")).unwrap();
         let e = err(ts("struct S;"));
         assert!(e.contains("cannot be called by hand"), "{}", e);
         // The item is parsed again, with its error.
@@ -366,12 +334,12 @@ mod tests {
     fn finish_reads_the_query_with_the_prefix_and_without_it() {
         let state = |prefix: &str| {
             ts(&format!(
-                "{} [ ::l::announce::__private::finish! ] S! => [ attrs(a) ] {{ pub struct S; }} {{ [7u64; attr (announce=::l::announce)] }}",
+                "{} [ ::l::announce::__private::finish! ] S! => [ attrs(a) ] {{ pub struct S; }} {{ announce=::l::announce }}",
                 prefix
             ))
         };
-        let without = norm(&finish(state("")));
-        let with = norm(&finish(state("@announce_format \"2\"")));
+        let without = fixed(finish(state("")));
+        let with = fixed(finish(state("@announce_format \"2\"")));
         assert!(without.contains("Capture"), "{}", without);
         assert_eq!(without, with);
         // Another version is one error that names both versions, not the error of a call by hand.
@@ -385,7 +353,7 @@ mod tests {
             "{}",
             e
         );
-        let out = norm(&finish(state("@announce_format \"1\"")));
+        let out = fixed(finish(state("@announce_format \"1\"")));
         assert!(
             out.starts_with("::core::compile_error!") && out.contains("incompatiblewireformat"),
             "{}",
@@ -399,17 +367,10 @@ mod tests {
             syn::parse2(ts("announce = ::l::announce, a::check, b::check")).unwrap();
         let item = ts("pub struct S { pub a: u8 }");
         let name = Ident::new("S", Span::call_site());
-        let out = query(
-            &opts,
-            &ts("announce = ::l::announce"),
-            &item,
-            &name,
-            7,
-            &opts.checks,
-        );
+        let out = query(&opts, &item, &name);
         assert_eq!(
             norm(&out),
-            "a::check!{@announce_format\"2\"[a::check!,b::check!,::l::announce::__private::finish!]S!=>[]{pubstructS{puba:u8}}{[7u64;attr(announce=::l::announce)]}}"
+            "a::check!{@announce_format\"2\"[a::check!,b::check!,::l::announce::__private::finish!]S!=>[]{pubstructS{puba:u8}}{announce=::l::announce,a::check,b::check}}"
         );
         // It is an `Input`, which `finish!` reads back after the checks have answered.
         let call: syn::Macro = syn::parse2(out).unwrap();
@@ -417,7 +378,10 @@ mod tests {
         assert!(input.is_attrs_query());
         assert_eq!(input.entries.len(), 1);
         assert_eq!(norm(&input.entries[0].item), "pubstructS{puba:u8}");
-        assert_eq!(norm(&input.rest), "{[7u64;attr(announce=::l::announce)]}");
+        assert_eq!(
+            norm(&input.rest),
+            "{announce=::l::announce,a::check,b::check}"
+        );
     }
 
     #[test]
@@ -427,7 +391,7 @@ mod tests {
             syn::parse2(syn::parse2::<syn::Macro>(call).unwrap().tokens).unwrap()
         };
         let q: Input = syn::parse2(ts(
-            "@announce_format \"2\" [ a::check!, b::check!, ::l::announce::__private::finish! ] S! => [] { #[my_lib(x)] #[other] pub struct S; } { [7u64; attr (announce=::l::announce,a::check,b::check)] }",
+            "@announce_format \"2\" [ a::check!, b::check!, ::l::announce::__private::finish! ] S! => [] { #[my_lib(x)] #[other] pub struct S; } { announce=::l::announce,a::check,b::check }",
         ))
         .unwrap();
         let second = again(q.answer(&idents(&["my_lib"])));

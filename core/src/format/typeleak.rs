@@ -6,8 +6,10 @@
 //! parses it back and rewrites the payload with it ([`Referrer::visitor`], through the
 //! [`TableProjection`]).
 //!
-//! [`TypeLeak`] is only the parsed META. It has no methods for the errors or for the
-//! rewriting: a callback uses type-leak's API on its fields, or
+//! [`TypeLeak`] is the parsed META. Its only methods write the table of the definer
+//! ([`new`](TypeLeak::new), [`meta`](TypeLeak::meta)) and rewrite an item with it
+//! ([`projection`](TypeLeak::projection), [`resolve`](TypeLeak::resolve)). A callback uses
+//! type-leak's API on its fields, or
 //! [`Entry::item_resolved`](crate::format::Entry::item_resolved), which does it in one call.
 //!
 //! The use-site arguments of a replacement come from [`Referrer::complete_args`], the
@@ -193,16 +195,6 @@ impl TypeLeak {
         referrer.finish()
     }
 
-    /// [`resolve`](Self::resolve) for [`Entry::item_resolved`](crate::format::Entry::item_resolved):
-    /// an error is a [`syn::Error`] with one error of type-leak for each part, and `item` is as it
-    /// was.
-    pub(crate) fn resolve_into(&self, item: &mut Item) -> Result<()> {
-        let mut copy = item.clone();
-        self.resolve(&mut copy)?;
-        *item = copy;
-        Ok(())
-    }
-
     /// The `type_leak(..)` META element, as the definer writes it.
     pub fn meta(&self) -> TokenStream {
         let (repeater, context, referrer) = (&self.repeater, &self.context, &self.referrer);
@@ -343,26 +335,37 @@ fn parenthesized(object: &TypeTraitObject) -> Type {
 impl Parse for TypeLeak {
     /// Reads the `type_leak(..)` META element ([`meta`](Self::meta)).
     fn parse(input: ParseStream) -> Result<Self> {
+        let name: Ident = input.parse()?;
+        if name != "type_leak" {
+            let found = format!("expected `type_leak(..)`, found `{}`", name);
+            return Err(Error::new(name.span(), found));
+        }
+        let args;
+        syn::parenthesized!(args in input);
         let (mut repeater, mut id) = (None, None);
         let (mut context, mut referrer) = (None, None);
         let mut types = Vec::new();
-        let name = read_element(input, "type_leak", |key, input| {
-            match key {
-                "repeater" => repeater = Some(input.parse::<Path>()?),
-                "id" => id = Some(input.parse::<syn::LitInt>()?.base10_parse::<u64>()?),
-                "context" => context = Some(input.parse::<ContextId>()?),
-                "referrer" => {
+        while !args.is_empty() {
+            // A key that it does not know, with or without a value, is skipped, so a later
+            // version can add keys.
+            let key = Ident::parse_any(&args)?.to_string();
+            let has_value = args.parse::<Option<Token![=]>>()?.is_some();
+            match (has_value, key.as_str()) {
+                (true, "repeater") => repeater = Some(args.parse::<Path>()?),
+                (true, "id") => id = Some(args.parse::<syn::LitInt>()?.base10_parse::<u64>()?),
+                (true, "context") => context = Some(args.parse::<ContextId>()?),
+                (true, "referrer") => {
                     let content;
-                    syn::bracketed!(content in input);
+                    syn::bracketed!(content in args);
                     check_format(&content)?;
                     referrer = Some(content.parse::<Referrer>()?);
                     if !content.is_empty() {
                         return Err(content.error("unexpected tokens after the referrer"));
                     }
                 }
-                "types" => {
+                (true, "types") => {
                     let content;
-                    syn::bracketed!(content in input);
+                    syn::bracketed!(content in args);
                     types.clear();
                     while !content.is_empty() {
                         let entry = content.parse::<EntryId>()?;
@@ -373,28 +376,14 @@ impl Parse for TypeLeak {
                         }
                     }
                 }
-                _ => return Ok(false),
+                _ => skip_to_comma(&args)?,
             }
-            Ok(true)
-        })?;
-        let (context, referrer) = match (context, referrer) {
-            (Some(context), Some(referrer)) => (context, referrer),
-            (context, referrer) => {
-                let lacks = match (context.is_some(), referrer.is_some()) {
-                    (false, true) => "`context`",
-                    (true, false) => "`referrer`",
-                    _ => "`context` and `referrer`",
-                };
-                return Err(Error::new(
-                    name.span(),
-                    format!(
-                        "announce: the `type_leak(..)` META has no {}: the definition was \
-                         announced by an older `announce`, whose output this version cannot read",
-                        lacks
-                    ),
-                ));
+            if !args.is_empty() {
+                args.parse::<Token![,]>()?;
             }
-        };
+        }
+        let context = need(context, &name, "context")?;
+        let referrer = need(referrer, &name, "referrer")?;
         // `Referrer::visitor` and `complete_args` panic for a context that is not one of its own.
         if !referrer.has_context(context) {
             return Err(Error::new(
@@ -476,41 +465,6 @@ fn check_format(referrer: ParseStream) -> Result<()> {
             by
         ),
     ))
-}
-
-/// Reads the META element `name(key = value, ..)`. `value` reads the value of a key and tells
-/// whether it knows the key; a key it does not know, with or without a value, is skipped
-/// ([`skip_to_comma`]), so a later version can add keys.
-fn read_element(
-    input: ParseStream,
-    name: &str,
-    value: impl FnMut(&str, ParseStream) -> Result<bool>,
-) -> Result<Ident> {
-    let ident: Ident = input.parse()?;
-    if ident != name {
-        let found = format!("expected `{}(..)`, found `{}`", name, ident);
-        return Err(Error::new(ident.span(), found));
-    }
-    let args;
-    syn::parenthesized!(args in input);
-    read_keys(&args, value)?;
-    Ok(ident)
-}
-
-fn read_keys(
-    input: ParseStream,
-    mut value: impl FnMut(&str, ParseStream) -> Result<bool>,
-) -> Result<()> {
-    while !input.is_empty() {
-        let key = Ident::parse_any(input)?.to_string();
-        if input.parse::<Option<Token![=]>>()?.is_none() || !value(&key, input)? {
-            skip_to_comma(input)?;
-        }
-        if !input.is_empty() {
-            input.parse::<Token![,]>()?;
-        }
-    }
-    Ok(())
 }
 
 fn need<T>(value: Option<T>, element: &Ident, key: &str) -> Result<T> {
@@ -596,7 +550,7 @@ mod tests {
 
     fn resolved(tl: &TypeLeak, item: &Item) -> Item {
         let mut item = item.clone();
-        read(tl).resolve_into(&mut item).unwrap();
+        read(tl).resolve(&mut item).unwrap();
         item
     }
 
@@ -633,7 +587,7 @@ mod tests {
     }
 
     #[test]
-    fn an_old_meta_gets_an_error_that_names_what_is_missing_and_announce() {
+    fn a_meta_of_another_format_gets_an_error_that_names_announce() {
         let tl = table_of(&syn::parse_quote! { struct S { a: Local } });
         let meta = format!(
             "type_leak(repeater = ::my::__repeater, id = 7u64, context = {}, referrer = [{}], \
@@ -643,17 +597,6 @@ mod tests {
             types_text(&tl)
         );
         let err = |src: &str| syn::parse_str::<TypeLeak>(src).unwrap_err().to_string();
-        let message = err(&meta.replace(&format!("context = {}, ", tl.context), ""));
-        assert!(message.contains("has no `context`:"), "{}", message);
-        assert!(message.contains("older `announce`"), "{}", message);
-        let message = err(&meta.replace("referrer = [", "other = ["));
-        assert!(message.contains("has no `referrer`:"), "{}", message);
-        let message = err("type_leak(repeater = ::my::R, id = 7u64, generics = [()])");
-        assert!(
-            message.contains("has no `context` and `referrer`:"),
-            "{}",
-            message
-        );
 
         // announce 0.2 wrote all the keys, with the table in format 14 (type-leak 0.8.2) or 15
         // (0.8.3). The error is announce's, not type-leak's "incompatible type-leak".
@@ -725,7 +668,9 @@ mod tests {
         let msg = err(meta(r, i, "").replace("type_leak(", "other_element("));
         assert!(msg.contains("expected `type_leak(..)`, found `other_element`"));
         let src = meta(r, i, "").replace(&format!("context = {},", context), "");
-        assert!(err(src).contains("has no `context`: the definition was announced by an older"));
+        assert!(err(src).contains("missing `context`"));
+        let src = meta(r, i, "").replace("referrer = [", "other = [");
+        assert!(err(src).contains("missing `referrer`"));
         // The probe of the same-context check writes the path in a `use`.
         let message = err(meta("repeater = ::my::__repeater<u8>,", i, ""));
         assert!(
@@ -987,8 +932,7 @@ mod tests {
         let tl = table_of(&item);
         assert_eq!(tl.referrer.errors().len(), 3);
         let mut it = item.clone();
-        let err = read(&tl).resolve_into(&mut it).unwrap_err();
-        assert_eq!(s(&it), s(&item));
+        let err = Error::from(read(&tl).resolve(&mut it).unwrap_err());
         let all: Vec<String> = err.into_iter().map(|e| e.to_string()).collect();
         assert_eq!(all.len(), 3, "{:?}", all);
         let own: Vec<String> = tl
@@ -1016,9 +960,6 @@ mod tests {
             s(&copy),
             format!("structS<T:Base>{{a:{},t:T}}", call_of(&tl, ix))
         );
-        let mut unchanged = item.clone();
-        assert!(read(&tl).resolve_into(&mut unchanged).is_err());
-        assert_eq!(s(&unchanged), s(&item));
         let item: Item = syn::parse_quote! { struct S { a: Local } };
         let tl = table_of(&item);
         let mut copy = item.clone();

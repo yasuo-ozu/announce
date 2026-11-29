@@ -21,13 +21,13 @@ use template_quote::{quote, ToTokens};
 /// it reports is not followed by the one of the sentinel.
 pub(crate) fn capture_output(
     opts: &Options,
-    attr: &TokenStream,
     item: TokenStream,
     random: u64,
     owned: &OwnedAttrs,
     sentinel: Option<sentinel::Sentinel>,
 ) -> TokenStream {
     let announce = opts.announce();
+    let attr = opts.to_token_stream();
     let cap = Ident::new(
         &format!("__AnnounceCap_{}", tokens::hex(random)),
         Span::call_site(),
@@ -247,7 +247,7 @@ pub fn capture(input: TokenStream) -> syn::Result<TokenStream> {
     let ident = generate::ident_vis(&item).ok().map(|(i, _)| i);
     t.subject(|| ident.as_ref().map_or_else(String::new, |i| i.to_string()));
     t.step("parse");
-    let prep = generate::prepare(item, Some(tokens), &args.opts, &args.owned);
+    let prep = generate::prepare(item, tokens, &args.opts, &args.owned);
     t.step("strip");
     Ok(
         match generate::emit(&prep, &args.opts, args.random, &args.owned, &mut t) {
@@ -383,7 +383,6 @@ mod tests {
         assert!(syn::parse2::<CaptureArgs>(ts("5u64; sentinel_cake; c::check")).is_err());
         let out = norm(&capture_output(
             &Options::default(),
-            &TokenStream::new(),
             ts("pub struct S;"),
             5,
             &OwnedAttrs::new(),

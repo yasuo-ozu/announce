@@ -1,7 +1,7 @@
 //! The arms of the trampoline, the `macro_rules!` that holds the item, in both layouts.
 
 use super::{apply, Pass};
-use crate::format::OwnedAttrs;
+use crate::format::{format_prefix, OwnedAttrs, DERIVE_IN_EXPR};
 use crate::options::{Layout, Options};
 use crate::timing::Timer;
 use crate::tokens::hex;
@@ -46,11 +46,6 @@ const BAD_INPUT: &str =
      (a head and at least one continuation; a derive or attribute head goes through \
      `announce::format::redirect`) with an optional leading `@announce_format \"2\"`";
 
-/// The derive/attribute route emits an item (the dummy enum): an error in
-/// expression position (`(expr)`).
-const DERIVE_IN_EXPR: &str =
-    "announce: a derive/attribute continuation emits items, so it cannot be used with `(expr)`";
-
 /// `$( ( $($__announce_o:tt)* ) )?`: the global options group.
 fn opts_pat() -> TokenStream {
     quote! { $( ( $($__announce_o:tt)* ) )? }
@@ -60,20 +55,16 @@ fn opts_out() -> TokenStream {
     quote! { $( ( $($__announce_o)* ) )? }
 }
 
-/// `@announce_format "2"`: every call that a trampoline makes starts with it, to the
-/// next element and to itself. The trampolines write it with the version of this
-/// crate ([`ANNOUNCE_FORMAT`](crate::format::ANNOUNCE_FORMAT)); a pattern that reads
-/// a call from outside takes it as optional ([`format_pat`]), because a call by
-/// hand has none. A call with another version has an arm of its own ([`arms`]), whose
-/// error names both versions, like the error of the parsers.
-fn format_out() -> TokenStream {
-    crate::format::format_prefix()
-}
-
-/// `$( @announce_format "2" )?`: what a pattern starts with that is called by a
-/// helper (with the prefix) or by hand (without it).
+/// `$( @announce_format "2" )?`: what a pattern starts with that is called by a helper (with the
+/// prefix, [`format_prefix`]) or by hand (without it).
+///
+/// Every call that a trampoline makes starts with `@announce_format "2"`, to the next element and
+/// to itself. The trampolines write it with the version of this crate
+/// ([`ANNOUNCE_FORMAT`](crate::format::ANNOUNCE_FORMAT)); a pattern that reads a call from outside
+/// takes it as optional, because a call by hand has none. A call with another version has an arm
+/// of its own ([`arms`]), whose error names both versions, like the error of the parsers.
 fn format_pat() -> TokenStream {
-    let format = format_out();
+    let format = format_prefix();
     quote! { $( #format )? }
 }
 
@@ -111,7 +102,7 @@ fn shape_arms(
 ) -> TokenStream {
     let (opts_pat, opts_out) = (opts_pat(), opts_out());
     let (head, key) = (head_pat(), head_key());
-    let (format, entry) = (format_out(), entry(&key));
+    let (format, entry) = (format_prefix(), entry(&key));
     let bang = quote! {
         $($np)? $(:: $ns)* ! {
             #format
@@ -175,7 +166,7 @@ fn direct_arms(fallback: &Ident, v: &Variant) -> TokenStream {
         payload,
         needs_dollar,
     } = v;
-    let (format_pat, format_out) = (format_pat(), format_out());
+    let (format_pat, format_out) = (format_pat(), format_prefix());
     let prefix = if *needs_dollar {
         quote! { #format_pat $( @__announce_self { $($__announce_s:tt)* } )? @__announce_dollar { $__dollar:tt } }
     } else {
@@ -226,7 +217,7 @@ fn single_arms(fallback: &Ident, v: &Variant) -> TokenStream {
     } else {
         quote! { $__announce_ignored:tt }
     };
-    let (format_pat, format_out) = (format_pat(), format_out());
+    let (format_pat, format_out) = (format_pat(), format_prefix());
     let mut out = quote! {
         (#format_pat @__announce_self { $($__announce_s:tt)* } @__announce_dollar { #dollar } $($__announce_a:tt)*) => {
             $($__announce_s)* ! { #format_out @__announce_emit [ #meta ] { #payload } $($__announce_a)* }
@@ -271,7 +262,7 @@ fn arms(fallback: &Ident, plain: &Variant, single: bool) -> TokenStream {
     });
     // A call with this version that no arm took is malformed. A call with another version comes
     // from another `announce`: its error names both versions.
-    let format_out = format_out();
+    let format_out = format_prefix();
     let (head, tail) = crate::format::format_error_parts();
     out.extend(quote! {
         (#format_out $($t:tt)*) => { compile_error! { #BAD_INPUT } };
@@ -338,8 +329,7 @@ pub(super) fn trampoline_with(
         &Pass {
             cut: 0,
             watch: false,
-            escape: true,
-            krate: true,
+            payload: true,
         },
     );
     // The payload is made once, here, and shared by every arm (a stream is a
@@ -358,22 +348,16 @@ pub(super) fn trampoline_with(
     // functions), so there the trampoline is `pub(crate)`, as for a `pub(crate)` item. The
     // attribute is `cfg_attr` and the re-export is two items, because `cfg(proc_macro)` is
     // known only to the compiler that builds the defining crate, not here.
-    let reexport = if export {
-        quote! {
-            #[doc(hidden)]
-            #[allow(unused_imports)]
-            #[cfg(not(proc_macro))]
-            #vis use #hidden as #macro_name;
+    let reexport = quote! {
+        #[doc(hidden)]
+        #[allow(unused_imports)]
+        #(if export) { #[cfg(not(proc_macro))] }
+        #vis use #hidden as #macro_name;
+        #(if export) {
             #[doc(hidden)]
             #[allow(unused_imports)]
             #[cfg(proc_macro)]
             pub(crate) use #hidden as #macro_name;
-        }
-    } else {
-        quote! {
-            #[doc(hidden)]
-            #[allow(unused_imports)]
-            #vis use #hidden as #macro_name;
         }
     };
     let out = quote! {
@@ -411,8 +395,7 @@ mod tests {
         let pass = Pass {
             cut: 0,
             watch: false,
-            escape: true,
-            krate: true,
+            payload: true,
         };
         trampoline_with(
             ident,
@@ -762,8 +745,7 @@ mod tests {
         let pass = Pass {
             cut: CFG | DOC,
             watch: true,
-            escape: true,
-            krate: true,
+            payload: true,
         };
         let one = trampoline_with(
             &ident,

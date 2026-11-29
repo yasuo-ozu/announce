@@ -219,6 +219,7 @@ mod owned;
 mod typeleak;
 
 pub use callback::callback;
+pub(crate) use cont::DERIVE_IN_EXPR;
 pub use cont::{is_expression_position, Cont, ContList};
 pub use derive_route::redirect;
 pub use entry::{Entry, Meta};
@@ -342,7 +343,7 @@ mod tests {
     /// The attribute query for `S`, as it reaches the check `me!`, after `prefix`.
     fn query(prefix: TokenStream) -> TokenStream {
         template_quote::quote! {
-            #prefix [ me!, ::f::__private::finish! ] S! => [] { struct S; } { [7u64; attr (me)] }
+            #prefix [ me!, ::f::__private::finish! ] S! => [] { struct S; } { me }
         }
     }
 
@@ -402,7 +403,6 @@ mod tests {
             Gather::Fetch(ts) => starts(ts),
             Gather::Ready(_) => panic!("g::G is not there"),
         }
-        starts(input.forward_transformed(input.entries[0].clone()).unwrap());
         let bang: ContList = [Cont::bang(syn::parse_quote!(p::cb))].into_iter().collect();
         starts(bang.invoke(TokenStream::new()));
         starts(bang.invoke_with_options(Some(&template_quote::quote!(expr)), TokenStream::new()));
@@ -510,7 +510,7 @@ mod tests {
         assert_eq!(
             with,
             format!(
-                "::f::__private::finish!{{{}[::f::__private::finish!]S!=>[attrs(my_lib),]{{structS;}}{{[7u64;attr(me)]}}}}",
+                "::f::__private::finish!{{{}[::f::__private::finish!]S!=>[attrs(my_lib),]{{structS;}}{{me}}}}",
                 PREFIX
             )
         );

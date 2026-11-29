@@ -1,15 +1,13 @@
 use crate::format::{Meta, META_NAME};
+use crate::tokens::combined;
 use proc_macro2::{Ident, TokenStream};
 use syn::parse::{Parse, ParseStream, Parser};
 use syn::{Error, LitBool, Path, Result, Token};
 use template_quote::{quote, ToTokens};
 
 /// One check or `meta` entry of the attribute: `path` or `path(args)`. It is
-/// [`format::Meta`](crate::format::Meta), the element that a trampoline lists in its `META`.
-///
-/// As a check (`#[announce(my_lib::check(args))]`) it runs at the definition, once, with `args`
-/// and the item as written (`announce::check::checker`). As a `meta` entry it is only listed in
-/// `META`.
+/// [`format::Meta`](crate::format::Meta), the element that a trampoline lists in its `META`; that
+/// type's docs say what it does as a check and as a `meta` entry.
 pub type Check = Meta;
 
 /// How the generated trampoline holds the item (`layout = ..`, advanced).
@@ -123,29 +121,23 @@ impl Options {
     /// [`RESERVED_META`]. A path with more than one segment, or with a leading `::`, is the
     /// definer's own and is fine.
     ///
-    /// [`Options::parse`] calls it, and so does `generate::emit`, for the `Options` that are
-    /// built by hand (the fields are public), as `leak::table` does with the `repeater`.
+    /// Parsing the options calls it ([`Parsed::read`]). `Options` can be built by hand (the fields
+    /// are public), but they reach the generation as the tokens of the attribute, which are
+    /// parsed ([`announce()`](crate::announce)): the trampoline never lists such a check or
+    /// `meta` entry as an element of announce's.
     pub(crate) fn check_reserved(&self) -> Result<()> {
-        let mut errors: Option<Error> = None;
-        for c in self.checks.iter().chain(&self.metas) {
-            let name = match RESERVED_META.iter().find(|n| c.path.is_ident(n)) {
-                Some(name) => name,
-                None => continue,
-            };
-            let e = Error::new_spanned(
+        let errors = self.checks.iter().chain(&self.metas).filter_map(|c| {
+            let name = RESERVED_META.iter().find(|n| c.path.is_ident(n))?;
+            Some(Error::new_spanned(
                 &c.path,
                 format!(
                     "announce: `{}` is the name of an element that announce writes in META; \
                      use a path, such as `my_lib::{}`",
                     name, name
                 ),
-            );
-            match &mut errors {
-                Some(all) => all.combine(e),
-                None => errors = Some(e),
-            }
-        }
-        errors.map_or(Ok(()), Err)
+            ))
+        });
+        combined(errors).map_or(Ok(()), Err)
     }
 }
 
@@ -352,22 +344,13 @@ const ONCE: [&str; 9] = [
 /// the name that `macro_name` was given to avoid.
 const NO_RECOVERY: [&str; 4] = ["mock", "emit_item", "repeater", "macro_name"];
 
-/// Adds `error` to the errors found so far.
-fn push(errors: &mut Option<Error>, error: Error) {
-    match errors {
-        Some(errors) => errors.combine(error),
-        None => *errors = Some(error),
-    }
-}
-
 /// `error` with `announce: ` in front of the message of each error in it, so that every error of
 /// the options names announce, with `label` after it where there is one (the option whose value
 /// is wrong). The spans stay. A message that starts with `announce:` is left as it is.
 fn announce_error(error: Error, label: Option<&str>) -> Error {
-    let mut errors = None;
-    for error in error {
+    let errors = error.into_iter().map(|error| {
         let message = error.to_string();
-        let error = if message.starts_with("announce:") {
+        if message.starts_with("announce:") {
             error
         } else {
             let message = match label {
@@ -375,10 +358,9 @@ fn announce_error(error: Error, label: Option<&str>) -> Error {
                 None => format!("announce: {}", message),
             };
             Error::new(error.span(), message)
-        };
-        push(&mut errors, error);
-    }
-    errors.expect("an `Error` holds one error at least")
+        }
+    });
+    combined(errors).expect("an `Error` holds one error at least")
 }
 
 /// Skips the tokens of the option at `input`, up to the next `,` (outside groups) or the end.
@@ -527,7 +509,7 @@ impl Parsed {
     pub(crate) fn read(input: ParseStream) -> Parsed {
         let mut opts = Options::default();
         let mut state = State::default();
-        let mut errors = None;
+        let mut errors = Vec::new();
         let mut recovers = true;
         while !input.is_empty() {
             state.key = None;
@@ -535,14 +517,14 @@ impl Parsed {
                 if let Some(key) = &state.key {
                     recovers &= !NO_RECOVERY.contains(&key.as_str());
                 }
-                push(&mut errors, e);
+                errors.push(e);
                 skip_option(input);
             }
             if input.is_empty() {
                 break;
             }
             if let Err(e) = input.parse::<Token![,]>() {
-                push(&mut errors, announce_error(e, None));
+                errors.push(announce_error(e, None));
                 skip_option(input);
                 // Stops before the `,` or at the end.
                 if input.parse::<Token![,]>().is_err() {
@@ -552,7 +534,7 @@ impl Parsed {
         }
         if let Err(e) = opts.check_reserved() {
             recovers = false;
-            push(&mut errors, e);
+            errors.push(e);
         }
         // The user meant `announce = path`: the error says so, and the generated code uses it.
         let announce_given = state.given.iter().any(|(key, _)| key == "announce");
@@ -561,7 +543,7 @@ impl Parsed {
         }
         Parsed {
             options: opts,
-            error: errors,
+            error: combined(errors),
             recovers,
         }
     }

@@ -179,7 +179,7 @@
 //!   of announce ([`Input::is_attrs_query`](crate::format::Input::is_attrs_query)).
 //! - `S! => [] { ITEM }` is the one entry. `S` is the name of the item, and `ITEM` is the item as
 //!   `#[announce]` got it. The `META` of the entry is empty at first: the checks fill it.
-//! - `{ STATE }` is the rest of the call: the options of the `#[announce]`, with a random number.
+//! - `{ STATE }` is the rest of the call: the options of the `#[announce]`.
 //!   A check forwards it as it is. [`checker()`] reads the arguments of its check from it (the
 //!   options list the checks in the order of the list, so the place of the check in the list
 //!   tells which of them it is, also among checks with one path: `#[announce(c(1), c(2))]`),

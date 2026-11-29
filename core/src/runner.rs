@@ -41,21 +41,12 @@
 //!
 //! # Two version markers
 //!
-//! announce has two version markers, bumped independently:
-//!
-//! - `__announce_format_version = "2"` ([`RUNNER_FORMAT`]) is an entry of the arguments of the
-//!   runner, an attribute macro. It versions the encoding of those arguments, and is read by the
-//!   runners of two versions of `announce` that meet on one item.
-//! - `@announce_format "2"` ([`crate::format::ANNOUNCE_FORMAT`]) is the first tokens of a chain
-//!   call: every macro call that announce makes to the next element of a chain (a trampoline, a
-//!   transformer, a callback, a check, the query of the checks, the sentinel below). It versions
-//!   the wire format of those calls, and is read by the macros that receive them, also those of
-//!   the users (see [`crate::format::Input`]).
-//!
-//! The runner attribute is not a chain call, so it has no `@announce_format`; the chain calls are
-//! not attributes, so they have no `__announce_format_version`. A version error of the first
-//! lists the runners that were found on the item; one of the second names the version found in
-//! the call and the one that is read.
+//! `__announce_format_version = "2"` ([`RUNNER_FORMAT`]) versions the encoding of the arguments
+//! of the runner. It is not the `@announce_format "2"` of the chain calls
+//! ([`crate::format::ANNOUNCE_FORMAT`], see [the format prefix](crate::format#the-format-prefix)):
+//! the two are bumped independently. A version error of the first lists the runners that were
+//! found on the item; one of the second names the version found in the call and the one that is
+//! read.
 //!
 //! # `#[announce(ARGS)]`
 //!
@@ -217,7 +208,7 @@ use crate::format::OwnedAttrs;
 use crate::options::{Check, MergeConflict, Options};
 use crate::scan::{self, Outer, OuterAttr};
 use crate::sentinel::Sentinel;
-use crate::tokens::{contains_ident, error_with_item, split_commas};
+use crate::tokens::{combined, contains_ident, error_with_item, split_commas};
 use proc_macro2::{Delimiter, Group, Ident, Span, TokenStream, TokenTree};
 use template_quote::{quote, ToTokens};
 
@@ -424,26 +415,29 @@ fn crate_path(a: &OuterAttr) -> String {
     }
 }
 
-fn seen_on(outer: &Outer, at: &[usize]) -> Vec<Seen> {
-    let mut seen = Vec::new();
-    for &k in at {
-        let a = &outer.attrs[k];
-        let path = Some(crate_path(a));
-        let versions = a.args.as_ref().map(|g| versions_in(&g.stream()));
-        match versions {
-            Some(v) if !v.is_empty() => {
-                seen.extend(v.into_iter().map(|version| Seen {
-                    version,
-                    path: path.clone(),
-                }));
-            }
-            _ => seen.push(Seen {
-                version: "unknown".to_string(),
-                path,
-            }),
-        }
+/// The versions in the arguments of a runner (`unknown` if there are none), each seen at `path`.
+fn seen_in(args: &TokenStream, path: Option<String>) -> Vec<Seen> {
+    let mut versions = versions_in(args);
+    if versions.is_empty() {
+        versions.push("unknown".to_string());
     }
-    seen
+    versions
+        .into_iter()
+        .map(|version| Seen {
+            version,
+            path: path.clone(),
+        })
+        .collect()
+}
+
+fn seen_on(outer: &Outer, at: &[usize]) -> Vec<Seen> {
+    at.iter()
+        .flat_map(|&k| {
+            let a = &outer.attrs[k];
+            let args = a.args.as_ref().map(|g| g.stream()).unwrap_or_default();
+            seen_in(&args, Some(crate_path(a)))
+        })
+        .collect()
 }
 
 /// The error for versions that are not all the current one: it lists every version found, in
@@ -452,10 +446,8 @@ fn version_error(seen: &[Seen]) -> Option<String> {
     if seen.iter().all(|s| s.version == RUNNER_FORMAT) {
         return None;
     }
-    let mut paths: Vec<&String> = seen.iter().filter_map(|s| s.path.as_ref()).collect();
-    paths.dedup();
     let mut distinct: Vec<&String> = Vec::new();
-    for p in paths {
+    for p in seen.iter().filter_map(|s| s.path.as_ref()) {
         if !distinct.contains(&p) {
             distinct.push(p);
         }
@@ -497,53 +489,42 @@ fn version_error(seen: &[Seen]) -> Option<String> {
     ))
 }
 
-/// Merges the runners at `at` (the last one is the target; their versions are fine) into one.
+/// Merges the runners at `at` (the last one is the target; their versions are fine) and `mine`
+/// into one. The error is the item with it: an argument that cannot be read, a conflict of the
+/// options, or options that the sentinel does not fit.
 fn merged_runners(
     outer: &Outer,
     at: &[usize],
+    mine: &RunnerArgs,
     name: &Ident,
-) -> Result<RunnerArgs, Result<MergeConflict, syn::Error>> {
+    item: &TokenStream,
+) -> Result<RunnerArgs, TokenStream> {
     let read = |k: usize| {
         let args = outer.attrs[k]
             .args
             .as_ref()
             .map(|g| g.stream())
             .unwrap_or_default();
-        RunnerArgs::read(args).map_err(Err)
+        RunnerArgs::read(args).map_err(|e| error_with_item(e.to_string(), item))
     };
     let (last, earlier) = at.split_last().expect("a runner");
     let mut target = read(*last)?;
     for &k in earlier {
-        target.merge(&read(k)?, name).map_err(Ok)?;
+        target
+            .merge(&read(k)?, name)
+            .map_err(|c| conflict(&c, item))?;
     }
+    target.merge(mine, name).map_err(|c| conflict(&c, item))?;
+    target
+        .check_sentinel()
+        .map_err(|message| error_with_item(message, item))?;
     Ok(target)
 }
 
 /// Whether the outer attribute is owned by a check: it names one of the attributes, or
 /// is a `cfg_attr` that has one among its attributes.
 fn owns(a: &OuterAttr, owned: &OwnedAttrs) -> bool {
-    fn in_cfg_attr(args: TokenStream, owned: &OwnedAttrs) -> bool {
-        // The first entry is the condition.
-        split_commas(args)
-            .iter()
-            .skip(1)
-            .any(|e| match e.as_slice() {
-                [TokenTree::Ident(id), TokenTree::Group(g)]
-                    if id == "cfg_attr" && g.delimiter() == Delimiter::Parenthesis =>
-                {
-                    in_cfg_attr(g.stream(), owned)
-                }
-                [TokenTree::Ident(id), ..] => {
-                    owned.contains(id.to_string().trim_start_matches("r#"))
-                }
-                _ => false,
-            })
-    }
-    a.is_owned_by(owned)
-        || (a.is_bare("cfg_attr")
-            && a.args
-                .as_ref()
-                .map_or(false, |g| in_cfg_attr(g.stream(), owned)))
+    a.in_cfg_attr(&|a| a.is_owned_by(owned))
 }
 
 // ---- #[announce(..)] ------------------------------------------------------------------
@@ -720,17 +701,12 @@ fn mock_derives(outer: &Outer, mock: bool) -> Vec<usize> {
 
 /// One error at each of the attributes at `at` ([`mock_derives`]).
 fn mock_derive_errors(outer: &Outer, at: &[usize]) -> TokenStream {
-    let mut error: Option<syn::Error> = None;
-    for &k in at {
+    let errors = at.iter().map(|&k| {
         let a = &outer.attrs[k];
         let attr: TokenStream = outer.tts[a.at..a.at + 2].iter().cloned().collect();
-        let e = syn::Error::new_spanned(attr, MOCK_DERIVE);
-        match &mut error {
-            Some(all) => all.combine(e),
-            None => error = Some(e),
-        }
-    }
-    error.map_or_else(TokenStream::new, |e| e.to_compile_error())
+        syn::Error::new_spanned(attr, MOCK_DERIVE)
+    });
+    combined(errors).map_or_else(TokenStream::new, |e| e.to_compile_error())
 }
 
 /// An `#[announce]` that has attributes of the item to wait for, with the checks answered
@@ -785,22 +761,15 @@ pub(crate) fn announce(
             &assemble(&outer, &runners, &[], &OwnedAttrs::new(), Run::None, None),
         );
     }
-    let mut target = match merged_runners(&outer, &runners, name) {
-        Ok(t) => t,
-        Err(Ok(c)) => return conflict(&c, &item),
-        Err(Err(e)) => return error_with_item(e.to_string(), &item),
-    };
     let mine = RunnerArgs {
         owned: owned.clone(),
         opts: opts.clone(),
         sentinel: None,
     };
-    if let Err(c) = target.merge(&mine, name) {
-        return conflict(&c, &item);
-    }
-    if let Err(message) = target.check_sentinel() {
-        return error_with_item(message, &item);
-    }
+    let target = match merged_runners(&outer, &runners, &mine, name, &item) {
+        Ok(target) => target,
+        Err(error) => return error,
+    };
     let last = *runners.last().unwrap();
     // `mock` may come from another announcement: the derive is an error all the same.
     let derives = mock_derives(&outer, target.opts.mock.is_some());
@@ -840,19 +809,7 @@ fn is_late(a: &OuterAttr) -> bool {
 pub(crate) fn run(args: TokenStream, item: TokenStream) -> TokenStream {
     let outer = scan::outer(&item);
     let others = runners_of(&outer);
-    let mut seen: Vec<Seen> = versions_in(&args)
-        .into_iter()
-        .map(|version| Seen {
-            version,
-            path: None,
-        })
-        .collect();
-    if seen.is_empty() {
-        seen.push(Seen {
-            version: "unknown".to_string(),
-            path: None,
-        });
-    }
+    let mut seen = seen_in(&args, None);
     seen.extend(seen_on(&outer, &others));
     if let Some(message) = version_error(&seen) {
         // No runner is left, so the others do not report the same error again, and no
@@ -885,17 +842,10 @@ pub(crate) fn run(args: TokenStream, item: TokenStream) -> TokenStream {
     // Another runner is on the item: this one goes into the last, which is the target and
     // expands next.
     if !others.is_empty() {
-        let mut target = match merged_runners(&outer, &others, &head.ident) {
-            Ok(t) => t,
-            Err(Ok(c)) => return conflict(&c, &item),
-            Err(Err(e)) => return error_with_item(e.to_string(), &item),
+        let target = match merged_runners(&outer, &others, &mine, &head.ident, &item) {
+            Ok(target) => target,
+            Err(error) => return error,
         };
-        if let Err(c) = target.merge(&mine, &head.ident) {
-            return conflict(&c, &item);
-        }
-        if let Err(message) = target.check_sentinel() {
-            return error_with_item(message, &item);
-        }
         let last = *others.last().unwrap();
         return assemble(
             &outer,
@@ -923,12 +873,10 @@ pub(crate) fn run(args: TokenStream, item: TokenStream) -> TokenStream {
         assemble(&outer, &gone, &[], &OwnedAttrs::new(), Run::None, None)
     };
     let random = crate::tokens::random_u64();
-    let attr = mine.opts.to_token_stream();
     // As a stream (`Extend<TokenStream>`), not token by token: the item keeps the groups of its
     // fragments only if it is not iterated.
     errors.extend([crate::capture::capture_output(
         &mine.opts,
-        &attr,
         item,
         random,
         &mine.owned,
@@ -1311,7 +1259,7 @@ mod tests {
         // After the query `my_lib` is owned: nothing else can expand, so the trampoline is made.
         let state = |item: &str, owned: &str| {
             ts(&format!(
-                "[ ::l::announce::__private::finish! ] S! => [ {} ] {{ {} }} {{ [7u64; attr (announce=::l::announce,a::check)] }}",
+                "[ ::l::announce::__private::finish! ] S! => [ {} ] {{ {} }} {{ announce=::l::announce,a::check }}",
                 owned, item
             ))
         };

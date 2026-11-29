@@ -196,7 +196,7 @@ pub mod format_mismatch {
 
     // The end of the attribute query (`finish!`).
     announce::__private::finish! {
-        @announce_format "1" [announce::__private::finish!] T! => [] { struct T; } { [1u64; attr ()] }
+        @announce_format "1" [announce::__private::finish!] T! => [] { struct T; } { a }
     }
 
     // A trampoline (a `macro_rules!`) names both versions too.

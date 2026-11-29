@@ -48,12 +48,13 @@
 
 use crate::format::{TableProjection, TypeLeak};
 use crate::options::Options;
+use crate::tokens::combined;
 use proc_macro2::TokenStream;
 use syn::visit_mut::VisitMut;
 use syn::{Item, Path, Result, Type};
 use template_quote::ToTokens;
 use type_leak::repeater::{DigitProjection, DigitRepeater, Repeater};
-use type_leak::{Allow, Assumption, ContextId, Referrer, Rules, SelfRequirement};
+use type_leak::{Allow, Assumption, Context, ContextId, Referrer, Rules, SelfRequirement};
 
 /// The number of traits of the repeater module that `define_repeater!` writes: the impl of an
 /// entry is in the trait `Repeater{KEY % 17}`.
@@ -209,18 +210,27 @@ fn intern(item: &Item, opts: &Options) -> (Referrer, ContextId) {
     (leaker.into_referrer(), context)
 }
 
-/// The types of the item that need a `repeater` (the entries of the `Referrer`): one for each
-/// distinct text (as the definer wrote it, [`as_written`]), the first occurrence, in the order of
-/// the entries.
-fn types_needing_repeater(referrer: &Referrer) -> Vec<(String, &Type)> {
+/// The types of the entries of the `Referrer` whose context `keep`s, one for each distinct text (as
+/// the definer wrote it, [`as_written`]): the first occurrence, in the order of the entries.
+fn distinct_types(referrer: &Referrer, keep: impl Fn(&Context) -> bool) -> Vec<(String, &Type)> {
     let mut found = Vec::<(String, &Type)>::new();
-    for (_, ty, _) in referrer.iter() {
+    for (_, ty, context) in referrer.iter() {
+        if !keep(context) {
+            continue;
+        }
         let name = as_written(ty);
         if !found.iter().any(|(seen, _)| *seen == name) {
             found.push((name, ty));
         }
     }
     found
+}
+
+/// The types of the item that need a `repeater` (the entries of the `Referrer`): one for each
+/// distinct text (as the definer wrote it, [`as_written`]), the first occurrence, in the order of
+/// the entries.
+fn types_needing_repeater(referrer: &Referrer) -> Vec<(String, &Type)> {
+    distinct_types(referrer, |_| true)
 }
 
 /// The tokens of `ty` as the definer reads them.
@@ -238,61 +248,40 @@ fn as_written(ty: &Type) -> String {
 /// in the analysed code ([`SelfRequirement::Any`]) is fine: its impl is for a parameter that has
 /// the bounds of the nested item.
 fn mock_self_error(referrer: &Referrer) -> Option<syn::Error> {
-    let mut seen = Vec::<String>::new();
-    let mut error: Option<syn::Error> = None;
-    for (_, ty, context) in referrer.iter() {
-        let names_item = matches!(&context.self_ty, Some(r) if !matches!(r, SelfRequirement::Any));
-        let name = as_written(ty);
-        if !names_item || seen.contains(&name) {
-            continue;
-        }
-        let new = syn::Error::new_spanned(
-            ty,
-            format!(
+    let names_item = |context: &Context| matches!(&context.self_ty, Some(r) if !matches!(r, SelfRequirement::Any));
+    let errors = distinct_types(referrer, names_item)
+        .into_iter()
+        .map(|(name, ty)| {
+            let message = format!(
                 "a `mock` with a `repeater` cannot carry a type that names `Self`, because the \
                  mock is not emitted: write this type with an absolute path: `{}`",
                 name
-            ),
-        );
-        seen.push(name);
-        match &mut error {
-            Some(error) => error.combine(new),
-            None => error = Some(new),
-        }
-    }
-    error
+            );
+            syn::Error::new_spanned(ty, message)
+        });
+    combined(errors)
 }
 
 /// The errors of announce at an item without a `repeater` that has types that need one: one at
 /// each of `types`, with the reason and what the definer can do. A type alias takes no `repeater`,
 /// so it is told to write the type with an absolute path. `None` if `types` is empty.
 fn needs_repeater_error(item: &Item, types: &[(String, &Type)]) -> Option<syn::Error> {
-    let alias = matches!(item, Item::Type(_));
-    let mut error: Option<syn::Error> = None;
-    for (name, ty) in types {
-        let message = if alias {
+    let what_to_do = if matches!(item, Item::Type(_)) {
+        ", and a type alias takes no `repeater`: write it with an absolute path"
+    } else {
+        ": write it with an absolute path, or add `repeater = crate::__repeater` to the \
+         `#[announce]` (define the module with `announce::define_repeater!(crate::__repeater)`)"
+    };
+    combined(types.iter().map(|(name, ty)| {
+        syn::Error::new_spanned(
+            ty,
             format!(
                 "announce: `{}` is relative to this crate, so it may not resolve where a callback \
-                 copies the item, and a type alias takes no `repeater`: write it with an absolute \
-                 path",
-                name
-            )
-        } else {
-            format!(
-                "announce: `{}` is relative to this crate, so it may not resolve where a callback \
-                 copies the item: write it with an absolute path, or add `repeater = \
-                 crate::__repeater` to the `#[announce]` (define the module with \
-                 `announce::define_repeater!(crate::__repeater)`)",
-                name
-            )
-        };
-        let new = syn::Error::new_spanned(ty, message);
-        match &mut error {
-            Some(error) => error.combine(new),
-            None => error = Some(new),
-        }
-    }
-    error
+                 copies the item{}",
+                name, what_to_do
+            ),
+        )
+    }))
 }
 
 /// Enforces `repeater` when it is needed, and builds the table, or reports why there is none. The
@@ -354,16 +343,12 @@ pub(crate) fn table(item: &Item, opts: &crate::options::Options, random: u64) ->
                     .visit_item_mut(&mut copy);
             }
             let leak = referrer.finish().err().map(syn::Error::from);
-            return match (own, leak) {
-                (None, None) => Ok(Outcome {
+            return match combined(own.into_iter().chain(leak)) {
+                None => Ok(Outcome {
                     assertions,
                     ..Outcome::default()
                 }),
-                (Some(mut error), Some(leak)) => {
-                    error.combine(leak);
-                    Err(error)
-                }
-                (Some(error), None) | (None, Some(error)) => Err(error),
+                Some(error) => Err(error),
             };
         }
     };
@@ -908,12 +893,12 @@ mod tests {
         assert_eq!(needing(it.clone()), Some(vec!["Item".to_string()]));
         let tl = tabled(it.clone());
         let read: TypeLeak = syn::parse2(tl.meta).unwrap();
-        assert!(read.resolve_into(&mut item(it.clone())).is_ok());
+        assert!(read.resolve(&mut item(it.clone())).is_ok());
         // Without the promise: no entry, and the consumer reports the bound.
         let read = read_under(&it, without_the_promises());
         assert!(read.referrer.is_empty());
         assert_eq!(read.referrer.errors().len(), 1);
-        assert!(read.resolve_into(&mut item(it)).is_err());
+        assert!(read.resolve(&mut item(it)).is_err());
         // Only that it is a type is vouched for, and nothing else that is not a path.
         let rule = rules(&opts());
         assert!(rule.allow(&Assumption::IsType(syn::parse_quote!(LEN))));
@@ -953,7 +938,7 @@ mod tests {
         assert!(read.referrer.errors().is_empty());
         assert!(squash(&read.referrer).contains("no_lifetimes[::p::Wrap]"));
         assert_eq!(with_host(&read, &it), 0);
-        assert!(read.resolve_into(&mut item(it.clone())).is_ok());
+        assert!(read.resolve(&mut item(it.clone())).is_ok());
         // Without the promise `Self` is an error that lists the path.
         let read = read_under(&it, without_the_promises());
         assert_eq!(read.referrer.errors().len(), 1);
@@ -1018,7 +1003,7 @@ mod tests {
             let l = tabled(it.clone());
             let read: TypeLeak = syn::parse2(l.meta).unwrap();
             assert_eq!(read.referrer.errors().len(), 1);
-            assert!(read.resolve_into(&mut item(it.clone())).is_ok());
+            assert!(read.resolve(&mut item(it.clone())).is_ok());
         }
         // With an entry the definition is an error anyway, and it reports every error at once:
         // announce's own, then type-leak's.

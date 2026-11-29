@@ -1,6 +1,7 @@
 //! What a callback receives, [`Input`], and [`Gather`], the answer of [`Input::gather`].
 
 use crate::format::{parse_format, Cont, ContList, Entry, Meta, OwnedAttrs};
+use crate::tokens::without_arguments;
 use proc_macro2::{Ident, Span, TokenStream};
 use syn::parse::{Parse, ParseStream};
 use syn::punctuated::Punctuated;
@@ -401,7 +402,7 @@ impl Input {
     /// # use announce_core as announce;
     /// use announce::format::Input;
     /// let query: Input = syn::parse_quote! {
-    ///     [a::check!, ::announce::__private::finish!] S! => [] { struct S; } { [1u64; attr ()] }
+    ///     [a::check!, ::announce::__private::finish!] S! => [] { struct S; } { a::check }
     /// };
     /// assert!(query.is_attrs_query());
     /// let call: Input = syn::parse_quote! { [cb!] a::S! => [] { struct S; } };
@@ -463,7 +464,7 @@ impl Input {
     ///     @announce_format "2"
     ///     [a::check!, b::check!, ::announce::__private::finish!]
     ///     S! => [] { struct S; }
-    ///     { [1u64; attr ()] }
+    ///     { a::check }
     /// };
     /// // `a::check` owns `my_lib`: the call goes to `b::check`.
     /// let out = query.answer(&[syn::parse_quote!(my_lib)]).to_string();
@@ -535,11 +536,7 @@ pub enum Gather<'a> {
 }
 
 fn path_key(p: &Path) -> String {
-    let mut p = p.clone();
-    for seg in &mut p.segments {
-        seg.arguments = syn::PathArguments::None;
-    }
-    p.to_token_stream().to_string()
+    without_arguments(p.clone()).to_token_stream().to_string()
 }
 
 #[cfg(test)]
@@ -583,7 +580,7 @@ mod tests {
             @announce_format "2"
             [a::check!, b::check!, ::announce::__private::finish!]
             S! => [] { struct S; }
-            { [1u64; attr (x)] }
+            { x }
         }
     }
 
@@ -601,7 +598,7 @@ mod tests {
         assert_eq!(s(q.entries[0].key.path()), "S");
         assert!(q.entries[0].meta.is_empty());
         assert_eq!(s(&q.entries[0].item), "structS;");
-        assert_eq!(s(&q.rest), "{[1u64;attr(x)]}");
+        assert_eq!(s(&q.rest), "{x}");
         // Only a list that ends with the `finish!` of announce is a query, whatever the path of the
         // `announce` crate is.
         for last in [
@@ -633,13 +630,13 @@ mod tests {
         let out = s(query().answer(&crate::test_util::idents(&["a", "c"])));
         assert_eq!(
             out,
-            "b::check!{@announce_format\"2\"[b::check!,::announce::__private::finish!]S!=>[attrs(a,c),]{structS;}{[1u64;attr(x)]}}"
+            "b::check!{@announce_format\"2\"[b::check!,::announce::__private::finish!]S!=>[attrs(a,c),]{structS;}{x}}"
         );
         // Nothing is added for a check that owns no name.
         let out = s(query().answer(&[]));
         assert_eq!(
             out,
-            "b::check!{@announce_format\"2\"[b::check!,::announce::__private::finish!]S!=>[]{structS;}{[1u64;attr(x)]}}"
+            "b::check!{@announce_format\"2\"[b::check!,::announce::__private::finish!]S!=>[]{structS;}{x}}"
         );
         // A repeated name is kept once, and a raw identifier is its plain name.
         let names = [
@@ -659,7 +656,7 @@ mod tests {
         let second = first.answer(&crate::test_util::idents(&["b", "a"]));
         assert_eq!(
             s(&second),
-            "::announce::__private::finish!{@announce_format\"2\"[::announce::__private::finish!]S!=>[attrs(a),attrs(b,a),]{structS;}{[1u64;attr(x)]}}"
+            "::announce::__private::finish!{@announce_format\"2\"[::announce::__private::finish!]S!=>[attrs(a),attrs(b,a),]{structS;}{x}}"
         );
         let last = received(second);
         assert_eq!(s(&last.list), "[::announce::__private::finish!]");

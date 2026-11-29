@@ -37,7 +37,7 @@ pub mod transform;
 use crate::format::OwnedAttrs;
 use crate::leak::REPEATER_TRAITS;
 use proc_macro2::{TokenStream, TokenTree};
-use template_quote::{quote, ToTokens};
+use template_quote::quote;
 use type_leak::repeater::{DigitRepeater, Repeater};
 
 use options::Parsed;
@@ -55,42 +55,24 @@ pub use transform::macro_entry::signature_only_macro;
 /// Does what `#[announce(attr)]` does to `item`.
 ///
 /// `attr` holds the tokens inside the parentheses of the attribute
-/// (`macro_name = Name, my_lib::check`), and `item` the item the attribute is
-/// on. The result replaces the item. It keeps the item as written (unless
-/// `emit_item = false` or `mock`) and adds the code that emits the
-/// trampoline `macro_rules!` and the other generated items. The item that the
-/// trampoline holds has its `#[doc = ..]` attributes removed unless `docs = true`; the
-/// emitted item keeps them, and so does the item that the checks get (see below).
+/// (`macro_name = Name, my_lib::check`), and `item` the item the attribute is on. The result
+/// replaces the item, and is the output of the attribute token for token. What it holds is in
+/// the docs of `announce::machinery`: the [output][out] (the item and the capture derive), the
+/// [runner and the sentinel][several] of an item with other attributes, the [call of the first
+/// check][checks] and the [errors][errors]. The generated code names the `announce` crate: see
+/// [`Options::announce()`] and the `announce = ..` option.
 ///
-/// With checks (`my_lib::check`) the result is not the item yet: it is the call of the first
-/// check, with the query. The query holds the item, as it was written here (the `#[cfg]` inside it
-/// is not evaluated, and the attribute macros below `#[announce]` have not expanded), and asks
-/// every check which attributes it owns. Each check is called once, and runs on that item when it
-/// answers (`check::checker`). The last element of the query is the hidden macro `finish!` of the
-/// `announce` crate (`<crate path>::__private::finish!`), which expands to what is described
-/// above. The item in the query has the parentheses that the groups of the fragments of a
-/// `macro_rules!` stand for (`&'static (dyn A + B)`), as the checks cannot pass the groups on. See
-/// the [`check`] module for the protocol.
-///
-/// A returned error is a syntax or type-context error of the same kind as
-/// `#[announce]` reports. Here it comes back as a `compile_error!` invocation
-/// in the returned tokens, so a proc macro can return the result as it is.
-/// Use [`try_announce`] to get the [`syn::Error`] instead.
-///
-/// The generated code names the `announce` crate. See [`Options::announce()`] and
-/// the `announce = ..` option.
-///
-/// If the item has other outer attributes, the result is not the trampoline yet: it is the
-/// item with the hidden attribute macro `#[<crate path>::__private::__announce_runner(..)]`
-/// (the *runner*) as its last attribute, which holds the options and generates the
-/// trampoline when it expands, after every other attribute macro on the item (and drops
-/// the item, with `mock` or `emit_item = false`), and, after the item, a *sentinel* that
-/// fails at the definition if the runner never runs (a macro below that drops the attributes
-/// of the item). If the item has the runner already (another announcement was expanded
-/// first), the options are merged into it, with no sentinel. An item with no other attribute
-/// that could expand (documentation and `repr` cannot) is announced at once, with no runner
-/// and no sentinel. See [Several announcements on one
+/// The item that the trampoline holds has its `#[doc = ..]` attributes removed unless
+/// `docs = true`; the emitted item keeps them, and so does the item that the checks get. That
+/// item has the parentheses that the groups of the fragments of a `macro_rules!` stand for
+/// (`&'static (dyn A + B)`), as the checks cannot pass the groups on, and the attribute macros
+/// below `#[announce]` have not expanded in it. An item with no other attribute that could expand
+/// (documentation and `repr` cannot) is announced at once, with no runner and no sentinel. See
+/// [Several announcements on one
 /// item](https://docs.rs/announce/latest/announce/attr.announce.html#several-announcements-on-one-item).
+///
+/// A returned error is a `compile_error!` invocation in the returned tokens, so a proc macro can
+/// return the result as it is. Use [`try_announce`] to get the [`syn::Error`] instead.
 ///
 /// On an error in the options, the result starts with the `compile_error!`s, and goes on with the
 /// announcement of the item with the options that could be read, so that the trampoline exists,
@@ -108,6 +90,11 @@ pub use transform::macro_entry::signature_only_macro;
 /// the result is the errors of the options.
 ///
 /// [`try_announce`] does not recover: it returns the error of the options.
+///
+/// [out]: https://docs.rs/announce/latest/announce/machinery/index.html#output
+/// [several]: https://docs.rs/announce/latest/announce/machinery/index.html#several-announcements
+/// [checks]: https://docs.rs/announce/latest/announce/machinery/index.html#checks
+/// [errors]: https://docs.rs/announce/latest/announce/machinery/index.html#errors
 pub fn announce(attr: TokenStream, item: TokenStream) -> TokenStream {
     let mut t = timing::Timer::new("attribute");
     let parsed = Parsed::of(attr.clone());
@@ -175,16 +162,14 @@ fn announce_item(
     // A check that an announcement above listed too ran in its query: it is not run again. The
     // runner merges the checks of both, so META lists it once all the same.
     opts.drop_checks(&runner::checks_run(&item));
-    let attr = opts.to_token_stream();
-    let random = tokens::random_u64();
     let out = if opts.checks.is_empty() {
-        announce_now(&opts, &attr, item, random, &OwnedAttrs::new(), &head)
+        announce_now(&opts, item, &OwnedAttrs::new(), &head)
     } else {
         // The checks forward the query's tokens, which loses the groups without delimiters that
         // `macro_rules!` fragments make, so the item starts the query with the parentheses they
         // stand for.
         let item = generate::parenthesized(&item).unwrap_or(item);
-        check::finish::query(&opts, &attr, &item, &head.ident, random, &opts.checks)
+        check::finish::query(&opts, &item, &head.ident)
     };
     t.step("emit");
     Ok(out)
@@ -195,14 +180,12 @@ fn announce_item(
 /// the runner (see `runner`).
 pub(crate) fn announce_now(
     opts: &Options,
-    attr: &TokenStream,
     item: TokenStream,
-    random: u64,
     owned: &OwnedAttrs,
     head: &scan::Head,
 ) -> TokenStream {
     if !runner::can_expand_after(&item, owned) {
-        return capture::capture_output(opts, attr, item, random, owned, None);
+        return capture::capture_output(opts, item, tokens::random_u64(), owned, None);
     }
     runner::announce(opts, head, item, owned)
 }
@@ -226,21 +209,14 @@ pub fn run_announce(args: TokenStream, item: TokenStream) -> TokenStream {
 /// assert!(!out.contains("Repeater17"), "{}", out);
 /// ```
 ///
-/// `$path` is the path of the module in the crate that expands the macro: `crate::__repeater`, or
-/// `crate::detail::__repeater` where the macro is in `pub mod detail`. `$crate::..` is accepted
-/// too, for a `macro_rules!` that calls it. The path must be the module where the macro is
-/// called: a copy in another crate reaches the traits by that path. A wrong path is a compile
-/// error at the call: the module ends with a check of the path, and a path that cannot name the
-/// module (a leading `::`, a first name other than `crate` or `$crate`, no name after `crate`,
-/// arguments) is an error at the path. A path to nothing is an error at the path, and the path of
-/// another repeater module is a mismatch of types.
+/// The path `$path` and the check of it are those of
+/// [`announce::define_repeater!`](https://docs.rs/announce/latest/announce/macro.define_repeater.html).
 ///
-/// The module is always `pub` and `#[doc(hidden)]`, so `missing_docs` does not ask for docs of its
-/// traits. Its traits and the check, and what they need from the crate that
-/// expands it, are in the docs of [`type_leak::repeater::Repeater::define`]. It also has a few hidden items
-/// for the check of `Entry::same_context_check` (`format::Entry`): a probe, the type of a module,
-/// the hash of a module path and `module_path!`. An error in the input comes back as a
-/// `compile_error!` invocation; see [`try_define_repeater`] for a [`syn::Error`].
+/// The module is also `#[doc(hidden)]`, so `missing_docs` does not ask for docs of its traits. It
+/// has a few hidden items for the check of `Entry::same_context_check` (`format::Entry`): a probe,
+/// the type of a module, the hash of a module path and `module_path!`. An error in the input
+/// comes back as a `compile_error!` invocation; see [`try_define_repeater`] for a
+/// [`syn::Error`].
 pub fn define_repeater(input: TokenStream) -> TokenStream {
     try_define_repeater(input).unwrap_or_else(|e| e.to_compile_error())
 }

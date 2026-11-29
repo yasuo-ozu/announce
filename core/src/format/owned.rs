@@ -2,8 +2,8 @@
 //! gives the names as `Ident`s (`Input::answer`, `Entry::owned_attrs`).
 
 use crate::format::Meta;
+use crate::tokens::path_mut;
 use proc_macro2::{Ident, Span, TokenStream};
-use std::collections::HashSet;
 use syn::ext::IdentExt;
 use syn::punctuated::Punctuated;
 use syn::visit::Visit;
@@ -158,13 +158,6 @@ pub(crate) struct OwnedAttrs {
     names: Vec<Ident>,
 }
 
-impl PartialEq for OwnedAttrs {
-    fn eq(&self, other: &Self) -> bool {
-        self.keys() == other.keys()
-    }
-}
-impl Eq for OwnedAttrs {}
-
 impl OwnedAttrs {
     /// No names.
     pub(crate) fn new() -> Self {
@@ -208,10 +201,6 @@ impl OwnedAttrs {
     /// Whether `name` is one of the names.
     pub(crate) fn contains(&self, name: &str) -> bool {
         self.names.iter().any(|n| n.unraw() == name)
-    }
-
-    fn keys(&self) -> Vec<String> {
-        self.names.iter().map(|n| n.unraw().to_string()).collect()
     }
 
     /// Whether `attr` is owned: the first segment of its path (without a leading
@@ -302,12 +291,7 @@ pub(crate) fn remove_attributes(
     impl<F: FnMut(&Attribute) -> bool> VisitMut for V<F> {
         fn visit_attribute_mut(&mut self, a: &mut Attribute) {
             if (self.0)(a) {
-                let mark: syn::Path = Ident::new(MARK, Span::call_site()).into();
-                match &mut a.meta {
-                    syn::Meta::Path(p) => *p = mark,
-                    syn::Meta::List(l) => l.path = mark,
-                    syn::Meta::NameValue(nv) => nv.path = mark,
-                }
+                *path_mut(a) = Ident::new(MARK, Span::call_site()).into();
                 self.1 = true;
             }
             syn::visit_mut::visit_attribute_mut(self, a);
@@ -368,15 +352,8 @@ pub(crate) fn owned_from_meta(meta: &Meta) -> Option<OwnedAttrs> {
 
 pub(crate) fn owned_from_metas(metas: &[Meta]) -> OwnedAttrs {
     let mut out = OwnedAttrs::new();
-    let mut seen = HashSet::new();
-    for m in metas {
-        if let Some(o) = owned_from_meta(m) {
-            for n in o.names {
-                if seen.insert(n.unraw().to_string()) {
-                    out.names.push(n);
-                }
-            }
-        }
+    for o in metas.iter().filter_map(owned_from_meta) {
+        out.extend(o.names);
     }
     out
 }
@@ -528,7 +505,10 @@ mod tests {
         o.extend(vec![syn::parse_quote!(my_lib), syn::parse_quote!(r#other)]);
         assert_eq!(o.names().len(), 2);
         assert_eq!(s(&o), "attrs(my_lib,other)");
-        assert_eq!(OwnedAttrs::from_idents(o.names().iter().cloned()), o);
+        assert_eq!(
+            OwnedAttrs::from_idents(o.names().iter().cloned()).names(),
+            o.names()
+        );
         o.check_names().unwrap();
     }
 
@@ -545,10 +525,10 @@ mod tests {
         let raw = OwnedAttrs::from_idents([syn::parse_quote!(r#type), plain.clone()]);
         assert_eq!(s(&raw), "attrs(type)");
         assert!(raw.contains("type") && raw.names().len() == 1);
-        assert_eq!(raw, OwnedAttrs::from_idents([plain]));
+        assert_eq!(raw.names(), OwnedAttrs::from_idents([plain]).names());
         assert_eq!(s(OwnedAttrs::new()), "");
         let back = OwnedAttrs::parse_names(quote! { b, a }).unwrap();
-        assert_eq!(back, o);
+        assert_eq!(back.names(), o.names());
         assert!(o.contains("a") && !o.contains("c"));
     }
 

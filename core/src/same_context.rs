@@ -547,6 +547,6 @@ mod tests {
         let broken: Input =
             syn::parse_quote! { [cb!] a::B! => [type_leak(id = 1u64)] { struct B; } };
         let err = broken.entries[0].same_context_check(&errors).unwrap_err();
-        assert!(err.to_string().contains("older `announce`"), "{}", err);
+        assert!(err.to_string().contains("missing `context`"), "{}", err);
     }
 }
