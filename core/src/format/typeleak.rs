@@ -435,8 +435,10 @@ impl Parse for TypeLeak {
     }
 }
 
-/// The format of type-leak that `announce` 0.2 writes in `referrer` (type-leak 0.8).
-const FORMAT_OF_ANNOUNCE_0_2: u32 = 14;
+/// The formats of type-leak that `announce` 0.2 writes in `referrer`. `announce-core` 0.2 needs
+/// type-leak `0.8.2`, that is `^0.8.2`, so the table is in the format of the type-leak that the
+/// definer's crate got: 14 from type-leak 0.8.2, 15 from 0.8.3 (`Referrer::FORMAT_VERSION`).
+const FORMATS_OF_ANNOUNCE_0_2: [u32; 2] = [14, 15];
 
 /// Fails with an error of announce if the `referrer` starts with the format tag of another version
 /// of type-leak, which is the tag of another version of `announce`: type-leak's own error says
@@ -455,7 +457,7 @@ fn check_format(referrer: ParseStream) -> Result<()> {
         Some(found) if found != Referrer::FORMAT_VERSION => found,
         _ => return Ok(()),
     };
-    let by = if found == FORMAT_OF_ANNOUNCE_0_2 {
+    let by = if FORMATS_OF_ANNOUNCE_0_2.contains(&found) {
         "`announce` 0.2"
     } else {
         "another version of `announce`"
@@ -650,30 +652,32 @@ mod tests {
             message
         );
 
-        // announce 0.2 wrote all the keys, with the table in format 14. The error is announce's,
-        // not type-leak's "incompatible type-leak".
+        // announce 0.2 wrote all the keys, with the table in format 14 (type-leak 0.8.2) or 15
+        // (0.8.3). The error is announce's, not type-leak's "incompatible type-leak".
         let v02 = "type_leak(repeater = ::my::wire::Repeater, id = 42u64, context = 0, \
                    referrer = [\"type-leak-format-14\" (Meters)])";
-        let message = err(v02);
-        assert!(
-            message.contains("announced by `announce` 0.2"),
-            "{}",
-            message
-        );
-        assert!(
-            message.contains("the format 14 of type-leak"),
-            "{}",
-            message
-        );
-        assert!(
-            message.contains(&format!("reads {}:", Referrer::FORMAT_VERSION)),
-            "{}",
-            message
-        );
-        assert!(message.contains("cannot read"), "{}", message);
-        assert!(!message.contains("incompatible"), "{}", message);
+        for format in [14, 15] {
+            let message = err(&v02.replace("format-14", &format!("format-{}", format)));
+            assert!(
+                message.contains("announced by `announce` 0.2"),
+                "{}",
+                message
+            );
+            assert!(
+                message.contains(&format!("the format {} of type-leak", format)),
+                "{}",
+                message
+            );
+            assert!(
+                message.contains(&format!("reads {}:", Referrer::FORMAT_VERSION)),
+                "{}",
+                message
+            );
+            assert!(message.contains("cannot read"), "{}", message);
+            assert!(!message.contains("incompatible"), "{}", message);
+        }
         let current = Referrer::FORMAT_VERSION;
-        for other in [3, current - 1, current + 1] {
+        for other in [3, 13, 16, current - 1, current + 1] {
             let message = err(&v02.replace("format-14", &format!("format-{}", other)));
             assert!(
                 message.contains("announced by another version of `announce`"),
