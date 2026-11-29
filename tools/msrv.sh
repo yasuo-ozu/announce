@@ -23,23 +23,17 @@
 # of a recent cargo makes (`fallback`), and its sources vendored. (`unicode-width`
 # declares no `rust-version`, so that resolver cannot know that 0.1.14 needs rustc
 # 1.66: announce-core caps it below 0.1.13 itself.)
-#
-# `type-leak` is a path dependency next to the repository (`../type-leak`). The copy keeps that
-# layout: `$scratch/ozu` and `$scratch/type-leak`. Set TYPE_LEAK_DIR for another checkout.
 set -eu
 
 root=$(cd "$(dirname "$0")/.." && pwd)
-type_leak=$(cd "${TYPE_LEAK_DIR:-$root/../type-leak}" && pwd)
 scratch=$(mktemp -d)
 work=$scratch/ozu
 trap 'rm -rf "$scratch"' EXIT
-echo "msrv: working in $work (type-leak from $type_leak)"
+echo "msrv: working in $work"
 
-mkdir "$work" "$scratch/type-leak"
+mkdir "$work"
 (cd "$root" && tar cf - --exclude=target --exclude=.git --exclude=bench --exclude=Cargo.lock .) |
     (cd "$work" && tar xf -)
-(cd "$type_leak" && tar cf - --exclude=target --exclude=.git --exclude=.scratch --exclude=.claude --exclude=Cargo.lock .) |
-    (cd "$scratch/type-leak" && tar xf -)
 cd "$work"
 
 CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=fallback cargo +stable generate-lockfile

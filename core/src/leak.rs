@@ -927,7 +927,6 @@ mod tests {
             referrer
                 .visitor(tl.context, &tl.projection())
                 .with_self(syn::parse_quote!(::p::S<'a, T>))
-                .unwrap()
                 .visit_item_struct_mut(&mut copy);
             referrer.finish().map_or_else(|errors| errors.len(), |()| 0)
         };

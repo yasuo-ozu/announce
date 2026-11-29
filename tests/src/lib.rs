@@ -659,7 +659,7 @@ pub mod derive {
                 let mut item = e.item()?;
                 referrer
                     .visitor(table.context, &table.projection())
-                    .with_self(ty.clone())?
+                    .with_self(ty.clone())
                     .visit_item_mut(&mut item);
                 // The errors that the copy writes, after the visit.
                 referrer.finish()?;
@@ -696,7 +696,7 @@ pub mod derive {
                 let mut item = renamed(e.item()?, &name)?;
                 referrer
                     .visitor(table.context, &table.projection())
-                    .with_self(ty.clone())?
+                    .with_self(ty.clone())
                     .visit_item_mut(&mut item);
                 referrer.finish()?;
                 out.extend(quote! { #item });
